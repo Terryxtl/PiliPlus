@@ -110,7 +110,8 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
     internal fun api(path: String, vararg args: Pair<String, Any>): JSONObject {
         val now = System.currentTimeMillis() / 1000
         val params = if ("/wbi/" in path || path == "/x/web-interface/ranking/v2" ||
-            path.endsWith("/getRoomPlayInfo") || path in ARTICLE_SIGNED_PATHS) signedQuery(mapOf(*args), key(now), now) else query(mapOf(*args))
+            path.endsWith("/getRoomPlayInfo") || path in ARTICLE_SIGNED_PATHS ||
+            path in VIDEO_EXTRAS_SIGNED_PATHS || path in LIVE_EXTRAS_SIGNED_PATHS || path in SPACE_SIGNED_PATHS) signedQuery(mapOf(*args), key(now), now) else query(mapOf(*args))
         val url = if (path.startsWith("https://")) path else BASE + path
         val response = JSONObject(String(get("$url?$params")))
         val code = response.optInt("code", -1)
@@ -212,7 +213,8 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
                 val video = videoId(archive.str("bvid"))
                     ?: major.obj("article").optLong("id").takeIf { it > 0 }?.let { "article:$it" }
                 val text = dynamic.obj("desc").str("text").ifEmpty { archive.str("title") }
-                if (text.isBlank()) null else Entry(video ?: "https://t.bilibili.com/" + item.str("id_str"),
+                val target = video ?: item.str("id_str").takeIf(::validDynamicId)?.let { "dynamic:$it" }
+                if (text.isBlank() || target == null) null else Entry(target,
                     text, archive.str("cover").ifBlank {
                         major.obj("draw").list("items").firstOrNull()?.str("src").orEmpty()
                     }.https(), author.str("name"), mid, author.str("pub_time"))

@@ -1,0 +1,419 @@
+package com.example.piliplus.nativeapp
+
+import org.json.JSONObject
+import java.io.IOException
+
+/**
+ * Read-only 动态 (dynamic) detail, its 转发 / 点赞 lists and 话题 pages.
+ * Ported from upstream lib/http/dynamics.dart (dynamicDetail, topicTop, topicFeed, dynTopicRcmd) and the
+ * web models in lib/models/dynamics/result.dart. Nothing here likes, reposts or follows.
+ */
+internal data class DynamicUser(val name: String, val mid: String, val face: String) {
+    /** "user:<mid>" when the mid is a positive number, otherwise null. */
+    val route get() = mid.toLongOrNull()?.takeIf { it > 0 }?.let { "user:$it" }
+}
+
+/** A tappable span of [DynamicPost.text]: characters [start] until [end] open [route]. */
+internal data class DynamicLink(val start: Int, val end: Int, val route: String)
+
+internal data class DynamicPicture(val url: String, val width: Int = 0, val height: Int = 0)
+
+/**
+ * The thing a dynamic points at: a video, 专栏, live room, 番剧 and so on. [route] is a native route,
+ * a bilibili.com https address (opened in the browser) or empty when nothing can be opened.
+ */
+internal data class DynamicTarget(
+    val kind: String, val title: String, val cover: String = "", val info: String = "", val route: String = "",
+)
+
+internal data class DynamicTopic(
+    val id: Long, val name: String, val description: String = "", val views: Long = 0, val discussions: Long = 0,
+)
+
+internal data class DynamicPost(
+    val id: String,
+    val type: String,
+    val author: DynamicUser,
+    /** Publish time and action, for example "3小时前 · 投稿了视频". */
+    val time: String,
+    val title: String,
+    /** Rich text flattened to plain text; emotes stay as their [name]. */
+    val text: String,
+    val links: List<DynamicLink>,
+    val pictures: List<DynamicPicture>,
+    val target: DynamicTarget?,
+    /** A secondary card from module_dynamic.additional (related video, vote, reservation). */
+    val extra: DynamicTarget?,
+    /** The forwarded dynamic, for DYNAMIC_TYPE_FORWARD. */
+    val original: DynamicPost?,
+    val forwards: Long,
+    val comments: Long,
+    val likes: Long,
+    /** Comment area: basic.comment_id_str and basic.comment_type, 0 when absent. */
+    val commentId: Long,
+    val commentType: Int,
+    val topic: DynamicTopic?,
+    /** Why the content cannot be shown, for example a deleted original, or "". */
+    val notice: String = "",
+) {
+    val url get() = "https://t.bilibili.com/$id"
+    val shareTitle get() = listOf(title, text).firstOrNull(String::isNotBlank)?.lineSequence()?.firstOrNull(String::isNotBlank)?.trim()?.take(40)
+        ?: "${author.name}的动态"
+}
+
+/** A row of the 转发 or 点赞 list. [route] opens the repost, or the user, or nothing. */
+internal data class DynamicPerson(val user: DynamicUser, val text: String, val time: String, val route: String)
+internal data class DynamicPeople(val people: List<DynamicPerson>, val next: String?, val total: Long)
+
+internal data class DynamicTopicSort(val value: Int, val name: String)
+internal data class DynamicTopicFeed(
+    val posts: List<DynamicPost>, val next: String?, val sorts: List<DynamicTopicSort>, val sort: Int,
+)
+
+private const val DYNAMIC_FEATURES = "itemOpusStyle,listOnlyfans,onlyfansQaCard"
+private val dynamicIdPattern = Regex("""[1-9]\d{0,19}""")
+
+internal fun validDynamicId(id: String) = dynamicIdPattern.matches(id)
+
+private val dynamicAddress = Regex(
+    """https://(?:t\.bilibili\.com/|(?:www|m)\.bilibili\.com/opus/|m\.bilibili\.com/dynamic/)([1-9]\d{0,19})/?(?:[?#].*)?""")
+private val topicAddress = Regex(
+    """https://(?:www|m)\.bilibili\.com/(?:topic-detail|v/topic/detail)/?\?(?:[^#]*&)?topic_id=([1-9]\d{0,17})(?:[&#].*)?""")
+private val avAddress = Regex("""https://(?:www|m)\.bilibili\.com/video/av([1-9]\d{0,15})/?(?:[?#].*)?""", RegexOption.IGNORE_CASE)
+
+/** Maps t.bilibili.com, opus and m.bilibili.com/dynamic addresses to "dynamic:<id>". */
+internal fun dynamicRoute(input: String): String? =
+    dynamicAddress.matchEntire(input.trim())?.groupValues?.get(1)?.let { "dynamic:$it" }
+
+/** Maps topic-detail addresses to "topic:<id>". */
+internal fun topicRoute(input: String): String? =
+    topicAddress.matchEntire(input.trim())?.groupValues?.get(1)?.toLongOrNull()?.let { "topic:$it" }
+
+// Ported from upstream lib/utils/id_utils.dart (av2bv).
+private const val BV_TABLE = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
+private const val BV_MAX_AID = 1L shl 51
+
+internal fun dynamicAvToBv(aid: Long): String? {
+    if (aid <= 0 || aid >= BV_MAX_AID) return null
+    val chars = "BV1000000000".toCharArray()
+    var index = chars.lastIndex
+    var rest = (BV_MAX_AID or aid) xor 23442827791579L
+    while (rest > 0 && index >= 0) {
+        chars[index--] = BV_TABLE[(rest % 58).toInt()]
+        rest /= 58
+    }
+    chars[3] = chars[9].also { chars[9] = chars[3] }
+    chars[4] = chars[7].also { chars[7] = chars[4] }
+    return String(chars)
+}
+
+/**
+ * A native route for a jump address found in a dynamic, the address itself when it is an https
+ * bilibili.com page, or "" for anything else.
+ */
+internal fun dynamicLink(raw: String): String {
+    val url = raw.trim().https()
+    if (url.isEmpty() || ' ' in url) return ""
+    dynamicRoute(url)?.let { return it }
+    topicRoute(url)?.let { return it }
+    articleRoute(url)?.let { return it }
+    contentRoute(url)?.let { return it }
+    avAddress.matchEntire(url)?.groupValues?.get(1)?.toLongOrNull()?.let(::dynamicAvToBv)?.let { return it }
+    val host = runCatching { java.net.URI(url).host }.getOrNull()?.lowercase() ?: return ""
+    return if (host.endsWith(".bilibili.com")) url else ""
+}
+
+// Read string ids as text first: org.json on Android parses numeric strings through a double.
+private fun JSONObject.idOf(key: String) = (str(key).toLongOrNull() ?: optLong(key)).takeIf { it > 0 }
+
+private fun JSONObject.asDynamicUser() = DynamicUser(str("name").ifBlank { str("uname") }, str("mid"),
+    articleImage(str("face")).orEmpty())
+
+// ---- rich text (lib/pages/dynamics/widgets/rich_node_panel.dart) ----
+
+internal data class DynamicRichText(val text: String, val links: List<DynamicLink>)
+
+internal fun dynamicRichText(nodes: List<JSONObject>, fallback: String): DynamicRichText {
+    if (nodes.isEmpty()) return DynamicRichText(fallback.trimEnd(), emptyList())
+    val out = StringBuilder()
+    val links = mutableListOf<DynamicLink>()
+    for (node in nodes) {
+        val type = node.str("type")
+        val original = node.str("orig_text")
+        val text = node.str("text")
+        val shown = when (type) {
+            "RICH_TEXT_NODE_TYPE_TEXT" -> original.ifEmpty { text }
+            "RICH_TEXT_NODE_TYPE_VOTE" -> "投票：" + text.ifEmpty { original }
+            else -> text.ifEmpty { original }
+        }
+        if (shown.isEmpty()) continue
+        val rid = node.str("rid")
+        val jump = node.str("jump_url")
+        val route = when (type) {
+            "RICH_TEXT_NODE_TYPE_TEXT", "RICH_TEXT_NODE_TYPE_EMOJI" -> null
+            "RICH_TEXT_NODE_TYPE_AT" -> rid.toLongOrNull()?.takeIf { it > 0 }?.let { "user:$it" }
+            "RICH_TEXT_NODE_TYPE_BV" -> videoId(rid) ?: dynamicLink(jump)
+            "RICH_TEXT_NODE_TYPE_CV" -> rid.toLongOrNull()?.takeIf { it > 0 }?.let { "article:$it" } ?: dynamicLink(jump)
+            "RICH_TEXT_NODE_TYPE_OGV_SEASON" -> rid.toLongOrNull()?.takeIf { it > 0 }?.let { "ss:$it" } ?: dynamicLink(jump)
+            "RICH_TEXT_NODE_TYPE_OGV_EP" -> rid.toLongOrNull()?.takeIf { it > 0 }?.let { "ep:$it" } ?: dynamicLink(jump)
+            // Upstream searches the #tag#; only real topic pages become links here.
+            "RICH_TEXT_NODE_TYPE_TOPIC" -> topicRoute(jump.https())
+            "RICH_TEXT_NODE_TYPE_WEB" -> dynamicLink(jump.ifEmpty { original })
+            "RICH_TEXT_NODE_TYPE_VOTE", "RICH_TEXT_NODE_TYPE_LOTTERY", "RICH_TEXT_NODE_TYPE_VIEW_PICTURE" -> null
+            else -> dynamicLink(jump)
+        }.orEmpty()
+        val start = out.length
+        out.append(shown)
+        if (route.isNotEmpty()) links += DynamicLink(start, out.length, route)
+    }
+    val text = out.toString().trimEnd()
+    return DynamicRichText(text, links.mapNotNull { link ->
+        if (link.start >= text.length) null else link.copy(end = minOf(link.end, text.length))
+    })
+}
+
+// ---- items (lib/models/dynamics/result.dart) ----
+
+private fun picturesOf(list: List<JSONObject>, key: String) = list.mapNotNull { pic ->
+    articleImage(pic.str(key).ifEmpty { pic.str("url").ifEmpty { pic.str("src") } })
+        ?.let { DynamicPicture(it, pic.optInt("width"), pic.optInt("height")) }
+}
+
+private fun cover(raw: String) = articleImage(raw).orEmpty()
+
+private fun liveTarget(info: JSONObject): DynamicTarget? {
+    val room = info.idOf("room_id") ?: return null
+    return DynamicTarget("直播", info.str("title").decodeEntities().ifBlank { "直播间 $room" }, cover(info.str("cover")),
+        listOf(info.str("area_name"), info.obj("watched_show").str("text_large")).filter(String::isNotBlank).joinToString(" · "),
+        "live:$room")
+}
+
+private fun liveContent(raw: String): JSONObject = runCatching { JSONObject(raw) }.getOrNull()?.obj("live_play_info") ?: JSONObject()
+
+private fun majorTarget(type: String, major: JSONObject, basic: JSONObject): DynamicTarget? {
+    major.optJSONObject("archive")?.let { archive ->
+        val pgc = if (archive.optInt("type") == 2) dynamicLink(archive.str("jump_url"))
+            .takeIf { it.startsWith("ss:") || it.startsWith("ep:") } else null
+        val route = pgc ?: videoId(archive.str("bvid")) ?: archive.idOf("aid")?.let(::dynamicAvToBv)
+            ?: dynamicLink(archive.str("jump_url"))
+        val play = archive.obj("stat").str("play")
+        return DynamicTarget(archive.obj("badge").str("text").takeUnless { it.isBlank() || it == "投稿视频" } ?: "视频",
+            archive.str("title").decodeEntities().ifBlank { "视频" }, cover(archive.str("cover")),
+            listOf(archive.str("duration_text"), if (play.isBlank()) "" else "${play}播放")
+                .filter(String::isNotBlank).joinToString(" · "), route)
+    }
+    major.optJSONObject("ugc_season")?.let { season ->
+        val route = season.idOf("aid")?.let(::dynamicAvToBv) ?: dynamicLink(season.str("jump_url"))
+        return DynamicTarget("合集", season.str("title").decodeEntities().ifBlank { "合集" }, cover(season.str("cover")),
+            season.str("duration_text"), route)
+    }
+    major.optJSONObject("pgc")?.let { pgc ->
+        val route = pgc.idOf("epid")?.let { "ep:$it" } ?: pgc.idOf("season_id")?.let { "ss:$it" }
+            ?: dynamicLink(pgc.str("jump_url"))
+        return DynamicTarget(pgc.obj("badge").str("text").ifBlank { "番剧" }, pgc.str("title").decodeEntities().ifBlank { "剧集" },
+            cover(pgc.str("cover")), pgc.obj("stat").str("play").let { if (it.isBlank()) "" else "${it}播放" }, route)
+    }
+    major.optJSONObject("article")?.let { article ->
+        val id = article.idOf("id")
+        return DynamicTarget("专栏", article.str("title").decodeEntities().ifBlank { "专栏" },
+            cover(article.optJSONArray("covers")?.optString(0).orEmpty()), article.str("label"),
+            id?.let { "article:$it" } ?: dynamicLink(article.str("jump_url")))
+    }
+    major.optJSONObject("live")?.let { live ->
+        val room = live.idOf("id")
+        return DynamicTarget(live.obj("badge").str("text").ifBlank { "直播" }, live.str("title").decodeEntities().ifBlank { "直播" },
+            cover(live.str("cover")), listOf(live.str("desc_first"), live.str("desc_second")).filter(String::isNotBlank)
+                .joinToString(" · "), room?.let { "live:$it" } ?: dynamicLink(live.str("jump_url")))
+    }
+    major.optJSONObject("live_rcmd")?.let { rcmd -> liveTarget(liveContent(rcmd.str("content")))?.let { return it } }
+    major.optJSONObject("subscription_new")?.let { sub ->
+        liveTarget(liveContent(sub.obj("live_rcmd").str("content")))?.let { return it }
+    }
+    major.optJSONObject("courses")?.let { course ->
+        return DynamicTarget("课程", course.str("title").decodeEntities().ifBlank { "课程" }, cover(course.str("cover")),
+            course.str("sub_title"), dynamicLink(course.str("jump_url")))
+    }
+    major.optJSONObject("medialist")?.let { list ->
+        return DynamicTarget("收藏夹", list.str("title").decodeEntities().ifBlank { "收藏夹" }, cover(list.str("cover")),
+            list.str("sub_title"), dynamicLink(list.str("jump_url")))
+    }
+    major.optJSONObject("music")?.let { music ->
+        return DynamicTarget("音频", music.str("title").decodeEntities().ifBlank { "音频" }, cover(music.str("cover")),
+            music.str("label"), dynamicLink(music.str("jump_url")))
+    }
+    (major.optJSONObject("common") ?: major.optJSONObject("upower_common"))?.let { common ->
+        val title = common.str("title").decodeEntities()
+        if (title.isNotBlank()) return DynamicTarget(common.obj("badge").str("text").ifBlank { "链接" }, title,
+            cover(common.str("cover")), common.str("desc"), dynamicLink(common.str("jump_url")))
+    }
+    if (type == "DYNAMIC_TYPE_ARTICLE") {
+        // With itemOpusStyle an article arrives as an opus; basic.rid_str is its cvid.
+        val opus = major.obj("opus")
+        val route = basic.idOf("rid_str")?.let { "article:$it" } ?: dynamicLink(opus.str("jump_url"))
+        return DynamicTarget("专栏", opus.str("title").decodeEntities().ifBlank { "阅读专栏" },
+            cover(opus.list("pics").firstOrNull()?.str("url").orEmpty()), "", route)
+    }
+    return null
+}
+
+private fun additionalTarget(additional: JSONObject): DynamicTarget? {
+    additional.optJSONObject("ugc")?.let { ugc ->
+        val title = ugc.str("title").decodeEntities()
+        if (title.isNotBlank()) return DynamicTarget("视频", title, cover(ugc.str("cover")), ugc.str("desc_second"),
+            dynamicLink(ugc.str("jump_url")))
+    }
+    additional.optJSONObject("reserve")?.let { reserve ->
+        val title = reserve.str("title").decodeEntities()
+        if (title.isNotBlank()) return DynamicTarget("预约", title, "",
+            listOf(reserve.obj("desc1").str("text"), reserve.obj("desc2").str("text")).filter(String::isNotBlank)
+                .joinToString(" · "), dynamicLink(reserve.str("jump_url")))
+    }
+    additional.optJSONObject("vote")?.let { vote ->
+        val title = vote.str("title").ifBlank { vote.str("desc") }.decodeEntities()
+        val joined = vote.optLong("join_num")
+        if (title.isNotBlank()) return DynamicTarget("投票", title, "", if (joined > 0) "${countText(joined)}人参与" else "")
+    }
+    additional.optJSONObject("common")?.let { common ->
+        val title = common.str("title").decodeEntities()
+        if (title.isNotBlank()) return DynamicTarget(common.str("head_text").ifBlank { "相关" }, title, cover(common.str("cover")),
+            common.str("desc1"), dynamicLink(common.str("jump_url")))
+    }
+    return null
+}
+
+/** Parses one web dynamic item (data.item of the detail API, or a feed item). */
+internal fun parseDynamic(item: JSONObject, nested: Boolean = false): DynamicPost {
+    val type = item.str("type")
+    val modules = item.obj("modules")
+    val author = modules.obj("module_author")
+    val dynamic = modules.obj("module_dynamic")
+    val major = dynamic.obj("major")
+    val opus = major.obj("opus")
+    val basic = item.obj("basic")
+    val stat = modules.obj("module_stat")
+    val desc = dynamic.obj("desc")
+    val summary = opus.obj("summary")
+    val nodes = desc.list("rich_text_nodes")
+    var rich = dynamicRichText(nodes, desc.str("text"))
+    if (rich.text.isBlank()) rich = dynamicRichText(summary.list("rich_text_nodes"), summary.str("text"))
+    val pictures = (picturesOf(opus.list("pics"), "url") + picturesOf(major.obj("draw").list("items"), "src") +
+        (nodes + summary.list("rich_text_nodes")).filter { it.str("type") == "RICH_TEXT_NODE_TYPE_VIEW_PICTURE" }
+            .flatMap { picturesOf(it.list("pics"), "src") }).distinctBy { it.url }
+    val target = majorTarget(type, major, basic)
+    val notice = listOf(major.obj("none").str("tips"), major.obj("blocked").str("hint_message"),
+        major.obj("blocked").str("title"), item.obj("fallback").let { if (it.length() > 0) "该内容暂不支持显示" else "" })
+        .firstOrNull(String::isNotBlank).orEmpty()
+    val topic = dynamic.optJSONObject("topic")?.let { t ->
+        val id = t.idOf("id") ?: return@let null
+        DynamicTopic(id, t.str("name").ifBlank { "话题 $id" })
+    }
+    val time = listOf(author.str("pub_time"), author.str("pub_action")).filter(String::isNotBlank).joinToString(" · ")
+    return DynamicPost(
+        id = item.str("id_str").ifEmpty { item.str("id") }.takeIf(::validDynamicId).orEmpty(),
+        type = type,
+        author = author.asDynamicUser(),
+        time = time,
+        // An article's title belongs on its card.
+        title = if (type == "DYNAMIC_TYPE_ARTICLE") "" else opus.str("title").decodeEntities().trim(),
+        text = rich.text,
+        links = rich.links,
+        pictures = pictures,
+        target = target,
+        extra = additionalTarget(dynamic.obj("additional")),
+        original = if (nested) null else item.optJSONObject("orig")?.let { parseDynamic(it, true) },
+        forwards = stat.obj("forward").optLong("count"),
+        comments = stat.obj("comment").optLong("count"),
+        likes = stat.obj("like").optLong("count"),
+        commentId = basic.idOf("comment_id_str") ?: 0L,
+        commentType = basic.optInt("comment_type"),
+        topic = topic,
+        notice = notice,
+    )
+}
+
+internal fun Bili.dynamic(id: String): DynamicPost {
+    require(validDynamicId(id))
+    val item = api("/x/polymer/web-dynamic/v1/detail", "timezone_offset" to -480, "id" to id,
+        "features" to DYNAMIC_FEATURES, "gaia_source" to "Athena", "web_location" to "333.1330",
+        "x-bili-device-req-json" to """{"platform":"web","device":"pc","spmid":"333.1330"}""")
+        .obj("data").optJSONObject("item") ?: throw IOException("服务未返回动态内容")
+    val post = parseDynamic(item)
+    return if (post.id.isEmpty()) post.copy(id = id) else post
+}
+
+// ---- 转发 and 点赞 lists (web detail/forward and detail/reaction) ----
+
+internal fun parseReposts(data: JSONObject, offset: String): DynamicPeople {
+    val people = data.list("items").mapNotNull { item ->
+        // Usually {user, desc, pub_time, id_str}; also accept a full dynamic item.
+        val modules = item.optJSONObject("modules")
+        val user = (item.optJSONObject("user") ?: modules?.obj("module_author") ?: return@mapNotNull null).asDynamicUser()
+        val desc = item.optJSONObject("desc") ?: modules?.obj("module_dynamic")?.obj("desc") ?: JSONObject()
+        val text = dynamicRichText(desc.list("rich_text_nodes"), desc.str("text")).text
+        val id = item.str("id_str").takeIf(::validDynamicId)
+        val time = item.str("pub_time").ifEmpty { modules?.obj("module_author")?.str("pub_time").orEmpty() }
+        if (user.name.isBlank() && text.isBlank()) return@mapNotNull null
+        DynamicPerson(user, text, time, id?.let { "dynamic:$it" } ?: user.route.orEmpty())
+    }
+    return DynamicPeople(people, data.str("offset").takeIf { data.optBoolean("has_more") && it.isNotEmpty() && it != offset },
+        data.optLong("total"))
+}
+
+internal fun parseLikes(data: JSONObject, offset: String): DynamicPeople {
+    val people = data.list("items").mapNotNull { item ->
+        val user = (item.optJSONObject("user") ?: item).asDynamicUser()
+        if (user.name.isBlank()) return@mapNotNull null
+        DynamicPerson(user, item.str("desc"), item.str("action"), user.route.orEmpty())
+    }
+    return DynamicPeople(people, data.str("offset").takeIf { data.optBoolean("has_more") && it.isNotEmpty() && it != offset },
+        data.optLong("total"))
+}
+
+internal fun Bili.repostList(id: String, offset: String = ""): DynamicPeople {
+    require(validDynamicId(id))
+    return parseReposts(api("/x/polymer/web-dynamic/v1/detail/forward", "id" to id, "offset" to offset).obj("data"), offset)
+}
+
+/** 点赞 list. The web endpoint pages by an offset cursor; [offset] is "" for the first page. */
+internal fun Bili.likeList(id: String, offset: String = ""): DynamicPeople {
+    require(validDynamicId(id))
+    return parseLikes(api("/x/polymer/web-dynamic/v1/detail/reaction", "id" to id, "offset" to offset).obj("data"), offset)
+}
+
+// ---- 话题 (lib/pages/dynamics_topic, lib/pages/dynamics_topic_rcmd) ----
+
+private fun JSONObject.topicItem(fallback: Long = 0): DynamicTopic? {
+    val id = idOf("id") ?: fallback.takeIf { it > 0 } ?: return null
+    return DynamicTopic(id, str("name").decodeEntities().trim().ifBlank { "话题 $id" },
+        str("description").decodeEntities().trim(), optLong("view"), optLong("discuss"))
+}
+
+internal fun Bili.topicHeader(id: Long): DynamicTopic {
+    require(id > 0)
+    val data = api("https://app.bilibili.com/x/topic/web/details/top", "topic_id" to id, "source" to "Web").obj("data")
+    return data.obj("top_details").obj("topic_item").topicItem(id) ?: throw IOException("服务未返回话题")
+}
+
+internal fun parseTopicFeed(list: JSONObject, sort: Int, offset: String): DynamicTopicFeed {
+    val posts = list.list("items").mapNotNull { it.optJSONObject("dynamic_card_item")?.let(::parseDynamic) }
+        .filter { it.id.isNotEmpty() }.distinctBy { it.id }
+    val conf = list.obj("topic_sort_by_conf")
+    val sorts = conf.list("all_sort_by").mapNotNull { option ->
+        val name = option.str("sort_name")
+        if (name.isBlank() || !option.has("sort_by")) null else DynamicTopicSort(option.optInt("sort_by"), name)
+    }.distinctBy { it.value }
+    return DynamicTopicFeed(posts, list.str("offset").takeIf { list.optBoolean("has_more") && it.isNotEmpty() && it != offset },
+        sorts, conf.optInt("show_sort_by", sort))
+}
+
+/** A page of a topic's dynamics. [sort] 0 lets the service choose; [offset] is "" for the first page. */
+internal fun Bili.topic(id: Long, sort: Int, offset: String = ""): DynamicTopicFeed {
+    require(id > 0)
+    val list = api("/x/polymer/web-dynamic/v1/feed/topic", "topic_id" to id, "sort_by" to sort, "offset" to offset,
+        "page_size" to 20, "source" to "Web", "features" to DYNAMIC_FEATURES).obj("data").obj("topic_card_list")
+    return parseTopicFeed(list, sort, offset)
+}
+
+internal fun Bili.topicRecommend(): List<DynamicTopic> =
+    api("/x/topic/web/dynamic/rcmd", "source" to "Web", "page_size" to 25, "web_location" to "333.1365")
+        .obj("data").list("topic_items").mapNotNull { it.topicItem() }.distinctBy { it.id }

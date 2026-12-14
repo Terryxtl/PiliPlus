@@ -4,7 +4,7 @@
 
 按原版 `lib/pages/**/view.dart` 穷举 164 个页面和面板。每行对照同一数据的布局、暗色、旋转、入口、返回位置、加载、空白、失败重试及持久化。只有原版 Android 和两种目标架构真机逐项比对后才能标为通过。部分表示存在原生路径，不能据此判断一致。只列目标行为，不含第三方服务许可。
 
-当前 80 项部分移植，84 项待做，0 项通过双架构对照验收。入口测试、接口实测与设备验证分别记录在 [验证记录](VERIFICATION.md)。
+当前 102 项部分移植，62 项待做，0 项通过双架构对照验收。入口测试、接口实测与设备验证分别记录在 [验证记录](VERIFICATION.md)。
 
 0.3.1 接力范围为 `video`。用本地合成样本及 Robolectric 测试入口手势、画中画回调、后台暂停和受限媒体控制。公网 DASH 视频分轨曾返回 403，没有验证公网合流或真实系统浮窗。下一轮仍需 ARM 双架构实机对照。
 
@@ -22,8 +22,8 @@
 |[audio](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/audio/view.dart)|音频播放与队列|待做|
 |[blacklist](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/blacklist/view.dart)|黑名单分页、移除|待做|
 |[bubble](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/bubble/view.dart)|气泡选择|待做|
-|[common/dyn/like_list](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/common/dyn/like_list/view.dart)|动态点赞者、进空间|待做|
-|[common/dyn/repost_list](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/common/dyn/repost_list/view.dart)|转发列表、进详情|待做|
+|[common/dyn/like_list](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/common/dyn/like_list/view.dart)|动态点赞者、进空间|部分 · 网页接口点赞者列表、进空间|
+|[common/dyn/repost_list](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/common/dyn/repost_list/view.dart)|转发列表、进详情|部分 · 网页接口转发列表、进详情|
 |[contact](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/contact/view.dart)|联系人选择、发送|待做|
 |[danmaku](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/danmaku/view.dart)|弹幕列表、定位、复制|部分 · XML 普通滚动与顶底弹幕，缺高级样式、交互和分段|
 |[danmaku_block](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/danmaku_block/view.dart)|关键词与用户屏蔽|部分 · 本机关键词、正则、用户屏蔽，未同步账号云端规则|
@@ -37,13 +37,13 @@
 |[dynamics_create](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_create/view.dart)|图文编辑、表情、发布|待做|
 |[dynamics_create_reserve](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_create_reserve/view.dart)|预约创建|待做|
 |[dynamics_create_vote](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_create_vote/view.dart)|投票选项与截止时间|待做|
-|[dynamics_detail](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_detail/view.dart)|正文媒体、评论、点赞|待做|
+|[dynamics_detail](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_detail/view.dart)|正文媒体、评论、点赞|部分 · 原生正文、图片、链接卡片、转发原动态、评论，缺点赞转发操作|
 |[dynamics_mention](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_mention/view.dart)|搜索并插入用户|待做|
 |[dynamics_repost](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_repost/view.dart)|转发及评论|待做|
 |[dynamics_select_topic](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_select_topic/view.dart)|话题搜索与插入|待做|
 |[dynamics_tab](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_tab/view.dart)|按类型分页、过滤|部分 · 分类、刷新与偏移量分页，缺屏蔽规则|
-|[dynamics_topic](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_topic/view.dart)|话题详情、排序|待做|
-|[dynamics_topic_rcmd](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_topic_rcmd/view.dart)|推荐话题、跳转|待做|
+|[dynamics_topic](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_topic/view.dart)|话题详情、排序|部分 · 话题头部与动态流、排序|
+|[dynamics_topic_rcmd](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_topic_rcmd/view.dart)|推荐话题、跳转|部分 · 推荐话题列表与跳转|
 |[emote](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/emote/view.dart)|表情面板切换、插入|待做|
 |[episode_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/episode_panel/view.dart)|选集、倒序|部分 · 投稿选集横条，剧集分组、倒序和选集。缺完整面板|
 |[fan](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/fan/view.dart)|粉丝分页、移除|待做|
@@ -80,12 +80,12 @@
 |[live_area_detail/child](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_area_detail/child/view.dart)|子分区房间列表|部分 · 公开房间卡片、去重分页和进房，子分区列表仅模拟|
 |[live_dm_block](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_dm_block/view.dart)|直播弹幕屏蔽|待做|
 |[live_emote](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_emote/view.dart)|直播表情发送|待做|
-|[live_follow](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_follow/view.dart)|关注直播、开播状态|待做|
+|[live_follow](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_follow/view.dart)|关注直播、开播状态|部分 · 登录后关注的直播与开播状态|
 |[live_room](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_room/view.dart)|直播源、清晰度、弹幕、礼物、SC|部分 · 房间资料、AVC 线路、画质、前台状态复查、近期文字弹幕。缺实时推送、礼物、SC 和完整控制器|
-|[live_room/contribution_rank](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_room/contribution_rank/view.dart)|贡献榜分页|待做|
+|[live_room/contribution_rank](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_room/contribution_rank/view.dart)|贡献榜分页|部分 · 在线榜、日榜、周榜、月榜分页|
 |[live_room/send_danmaku](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_room/send_danmaku/view.dart)|直播发言与表情|待做|
-|[live_search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_search/view.dart)|直播搜索|待做|
-|[live_search/child](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_search/child/view.dart)|分类结果、进房|待做|
+|[live_search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_search/view.dart)|直播搜索|部分 · 网页搜索直播间与主播|
+|[live_search/child](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_search/child/view.dart)|分类结果、进房|部分 · 分类结果、分页、进房|
 |[log_table](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/log_table/view.dart)|登录、经验、硬币日志|待做|
 |[login](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/login/view.dart)|多账号、扫码、短信、Cookie、退出|部分 · 网页扫码添加与更新、分账号加密、切换与退出，缺分用途账号、短信、手动 Cookie 和 HD 登录|
 |[login_devices](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/login_devices/view.dart)|设备管理|待做|
@@ -93,22 +93,22 @@
 |[main_reply](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/main_reply/view.dart)|主评论定位、回复|部分 · 视频、专栏共用评论列表，缺定位与回复操作|
 |[match_info](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/match_info/view.dart)|赛事详情|待做|
 |[member](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member/view.dart)|用户空间、关注与分栏|部分 · 公开用户卡片、投稿、动态、合集、公开收藏、资料，本机与在线关注，缺资料编辑、粉丝列表|
-|[member_article](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_article/view.dart)|用户专栏|待做|
+|[member_article](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_article/view.dart)|用户专栏|部分 · 网页接口专栏列表、原生阅读|
 |[member_audio](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_audio/view.dart)|用户音频|待做|
 |[member_cheese](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_cheese/view.dart)|用户课程|待做|
-|[member_coin_arc](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_coin_arc/view.dart)|投币视频|待做|
+|[member_coin_arc](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_coin_arc/view.dart)|投币视频|部分 · 公开投币视频，未公开时提示|
 |[member_comic](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_comic/view.dart)|漫画列表|待做|
 |[member_contribute](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_contribute/view.dart)|投稿分类|部分 · 投稿视频（最新与最多播放）、合集与系列|
 |[member_dynamics](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_dynamics/view.dart)|空间动态、搜索|部分 · 个人空间的首屏公开动态，缺空间动态搜索、完整分页|
 |[member_favorite](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_favorite/view.dart)|公开收藏|部分 · 公开收藏夹与其中视频|
 |[member_guard](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_guard/view.dart)|舰长列表|待做|
 |[member_home](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_home/view.dart)|个人主页、置顶|部分 · 头像、签名、认证、会员与关注粉丝获赞，缺置顶与主页推荐|
-|[member_like_arc](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_like_arc/view.dart)|点赞视频|待做|
-|[member_opus](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_opus/view.dart)|用户图文|待做|
-|[member_pgc](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_pgc/view.dart)|用户追番追剧|待做|
+|[member_like_arc](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_like_arc/view.dart)|点赞视频|部分 · 公开点赞视频，未公开时提示|
+|[member_opus](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_opus/view.dart)|用户图文|部分 · 图文列表进原生动态|
+|[member_pgc](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_pgc/view.dart)|用户追番追剧|部分 · 追番追剧列表|
 |[member_profile](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_profile/view.dart)|个人资料查看|部分 · UID、签名、等级、生日、学校、职业等公开资料|
-|[member_search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_search/view.dart)|空间内搜索|待做|
-|[member_search/child](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_search/child/view.dart)|空间搜索分类与分页|待做|
+|[member_search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_search/view.dart)|空间内搜索|部分 · 空间内视频与动态搜索|
+|[member_search/child](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_search/child/view.dart)|空间搜索分类与分页|部分 · 视频、动态分类与分页|
 |[member_season_series](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_season_series/view.dart)|合集与系列|部分 · 合集与系列列表及视频|
 |[member_shop](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_shop/view.dart)|商品橱窗|待做|
 |[member_upower_rank](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_upower_rank/view.dart)|充电排行|待做|
@@ -126,9 +126,9 @@
 |[music/video](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/music/video/view.dart)|相关视频|待做|
 |[my_reply](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/my_reply/view.dart)|我的评论与跳转|待做|
 |[pgc](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/pgc/view.dart)|番剧影视首页、时间表|部分 · 番剧与影视索引、分页、原生剧集详情，缺时间表与专题|
-|[pgc_index](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/pgc_index/view.dart)|索引条件筛选|待做|
-|[pgc_review](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/pgc_review/view.dart)|剧评列表|待做|
-|[pgc_review/child](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/pgc_review/child/view.dart)|长短评排序|待做|
+|[pgc_index](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/pgc_index/view.dart)|索引条件筛选|部分 · 条件筛选、排序、宽屏左侧筛选|
+|[pgc_review](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/pgc_review/view.dart)|剧评列表|部分 · 短评长评列表|
+|[pgc_review/child](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/pgc_review/child/view.dart)|长短评排序|部分 · 默认与最新排序、游标分页|
 |[pgc_review/post](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/pgc_review/post/view.dart)|评分与发评|待做|
 |[popular_precious](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/popular_precious/view.dart)|入站必刷|部分 · 热门、周榜、必刷列表|
 |[popular_series](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/popular_series/view.dart)|每周必看、切换期数|部分 · 热门、周榜、必刷列表|
@@ -150,11 +150,11 @@
 |[settings_search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/settings_search/view.dart)|搜索设置并定位|待做|
 |[share](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/share/view.dart)|复制、系统分享、私信|部分 · 系统分享视频链接|
 |[space_setting](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/space_setting/view.dart)|空间隐私配置|待做|
-|[sponsor_block](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/sponsor_block/view.dart)|跳过片段、标记|待做|
+|[sponsor_block](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/sponsor_block/view.dart)|跳过片段、标记|部分 · 默认关闭，按类别跳过或提示，未做上报与投票|
 |[subscription](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/subscription/view.dart)|订阅列表|待做|
 |[subscription_detail](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/subscription_detail/view.dart)|订阅内容、取消|待做|
 |[video](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/view.dart)|播放暂停、进度、手势、倍速、画质、字幕、弹幕、全屏、画中画|部分 · Media3 单时间轴、变速、手势、全屏、循环、前台媒体控制、公开 AVC/AAC 切换与 BCC 字幕。0.3.1 增加手动画中画、长按恢复与退后台暂停。缺自动小窗、后台音频服务和双架构验证，见[播放器记录](PLAYBACK.md)|
-|[video/ai_conclusion](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/ai_conclusion/view.dart)|AI摘要与跳转|待做|
+|[video/ai_conclusion](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/ai_conclusion/view.dart)|AI摘要与跳转|部分 · 摘要与提纲跳转，游客可能无权限|
 |[video/download_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/download_panel/view.dart)|选集、清晰度、缓存|部分 · 普通投稿选 P 与画质、重复检查与许可提示，缺分轨、批量合集和音质|
 |[video/introduction/local](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/introduction/local/view.dart)|离线详情、切换分集|部分 · 分集列表进入本地回放与续播，缺播放器内切集和完整离线详情|
 |[video/introduction/pgc](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/introduction/pgc/view.dart)|番剧介绍、追番、跳过片头尾|部分 · 简介、切季、正片与附加分集、本机追番追剧。缺在线同步和跳过片头尾|
@@ -171,7 +171,7 @@
 |[video/reply_search_item](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/reply_search_item/view.dart)|评论搜索|待做|
 |[video/reply_search_item/child](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/reply_search_item/child/view.dart)|评论结果定位|待做|
 |[video/send_danmaku](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/send_danmaku/view.dart)|发送弹幕、样式|待做|
-|[video/view_point](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/view_point/view.dart)|章节定位|待做|
+|[video/view_point](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/view_point/view.dart)|章节定位|部分 · 章节列表、点按跳转、进度条刻度|
 |[webdav](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/webdav/view.dart)|备份还原与冲突|待做|
 |[webview](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/webview/view.dart)|网页内导航、链接分流|待做|
 |[whisper](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/whisper/view.dart)|私信会话、置顶删除|部分 · 单聊会话、未读数、摘要和分页，缺置顶、删除、用户卡片及推送|

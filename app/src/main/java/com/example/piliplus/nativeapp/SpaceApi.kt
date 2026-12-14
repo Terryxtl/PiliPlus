@@ -1,7 +1,9 @@
 package com.example.piliplus.nativeapp
 
 import android.util.Base64
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.Locale
 import kotlin.random.Random
 
@@ -195,4 +197,218 @@ internal fun Bili.spaceFolderVideos(folder: Long, page: Int): List<Entry> {
         "order" to "mtime", "type" to 0, "tid" to 0, "platform" to "web")
         .obj("data").list("medias").filter { it.optInt("type", 2) == 2 && it.optInt("attr") !in setOf(1, 9) }
         .mapNotNull { it.spaceVideo() }
+}
+
+// G5: 专栏、图文、投币与点赞视频、追番追剧、空间搜索. Upstream reads 专栏, 投币, 点赞 and 追番 from App
+// endpoints (app.bilibili.com, App-signed); the guest client cannot sign those, so the web
+// equivalents are used, as for the lists above.
+
+/**
+ * One page of a space list. [more] is false at the end, [hidden] when the owner keeps the list
+ * private (the service's privacy code), and [next] is the cursor for the following page where
+ * the endpoint pages by offset instead of page number.
+ */
+data class SpacePage(val items: List<Entry>, val more: Boolean, val hidden: Boolean = false, val next: String = "")
+
+/** The service's "用户隐私设置未公开" code for space lists. */
+internal const val SPACE_PRIVATE_CODE = 53013
+
+/**
+ * Upstream signs these with WBI although their paths have no /wbi/. [Bili.api] does not sign
+ * them yet; the integrator can add `|| path in SPACE_SIGNED_PATHS` to its signing condition.
+ */
+internal val SPACE_SIGNED_PATHS = setOf("/x/polymer/web-dynamic/v1/opus/feed/space")
+
+/** Route for a dynamic or opus id; the dynamic detail page is another module's "dynamic:" route. */
+internal fun spaceDynamicRoute(id: String): String? =
+    id.trim().takeIf { it.isNotEmpty() && it.length <= 20 && it.all(Char::isDigit) && it.any { c -> c != '0' } }
+        ?.let { "dynamic:$it" }
+
+private const val BV_TABLE = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
+
+/** av to BV, as upstream IdUtils.av2bv; App-shaped lists give only the aid. */
+internal fun aidToBvid(aid: Long): String {
+    require(aid > 0)
+    val chars = "BV1000000000".toCharArray()
+    var index = chars.size - 1
+    var rest = ((1L shl 51) or aid) xor 23442827791579L
+    while (rest > 0 && index >= 0) {
+        chars[index--] = BV_TABLE[(rest % 58).toInt()]
+        rest /= 58
+    }
+    chars[3] = chars[9].also { chars[9] = chars[3] }
+    chars[4] = chars[7].also { chars[7] = chars[4] }
+    return String(chars)
+}
+
+private fun privateList(error: IOException) = error.message?.startsWith("接口 $SPACE_PRIVATE_CODE ") == true
+
+/** Runs [load]; the privacy code becomes an empty hidden page instead of an error. */
+private inline fun orHidden(load: () -> SpacePage): SpacePage = try {
+    load()
+} catch (e: IOException) {
+    if (privateList(e)) SpacePage(emptyList(), false, hidden = true) else throw e
+}
+
+private fun pageMore(count: Int, page: Int, size: Int, items: List<Entry>) =
+    items.isNotEmpty() && (if (count >= 0) page * size < count else items.size >= size)
+
+/** A 专栏 article from the web list (articles) or the App list (item). */
+internal fun JSONObject.spaceArticle(): Entry? {
+    val id = optLong("id").takeIf { it > 0 } ?: return null
+    val image = optJSONArray("image_urls")?.optString(0).orEmpty().ifBlank { str("banner_url") }
+        .ifBlank { optJSONArray("origin_image_urls")?.optString(0).orEmpty() }.https()
+    val stats = obj("stats")
+    val info = listOfNotNull(stats.number("view").takeIf { it >= 0 }?.let { "${spaceCount(it)} 阅读" },
+        stats.number("like").takeIf { it > 0 }?.let { "${spaceCount(it)} 点赞" }).joinToString(" · ")
+    val author = obj("author")
+    return Entry("article:$id", str("title").clean().ifBlank { "专栏 cv$id" }, image,
+        author.str("name"), author.str("mid"), info)
+}
+
+internal fun parseSpaceArticles(data: JSONObject, page: Int, size: Int): SpacePage {
+    val list = data.optJSONArray("articles") ?: data.optJSONArray("item")
+    val items = list.objects().mapNotNull { it.spaceArticle() }
+    return SpacePage(items, pageMore(data.optInt("count", -1), page, size, items))
+}
+
+/** 图文 (opus) feed item: opus_id, content, cover.url, stat.like, jump_url. */
+internal fun JSONObject.spaceOpus(by: String = "", mid: String = ""): Entry? {
+    val fromUrl = Regex("""(?:https?:)?//(?:www|m)\.bilibili\.com/opus/(\d+)""")
+        .find(str("jump_url"))?.groupValues?.get(1).orEmpty()
+    val route = spaceDynamicRoute(str("opus_id")) ?: spaceDynamicRoute(fromUrl) ?: return null
+    val text = str("content").trim().ifBlank { str("title").trim() }.ifBlank { "图文" }
+    val likes = obj("stat").str("like").trim()
+    return Entry(route, text.take(200), obj("cover").str("url").https(), by, mid,
+        if (likes.isEmpty() || likes == "0") "" else "$likes 点赞")
+}
+
+internal fun parseSpaceOpus(data: JSONObject, by: String = "", mid: String = ""): SpacePage {
+    val items = data.list("items").mapNotNull { it.spaceOpus(by, mid) }
+    val next = data.str("offset")
+    return SpacePage(items, data.optBoolean("has_more") && next.isNotEmpty(), next = next)
+}
+
+/** Video from a web list (bvid) or an App list (param or aid only). */
+private fun JSONObject.spaceArc(): Entry? {
+    spaceVideo()?.let { return it }
+    val aid = optLong("aid").takeIf { it > 0 } ?: str("param").toLongOrNull()?.takeIf { it > 0 } ?: return null
+    return JSONObject(toString()).put("bvid", aidToBvid(aid)).spaceVideo()
+}
+
+/** 投币 / 点赞 videos: web data is a list or {list}, App data is {item}. Removed videos are left out. */
+internal fun parseSpaceArcs(response: JSONObject): SpacePage {
+    val data = response.opt("data")
+    val list: JSONArray? = when (data) {
+        is JSONArray -> data
+        is JSONObject -> data.optJSONArray("list") ?: data.optJSONArray("item")
+        else -> null
+    }
+    val items = list.objects().filter { it.optInt("state", 0) >= 0 }.mapNotNull { it.spaceArc() }.distinctBy { it.id }
+    return SpacePage(items, false)
+}
+
+/** 追番 / 追剧 follow list entry. */
+internal fun JSONObject.spaceSeason(): Entry? {
+    val id = optLong("season_id").takeIf { it > 0 } ?: return null
+    val progress = obj("new_ep").str("index_show").ifBlank { str("progress") }
+    return Entry("ss:$id", str("title").clean().ifBlank { "剧集 $id" }, str("cover").https(),
+        str("season_type_name"), "", progress)
+}
+
+internal fun parseSpaceSeasons(data: JSONObject, page: Int, size: Int): SpacePage {
+    val items = data.list("list").mapNotNull { it.spaceSeason() }
+    return SpacePage(items, pageMore(data.optInt("total", -1), page, size, items))
+}
+
+/** A dynamic from a feed/space style list, for 空间搜索. Videos and articles open natively. */
+internal fun JSONObject.spaceDynamic(mid: String = ""): Entry? {
+    val modules = obj("modules")
+    val author = modules.obj("module_author")
+    val dynamic = modules.obj("module_dynamic")
+    val major = dynamic.obj("major")
+    val archive = major.obj("archive")
+    val article = major.obj("article")
+    val opus = major.obj("opus")
+    val route = videoId(archive.str("bvid"))
+        ?: article.optLong("id").takeIf { it > 0 }?.let { "article:$it" }
+        ?: spaceDynamicRoute(str("id_str"))
+        ?: return null
+    val text = dynamic.obj("desc").str("text").trim()
+        .ifBlank { opus.obj("summary").str("text").trim() }
+        .ifBlank { opus.str("title").trim() }
+        .ifBlank { archive.str("title").clean() }
+        .ifBlank { article.str("title").clean() }
+        .ifBlank { if (optJSONObject("orig") != null) "转发动态" else "" }
+    if (text.isBlank()) return null
+    val image = archive.str("cover").ifBlank { opus.list("pics").firstOrNull()?.str("url").orEmpty() }
+        .ifBlank { major.obj("draw").list("items").firstOrNull()?.str("src").orEmpty() }
+        .ifBlank { article.optJSONArray("covers")?.optString(0).orEmpty() }.https()
+    return Entry(route, text.take(200), image, author.str("name"), author.str("mid").ifBlank { mid },
+        author.str("pub_time"))
+}
+
+internal fun parseSpaceDynamics(data: JSONObject, mid: String = ""): SpacePage {
+    val items = data.list("items").mapNotNull { it.spaceDynamic(mid) }
+    val next = data.str("offset")
+    return SpacePage(items, data.optBoolean("has_more") && items.isNotEmpty(), next = next)
+}
+
+/** 专栏: /x/space/wbi/article (web counterpart of upstream App /x/v2/space/article). */
+internal fun Bili.spaceArticles(mid: String, page: Int): SpacePage {
+    validMid(mid)
+    val size = 12
+    return parseSpaceArticles(api("/x/space/wbi/article", "mid" to mid, "pn" to page, "ps" to size,
+        "sort" to "publish_time", *webSpaceParams()).obj("data"), page, size)
+}
+
+/** 图文: offset-paged opus feed; [offset] is the previous page's [SpacePage.next]. */
+internal fun Bili.spaceOpus(mid: String, page: Int, offset: String, by: String = ""): SpacePage {
+    validMid(mid)
+    return parseSpaceOpus(api("/x/polymer/web-dynamic/v1/opus/feed/space", "host_mid" to mid,
+        "page" to page, "offset" to offset, "type" to "all", "web_location" to "333.1387").obj("data"), by, mid)
+}
+
+/** 投币视频 (web /x/space/coin/video); hidden when the user keeps it private. */
+internal fun Bili.spaceCoinVideos(mid: String): SpacePage {
+    validMid(mid)
+    return orHidden { parseSpaceArcs(api("/x/space/coin/video", "vmid" to mid)) }
+}
+
+/** 点赞视频 (web /x/space/like/video); hidden when the user keeps it private. */
+internal fun Bili.spaceLikedVideos(mid: String): SpacePage {
+    validMid(mid)
+    return orHidden { parseSpaceArcs(api("/x/space/like/video", "vmid" to mid)) }
+}
+
+/** 追番 ([cinema] false) or 追剧 ([cinema] true) follow list. */
+internal fun Bili.spaceSeasons(mid: String, cinema: Boolean, page: Int): SpacePage {
+    validMid(mid)
+    val size = 15
+    return orHidden {
+        parseSpaceSeasons(api("/x/space/bangumi/follow/list", "type" to (if (cinema) 2 else 1),
+            "follow_status" to 0, "vmid" to mid, "pn" to page, "ps" to size).obj("data"), page, size)
+    }
+}
+
+/** 空间搜索 · 视频: the submissions endpoint with a keyword, as upstream searchArchive. */
+internal fun Bili.spaceSearchVideos(mid: String, keyword: String, page: Int): SpacePage {
+    validMid(mid)
+    val term = keyword.trim()
+    require(term.isNotEmpty())
+    val size = 30
+    val data = api("/x/space/wbi/arc/search", "mid" to mid, "ps" to size, "tid" to 0, "pn" to page,
+        "keyword" to term, "order" to "pubdate", "order_avoided" to "true", *webSpaceParams()).obj("data")
+    val items = data.obj("list").list("vlist").mapNotNull { it.spaceVideo(mid = mid) }
+    return SpacePage(items, pageMore(data.obj("page").optInt("count", -1), page, size, items))
+}
+
+/** 空间搜索 · 动态, as upstream dynSearch; [offset] is the previous page's [SpacePage.next]. */
+internal fun Bili.spaceSearchDynamics(mid: String, keyword: String, page: Int, offset: String): SpacePage {
+    validMid(mid)
+    val term = keyword.trim()
+    require(term.isNotEmpty())
+    return parseSpaceDynamics(api("/x/polymer/web-dynamic/v1/feed/space/search", "host_mid" to mid,
+        "page" to page, "offset" to offset, "keyword" to term,
+        "features" to "itemOpusStyle,listOnlyfans,onlyfansQaCard", "web_location" to "333.1387").obj("data"), mid)
 }

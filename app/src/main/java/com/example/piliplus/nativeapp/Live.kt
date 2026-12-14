@@ -3,6 +3,8 @@ package com.example.piliplus.nativeapp
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -21,8 +23,19 @@ internal fun LiveHome(open: Open) {
     var section by rememberSaveable { mutableIntStateOf(0) }
     var parent by rememberSaveable { mutableLongStateOf(0) }
     var child by rememberSaveable { mutableLongStateOf(0) }
-    Choices(listOf("推荐直播", "直播分区"), section) { section = it }
-    if (section == 0) {
+    // Signed-in accounts also get their followed rooms (upstream live_follow).
+    val active = signedIn()
+    val sections = listOf("推荐直播", "直播分区") + if (active != null) listOf("关注") else emptyList()
+    val current = if (section in sections.indices) section else 0
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { Choices(sections, current) { section = it } }
+        IconButton({ open("liveSearch") }) { Icon(Icons.Default.Search, "搜索直播") }
+    }
+    if (current == 2 && active != null) {
+        LiveFollowList(active, open)
+        return
+    }
+    if (current == 0) {
         Feed("live", open) { page -> api.guest { feed("直播", page, 0) } }
         return
     }
@@ -123,6 +136,9 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                         if (room.anchor.isNotBlank()) TextButton({ open("user:${room.uid}") }, enabled = room.uid > 0) {
                             Text("主播 · ${room.anchor}")
                         }
+                        var ranking by remember { mutableStateOf(false) }
+                        if (room.uid > 0) TextButton({ ranking = true }) { Text("贡献榜") }
+                        if (ranking) LiveContributionSheet(room.id, room.uid, open) { ranking = false }
                         if (room.description.isNotBlank()) Text(room.description)
                         Spacer(Modifier.height(16.dp))
                     }

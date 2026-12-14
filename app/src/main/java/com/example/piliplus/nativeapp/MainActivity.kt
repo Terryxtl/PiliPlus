@@ -158,8 +158,13 @@ private fun App(app: PiliApp, initial: String?) {
                                 screen == "settings" -> Settings(mode, {
                                     mode = it
                                     app.prefs.edit().putInt("theme", it).apply()
-                                }, back, blockRules = { open("danmakuBlock") })
+                                }, back, blockRules = { open("danmakuBlock") }, sponsorBlock = { open("sponsorBlock") })
                                 screen == "danmakuBlock" -> DanmakuBlockPage(back)
+                                screen == "sponsorBlock" -> SponsorBlockSettings(back)
+                                screen == "liveSearch" -> LiveSearchPage(open, back)
+                                screen.startsWith("pgcIndex:") -> PgcIndexPage(screen, open, back)
+                                screen.startsWith("pgcReview:") -> PgcReviewPage(screen, open, back)
+                                screen.startsWith("dynamic:") || screen.startsWith("topic:") || screen == "topics" -> DynamicPage(screen, open, back)
                                 screen.startsWith("article:") || screen.startsWith("readlist:") -> ArticlePage(screen, open, back)
                                 screen.startsWith("account:") -> OnlineShelf(Shelf.valueOf(screen.substringAfter(':')), open, back)
                                 screen.startsWith("shelf:") -> ShelfPage(Shelf.valueOf(screen.substringAfter(':')), open, back)
@@ -269,6 +274,8 @@ fun Home(open: Open) {
                 val label = names[section]
                 if (label == "直播") LiveHome(open)
                 else if (label == "番剧" || label == "影视") {
+                    TextButton({ open(if (label == "番剧") "pgcIndex:1" else "pgcIndex:102") },
+                        Modifier.align(Alignment.End).padding(end = 8.dp)) { Text("索引") }
                     Feed(label, open, cell = cell) { page -> api.guest { feed(label, page, 0) } }
                 }
                 else if (label == "热门") Hot(open)

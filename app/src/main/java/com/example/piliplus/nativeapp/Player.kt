@@ -61,6 +61,8 @@ fun Video(route: String, open: Open, back: () -> Unit) {
             }) { Icon(Icons.Default.Share, "分享视频") }
         }
         Load(id, { app.api.detail(id) }) { detail ->
+            // Chapters, AI summary and segment skipping shared by the player and the 简介 tab.
+            val extras = remember { VideoExtrasState() }
             // Movable so switching between the stacked and side-by-side layouts (rotation, fold,
             // fullscreen) moves the player and tab content with their state instead of rebuilding them.
             val player = remember {
@@ -82,7 +84,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                             Playback(stream, cid, position, history, full, { full = !full },
                                 previous = if (index > 0) ({ part = index - 1 }) else null,
                                 next = if (index < video.parts.lastIndex) ({ part = index + 1 }) else null,
-                                wide = sideBySide)
+                                wide = sideBySide, extras = extras)
                         }
                     }
                 }
@@ -111,6 +113,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                                 Text("选集 · ${video.parts.size} P")
                                 Choices(video.parts.mapIndexed { i, p -> "P${i + 1} ${p.name}" }, index) { part = it }
                             }
+                            VideoExtrasPanel(id, video.parts[index].cid, item.mid, extras)
                             Text(video.description, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium)
                         }
                         1 -> Comments(video.aid, navigate)
@@ -168,7 +171,7 @@ internal suspend fun PiliApp.resumePosition(shelf: Shelf, id: String): Long {
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, full: Boolean,
                      fullscreen: () -> Unit, previous: (() -> Unit)? = null, next: (() -> Unit)? = null,
-                     cacheKey: String? = null, wide: Boolean = false) {
+                     cacheKey: String? = null, wide: Boolean = false, extras: VideoExtrasState? = null) {
     val app = LocalApp.current
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -345,6 +348,8 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
             }
             if (!pip && danmaku && cid != null && !error) Overlay(cid, player)
             if (!error) Captions(player, captions, controls && !pip)
+            if (extras != null && cid != null && item != null)
+                PlaybackExtras(player, view, extras, item.id.substringBefore('#'), cid, showPrompt = !pip && !error)
             if (error && pip) Text("播放失败，请展开重试", Modifier.align(Alignment.Center), color = Color.White)
             if (error && !pip) Button({ error = false; player.prepare(); player.play() }, Modifier.align(Alignment.Center)) {
                 Text("播放失败，重试")

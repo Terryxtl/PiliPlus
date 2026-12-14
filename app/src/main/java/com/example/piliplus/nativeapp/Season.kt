@@ -64,6 +64,7 @@ private fun SeasonOverview(season: Season, open: Open) {
             Text(entry.title, style = MaterialTheme.typography.titleLarge)
             if (entry.by.isNotBlank()) Text(entry.by, style = MaterialTheme.typography.bodySmall)
             Toggle(Shelf.SERIES, entry, "本机追番追剧")
+            PgcReviewEntry(entry.id, open)
         }
     }
     if (season.siblings.size > 1) {

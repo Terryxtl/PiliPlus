@@ -185,7 +185,8 @@ private fun Posts(mid: String, open: Open) {
 }
 
 @Composable
-fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit, blockRules: (() -> Unit)? = null) {
+fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit, blockRules: (() -> Unit)? = null,
+    sponsorBlock: (() -> Unit)? = null) {
     val app = LocalApp.current
     val layout = rememberWindowLayout()
     val general = @Composable {
@@ -202,6 +203,8 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit, blockRules: (() 
         }
         if (blockRules != null) ListItem({ Text("弹幕屏蔽") }, Modifier.clickable(onClick = blockRules),
             supportingContent = { Text("按关键词、正则或用户隐藏弹幕，仅保存在本机") })
+        if (sponsorBlock != null) ListItem({ Text("空降助手") }, Modifier.clickable(onClick = sponsorBlock),
+            supportingContent = { Text("跳过赞助、片头片尾等片段（第三方服务，默认关闭）") })
     }
     val playback = @Composable {
         var separate by remember { mutableStateOf(app.prefs.getBoolean("separateTracks", false)) }

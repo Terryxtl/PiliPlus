@@ -6,8 +6,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -18,14 +24,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val SpaceTabs = listOf("投稿", "动态", "合集", "收藏", "资料")
+// The original five tabs keep their positions; G5 tabs follow (the chip row scrolls).
+private val SpaceTabs = listOf("投稿", "动态", "合集", "收藏", "资料", "专栏", "图文", "追番", "投币", "点赞")
 
 // Falls back to the name on the first public post, as the space page did before the card existed.
 private suspend fun loadSpaceCard(app: PiliApp, mid: String): SpaceCard = try {
@@ -42,6 +52,7 @@ fun Member(mid: String, open: Open, back: () -> Unit) {
     val app = LocalApp.current
     val layout = rememberWindowLayout()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var searching by rememberSaveable { mutableStateOf(false) }
     val card by produceState<SpaceCard?>(null, mid) { value = loadSpaceCard(app, mid) }
     val active = signedIn()
     val uid = mid.toLongOrNull()
@@ -51,16 +62,23 @@ fun Member(mid: String, open: Open, back: () -> Unit) {
     }
     Column {
         Heading("UID $mid", back) {
+            if (!searching) IconButton({ searching = true }) { Icon(Icons.Default.Search, "搜索空间") }
             IconButton({ app.external("https://space.bilibili.com/$mid") }) { Icon(Icons.Default.Person, "网页空间") }
         }
-        if (layout.twoPane) {
+        if (searching && !layout.twoPane) {
+            // Compact windows give the whole page below the heading to the search.
+            SpaceSearch(mid, card, open) { searching = false }
+        } else if (layout.twoPane) {
             // Wide windows keep the profile column on the left and the selected tab on the right.
             TwoPane(layout, primaryWeight = .34f, primary = { pane ->
                 Column(pane.verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) { header(true) }
             }) { pane ->
                 Column(pane) {
-                    Choices(SpaceTabs, tab) { tab = it }
-                    SpaceTab(tab, mid, card, open)
+                    if (searching) SpaceSearch(mid, card, open) { searching = false }
+                    else {
+                        Choices(SpaceTabs, tab) { tab = it }
+                        SpaceTab(tab, mid, card, open)
+                    }
                 }
             }
         } else {
@@ -120,7 +138,12 @@ private fun SpaceTab(tab: Int, mid: String, card: SpaceCard?, open: Open) {
         1 -> SpacePosts(mid, open)
         2 -> SpaceCollectionsTab(mid, open)
         3 -> SpaceFoldersTab(mid, open)
-        else -> SpaceProfile(mid, card)
+        4 -> SpaceProfile(mid, card)
+        5 -> SpaceArticlesTab(mid, open)
+        6 -> SpaceOpusTab(mid, card, open)
+        7 -> SpaceSeasonsTab(mid, open)
+        8 -> SpaceArcsTab(mid, open, coins = true)
+        else -> SpaceArcsTab(mid, open, coins = false)
     }
 }
 
@@ -198,6 +221,153 @@ private fun SpaceFoldersTab(mid: String, open: Open) {
         val folder = chosen
         SubHeading(chosenName, "返回收藏夹列表") { chosen = 0L }
         Feed("folder:$folder", open, cell = cell) { page -> api.guest { spaceFolderVideos(folder, page) } }
+    }
+}
+
+@Composable
+private fun SpaceArticlesTab(mid: String, open: Open) {
+    val api = LocalApp.current.api
+    SpacePaged("articles:$mid", open, rows = true, empty = "暂无公开专栏") { page, _ ->
+        api.guest { spaceArticles(mid, page) }
+    }
+}
+
+@Composable
+private fun SpaceOpusTab(mid: String, card: SpaceCard?, open: Open) {
+    val api = LocalApp.current.api
+    val name = card?.name.orEmpty().takeUnless { it.startsWith("UID ") }.orEmpty()
+    SpacePaged("opus:$mid", open, rows = true, empty = "暂无公开图文") { page, offset ->
+        api.guest { spaceOpus(mid, page, offset, name) }
+    }
+}
+
+@Composable
+private fun SpaceSeasonsTab(mid: String, open: Open) {
+    val api = LocalApp.current.api
+    val cell = feedCell(rememberWindowLayout())
+    var kind by rememberSaveable { mutableIntStateOf(0) }
+    Column {
+        Choices(listOf("追番", "追剧"), kind) { kind = it }
+        val cinema = kind == 1
+        SpacePaged(listOf("seasons", mid, cinema), open, cell = cell,
+            empty = if (cinema) "暂无公开追剧" else "暂无公开追番") { page, _ ->
+            api.guest { spaceSeasons(mid, cinema, page) }
+        }
+    }
+}
+
+@Composable
+private fun SpaceArcsTab(mid: String, open: Open, coins: Boolean) {
+    val api = LocalApp.current.api
+    val cell = feedCell(rememberWindowLayout())
+    SpacePaged(listOf(if (coins) "coins" else "likes", mid), open, cell = cell,
+        empty = if (coins) "最近没有投币的视频" else "最近没有点赞的视频") { _, _ ->
+        api.guest { if (coins) spaceCoinVideos(mid) else spaceLikedVideos(mid) }
+    }
+}
+
+/** In-page 空间搜索: the user's videos or dynamics by keyword (upstream member_search). */
+@Composable
+private fun SpaceSearch(mid: String, card: SpaceCard?, open: Open, close: () -> Unit) {
+    val api = LocalApp.current.api
+    val keyboard = LocalSoftwareKeyboardController.current
+    val cell = feedCell(rememberWindowLayout())
+    var input by rememberSaveable { mutableStateOf("") }
+    var term by rememberSaveable { mutableStateOf("") }
+    var kind by rememberSaveable { mutableIntStateOf(0) }
+    BackHandler(onBack = close)
+    fun submit() {
+        val text = input.trim()
+        if (text.isEmpty()) return
+        keyboard?.hide()
+        input = text
+        term = text
+    }
+    Column {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "关闭搜索") }
+            val who = card?.name?.takeUnless { it.startsWith("UID ") }
+            OutlinedTextField(input, { input = it.take(100) }, Modifier.weight(1f),
+                placeholder = { Text(if (who != null) "搜索 $who 的视频或动态" else "搜索空间内容", maxLines = 1,
+                    overflow = TextOverflow.Ellipsis) },
+                singleLine = true, shape = RoundedCornerShape(28.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submit() }),
+                trailingIcon = { if (input.isNotEmpty()) IconButton({ input = ""; term = "" }) {
+                    Icon(Icons.Default.Clear, "清空输入")
+                } })
+            TextButton({ submit() }) { Text("搜索") }
+        }
+        Choices(listOf("视频", "动态"), kind) { kind = it }
+        val query = term
+        if (query.isEmpty()) Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text("输入关键词搜索 TA 的视频或动态", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else if (kind == 0) SpacePaged(listOf("search", mid, query, 0), open, cell = cell, empty = "没有找到相关视频") { page, _ ->
+            api.guest { spaceSearchVideos(mid, query, page) }
+        } else SpacePaged(listOf("search", mid, query, 1), open, rows = true, empty = "没有找到相关动态") { page, offset ->
+            api.guest { spaceSearchDynamics(mid, query, page, offset) }
+        }
+    }
+}
+
+/**
+ * Paged space list with the same load-more and retry behaviour as [Feed], plus a cursor for
+ * offset-paged endpoints and the "未公开" state. [rows] shows text rows instead of a cover grid.
+ */
+@Composable
+private fun SpacePaged(
+    id: Any, open: Open, rows: Boolean = false, cell: Dp = 150.dp, empty: String = "暂无内容",
+    fetch: suspend (page: Int, cursor: String) -> SpacePage,
+) {
+    var refresh by remember { mutableIntStateOf(0) }
+    key(id, refresh) {
+        var entries by remember { mutableStateOf(emptyList<Entry>()) }
+        var page by remember { mutableIntStateOf(1) }
+        var cursor by remember { mutableStateOf("") }
+        var more by remember { mutableStateOf(true) }
+        var hidden by remember { mutableStateOf(false) }
+        var attempt by remember { mutableIntStateOf(0) }
+        var loading by remember { mutableStateOf(true) }
+        var error by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(page, attempt) {
+            loading = true
+            error = null
+            val from = cursor
+            val result = withContext(Dispatchers.IO) { runCatching { fetch(page, from) } }
+            result.onSuccess { batch ->
+                val merged = (entries + batch.items).distinctBy { it.id }
+                more = batch.more && merged.size > entries.size
+                hidden = batch.hidden && merged.isEmpty()
+                cursor = batch.next
+                entries = merged
+            }.onFailure { error = it.readable() }
+            loading = false
+        }
+        val snapshot = entries
+        val footer: @Composable () -> Unit = {
+            val failure = error
+            when {
+                failure != null -> Failure(failure) { attempt++ }
+                loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                hidden -> Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("未公开", style = MaterialTheme.typography.bodyMedium)
+                    Text("该用户未公开这一栏", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                snapshot.isEmpty() -> Failure(empty) { refresh++ }
+                more -> TextButton({ page++ }, Modifier.fillMaxWidth()) { Text("加载更多") }
+                else -> TextButton({ refresh++ }, Modifier.fillMaxWidth()) { Text("刷新") }
+            }
+        }
+        if (rows) ContentWidth {
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(snapshot, key = { it.id }) { EntryLine(it, open) }
+                item { footer() }
+            }
+        } else LazyVerticalGrid(GridCells.Adaptive(cell), Modifier.fillMaxSize(), contentPadding = PaddingValues(7.dp)) {
+            gridItems(snapshot, key = { it.id }) { Cover(it, open) }
+            item(span = { GridItemSpan(maxLineSpan) }) { footer() }
+        }
     }
 }
 

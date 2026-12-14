@@ -265,7 +265,7 @@ class AccountApi private constructor(private val client: OkHttpClient, private v
                 major.obj("draw").list("items").firstOrNull()?.str("src").orEmpty())
                 .firstOrNull(String::isNotEmpty).orEmpty().https()
             Post(id, Entry(videoId(archive.str("bvid"))
-                ?: article.optLong("id").takeIf { it > 0 }?.let { "article:$it" } ?: "https://t.bilibili.com/$id",
+                ?: article.optLong("id").takeIf { it > 0 }?.let { "article:$it" } ?: (if (validDynamicId(id)) "dynamic:$id" else "https://t.bilibili.com/$id"),
                 text.ifBlank { "查看动态" }, cover, owner.str("name"), owner.str("mid"), owner.str("pub_time")))
         }
         return Timeline(posts, data.str("offset").takeIf {

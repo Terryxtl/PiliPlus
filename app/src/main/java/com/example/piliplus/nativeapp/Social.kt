@@ -66,6 +66,7 @@ fun AccountUpdates(active: Active, open: Open) {
     val types = mapOf("全部" to "all", "投稿" to "video", "番剧" to "pgc", "专栏" to "article")
     Heading("动态") {
         IconButton({ refresh++ }) { Icon(Icons.Default.Refresh, "刷新动态") }
+        TextButton({ open("topics") }) { Text("话题") }
         TextButton({ open("following") }) { Text("在线关注") }
     }
     Choices(types.keys.toList(), category) { category = it }
@@ -99,7 +100,7 @@ fun AccountUpdates(active: Active, open: Open) {
                     Text(entry.title)
                     if (entry.image.isNotEmpty())
                         coil.compose.AsyncImage(entry.image, null, Modifier.fillMaxWidth().heightIn(max = 240.dp))
-                    Text(when { entry.id.startsWith("BV") -> "播放视频"; entry.id.startsWith("article:") -> "阅读专栏"; else -> "浏览器查看原文" },
+                    Text(when { entry.id.startsWith("BV") -> "播放视频"; entry.id.startsWith("article:") -> "阅读专栏"; entry.id.startsWith("dynamic:") -> "查看动态"; else -> "浏览器查看原文" },
                         Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.primary)
                 }
                 HorizontalDivider()
