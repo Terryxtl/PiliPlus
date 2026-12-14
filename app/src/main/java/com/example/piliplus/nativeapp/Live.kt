@@ -6,7 +6,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -54,58 +56,105 @@ private fun statusText(status: Int) = when (status) {
 @Composable
 internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
     val app = LocalApp.current
+    val wide = rememberWindowLayout().twoPane
     var revision by remember { mutableIntStateOf(0) }
     var quality by rememberSaveable { mutableIntStateOf(0) }
     var playing by rememberSaveable { mutableStateOf(app.prefs.getBoolean("auto", true)) }
     var messages by rememberSaveable { mutableStateOf(app.prefs.getBoolean("dm", true)) }
+    // Room whose recent danmaku the side pane shows; set only while a line is playing.
+    var chat by remember { mutableStateOf<Long?>(null) }
     Column {
         Heading("直播间", back) {
             TextButton({ revision++ }) { Text("刷新房间") }
         }
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Load(revision, { app.api.guest { room(id) } }) { room ->
-                Text(room.title, style = MaterialTheme.typography.titleLarge)
-                Text(listOf("房间 #${room.id}", room.area, room.watched).filter(String::isNotBlank)
-                    .joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                if (room.status != null && room.status != 1) Text(statusText(room.status))
-                else Load(quality, { app.api.guest { livePlay(room.id, quality) } }) player@{ play ->
-                    if (play.status != 1) Text(statusText(play.status))
-                    else {
-                        var blocked by remember { mutableStateOf(false) }
-                        val ended = if (blocked) null else watchStatus(room, play.quality)
-                        if (ended != null) {
-                            Failure(ended) { revision++ }
-                            return@player
-                        }
-                        var line by remember { mutableIntStateOf(0) }
-                        val source = play.lines[line]
-                        key(source) {
-                            GuestPlayer(source.url, source.format, playing, { playing = it }, { revision++ }) {
-                                blocked = true
+        // Both layouts share one tree (only modifiers and trailing branches differ), so
+        // rotating between them keeps the loaded room, the player and the chosen line.
+        BoxWithConstraints(Modifier.weight(1f)) {
+            // Wide: cap the 16:9 player so it and its status row fit the pane height.
+            val playerWidth = if (wide && constraints.hasBoundedHeight)
+                ((maxHeight - 64.dp) * (16f / 9f)).coerceAtLeast(160.dp) else Dp.Unspecified
+            Row(Modifier.fillMaxSize()) {
+                Column(Modifier.weight(if (wide) .65f else 1f).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Load(revision, { app.api.guest { room(id) } }) { room ->
+                        if (!wide) RoomInfo(room)
+                        if (room.status != null && room.status != 1) Text(statusText(room.status))
+                        else Load(quality, { app.api.guest { livePlay(room.id, quality) } }) player@{ play ->
+                            if (play.status != 1) Text(statusText(play.status))
+                            else {
+                                var blocked by remember { mutableStateOf(false) }
+                                val ended = if (blocked) null else watchStatus(room, play.quality)
+                                if (ended != null) {
+                                    Failure(ended) { revision++ }
+                                    return@player
+                                }
+                                var line by remember { mutableIntStateOf(0) }
+                                val source = play.lines[line]
+                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                                    Column(Modifier.widthIn(max = playerWidth).fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        key(source) {
+                                            GuestPlayer(source.url, source.format, playing, { playing = it }, { revision++ }) {
+                                                blocked = true
+                                            }
+                                        }
+                                    }
+                                }
+                                if (blocked) return@player
+                                DisposableEffect(room.id) {
+                                    chat = room.id
+                                    onDispose { chat = null }
+                                }
+                                if (quality > 0 && quality != play.quality)
+                                    Text("所选画质不可用，当前为${play.options[play.quality]}")
+                                Choices(play.options.values.toList(), play.options.keys.indexOf(play.quality)) {
+                                    quality = play.options.keys.elementAt(it)
+                                }
+                                Choices(play.lines.mapIndexed { i, item -> "线路 ${i + 1} · ${item.format.uppercase()}" }, line) {
+                                    line = it
+                                }
+                                if (!wide) {
+                                    DanmakuSwitch(messages) { messages = it }
+                                    if (messages) RecentMessages(room.id)
+                                }
                             }
                         }
-                        if (blocked) return@player
-                        if (quality > 0 && quality != play.quality)
-                            Text("所选画质不可用，当前为${play.options[play.quality]}")
-                        Choices(play.options.values.toList(), play.options.keys.indexOf(play.quality)) {
-                            quality = play.options.keys.elementAt(it)
+                        if (wide) RoomInfo(room)
+                        if (room.anchor.isNotBlank()) TextButton({ open("user:${room.uid}") }, enabled = room.uid > 0) {
+                            Text("主播 · ${room.anchor}")
                         }
-                        Choices(play.lines.mapIndexed { i, item -> "线路 ${i + 1} · ${item.format.uppercase()}" }, line) {
-                            line = it
-                        }
-                        FilterChip(messages, { messages = !messages }, { Text(if (messages) "关闭弹幕" else "开启弹幕") })
-                        if (messages) RecentMessages(room.id)
+                        if (room.description.isNotBlank()) Text(room.description)
+                        Spacer(Modifier.height(16.dp))
                     }
                 }
-                if (room.anchor.isNotBlank()) TextButton({ open("user:${room.uid}") }, enabled = room.uid > 0) {
-                    Text("主播 · ${room.anchor}")
+                if (wide) {
+                    VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                    Column(Modifier.weight(.35f).fillMaxHeight().verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val current = chat
+                        if (current == null) Text("开播后显示近期弹幕", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        else {
+                            DanmakuSwitch(messages) { messages = it }
+                            if (messages) RecentMessages(current)
+                        }
+                    }
                 }
-                if (room.description.isNotBlank()) Text(room.description)
-                Spacer(Modifier.height(16.dp))
             }
         }
     }
+}
+
+@Composable
+private fun RoomInfo(room: Room) {
+    Text(room.title, style = MaterialTheme.typography.titleLarge)
+    Text(listOf("房间 #${room.id}", room.area, room.watched).filter(String::isNotBlank)
+        .joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun DanmakuSwitch(on: Boolean, set: (Boolean) -> Unit) {
+    FilterChip(on, { set(!on) }, { Text(if (on) "关闭弹幕" else "开启弹幕") })
 }
 
 // H5 responses can omit live_status. In that case recheck play info, without
