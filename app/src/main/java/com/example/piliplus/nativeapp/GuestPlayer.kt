@@ -71,6 +71,7 @@ internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlayi
             if (event == Lifecycle.Event.ON_STOP) {
                 setPlaying(false)
                 player.pause()
+                if (live) player.stop()
             }
         }
         player.addListener(listener)
@@ -78,8 +79,13 @@ internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlayi
         player.setAudioAttributes(AudioAttributes.DEFAULT, true)
         player.setHandleAudioBecomingNoisy(true)
         player.setMediaSource(app.guestSource(url, format))
-        player.prepare()
-        player.playWhenReady = playing && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            player.prepare()
+            player.playWhenReady = playing
+        } else {
+            state = Player.STATE_IDLE
+            setPlaying(false)
+        }
         onDispose {
             lifecycle.removeObserver(observer)
             player.removeListener(listener)
@@ -101,6 +107,7 @@ internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlayi
             }, Modifier.align(androidx.compose.ui.Alignment.CenterVertically))
             TextButton({
                 if (playing) player.pause() else {
+                    if (player.playbackState == Player.STATE_IDLE) player.prepare()
                     if (live && player.isCurrentMediaItemLive) player.seekToDefaultPosition()
                     player.play()
                 }

@@ -194,6 +194,20 @@ class LiveEntryTest {
         assertTrue(app.active!!.isReleased)
     }
 
+    @Test fun searchThenStopWhenStatusChanges() {
+        press("搜索视频、番剧、用户")
+        rule.onNode(hasSetTextAction()).performTextInput("测试")
+        press("搜索")
+        press("直播间")
+        press("合成直播")
+        ready("a.bilivideo.com/live.ts")
+        app.status = 0
+        rule.mainClock.advanceTimeBy(46000)
+        see("未开播或已下播")
+        assertTrue(app.active!!.isReleased)
+        rule.onNodeWithText("关闭弹幕").assertDoesNotExist()
+    }
+
     @Test fun parseQualityPermissionsAndMalformedLines() {
         val play = JSONObject(liveData(150)).parsePlay()
         assertEquals(setOf(80, 150), play.options.keys)

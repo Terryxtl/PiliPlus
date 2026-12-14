@@ -73,6 +73,11 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                     if (play.status != 1) Text(statusText(play.status))
                     else {
                         var blocked by remember { mutableStateOf(false) }
+                        val ended = if (blocked) null else watchStatus(room, play.quality)
+                        if (ended != null) {
+                            Failure(ended) { revision++ }
+                            return@player
+                        }
                         var line by remember { mutableIntStateOf(0) }
                         val source = play.lines[line]
                         key(source) {
@@ -101,6 +106,33 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
             }
         }
     }
+}
+
+// H5 responses can omit live_status. In that case recheck play info, without
+// replacing a working line or treating fresh signed URLs as a user selection.
+@Composable
+private fun watchStatus(room: Room, qn: Int): String? {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val api = LocalApp.current.api
+    var stopped by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(lifecycle, room.id, qn) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive && stopped == null) {
+                delay(45_000)
+                try {
+                    val status = api.guest {
+                        if (room.status != null) room(room.id).status else livePlay(room.id, qn).status
+                    }
+                    if (status != 1) stopped = statusText(status ?: -1)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    stopped = e.readable()
+                }
+            }
+        }
+    }
+    return stopped
 }
 
 @Composable
