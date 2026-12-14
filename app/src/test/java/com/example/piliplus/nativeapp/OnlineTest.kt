@@ -46,7 +46,7 @@ class SignedEntryTest {
     private val app get() = rule.activity.application as SignedTestApp
 
     private fun shown(text: String): SemanticsNodeInteraction {
-        rule.waitUntil(6000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
         return rule.onNodeWithText(text)
     }
     private fun click(text: String) { shown(text).performClick() }
@@ -61,7 +61,7 @@ class SignedEntryTest {
         click("已选文件夹")
         click("新文件夹")
         click("保存")
-        rule.waitUntil(5000) { app.portal.calls.any { it.method == "POST" } }
+        rule.waitUntil(UI_WAIT) { app.portal.calls.any { it.method == "POST" } }
         val fields = app.portal.calls.last { it.method == "POST" }.fields()
         assertEquals("17:2", fields["resources"])
         assertEquals("9", fields["add_media_ids"])
@@ -79,7 +79,7 @@ class SignedEntryTest {
         assertTrue(app.portal.calls.none { it.method == "POST" })
         rule.onNodeWithContentDescription("移除").performClick()
         click("确认移除")
-        rule.waitUntil(5000) { rule.onAllNodesWithText("看过的视频").fetchSemanticsNodes().isEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText("看过的视频").fetchSemanticsNodes().isEmpty() }
         assertEquals("archive_432", app.portal.calls.last().fields()["kid"])
     }
 
@@ -88,7 +88,7 @@ class SignedEntryTest {
         click("退出登录")
         click("确认退出")
         click("扫码登录")
-        rule.waitUntil(6000) {
+        rule.waitUntil(UI_WAIT) {
             rule.onAllNodesWithContentDescription("登录二维码").fetchSemanticsNodes().isNotEmpty()
         }
         app.approved = true

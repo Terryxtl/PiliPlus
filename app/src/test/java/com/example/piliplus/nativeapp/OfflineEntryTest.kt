@@ -32,11 +32,11 @@ class OfflineEntryTest {
     private val app get() = rule.activity.application as OfflineApp
 
     private fun see(text: String) {
-        rule.waitUntil(8000) { rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun press(text: String) {
-        rule.waitUntil(8000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
         val node = rule.onNodeWithText(text)
         if (!node.isDisplayed()) node.performScrollTo()
         node.assertIsDisplayed().performClick()
@@ -44,7 +44,7 @@ class OfflineEntryTest {
 
     private fun ready() {
         see("全屏")
-        rule.waitUntil(8000) {
+        rule.waitUntil(UI_WAIT) {
             shadowOf(android.os.Looper.getMainLooper()).idleFor(30, java.util.concurrent.TimeUnit.MILLISECONDS)
             app.player?.playerError?.let { throw it }
             app.player?.playbackState == Player.STATE_READY

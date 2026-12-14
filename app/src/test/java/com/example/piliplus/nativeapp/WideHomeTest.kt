@@ -16,7 +16,7 @@ import org.robolectric.annotation.Config
 class WideHomeTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
     private fun shown(text: String): SemanticsNodeInteraction {
-        rule.waitUntil(8000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
         return rule.onNodeWithText(text)
     }
 

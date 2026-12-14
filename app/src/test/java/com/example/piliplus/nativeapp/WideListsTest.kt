@@ -16,7 +16,7 @@ import org.robolectric.annotation.Config
 class WideMailTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
     private fun shown(text: String): SemanticsNodeInteraction {
-        rule.waitUntil(8000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
         return rule.onNodeWithText(text)
     }
 
@@ -26,7 +26,7 @@ class WideMailTest {
         shown("甲 回复了你").assertIsDisplayed()
         rule.onNodeWithText("选择一项查看").assertIsDisplayed()
         rule.onNodeWithText("甲 回复了你").performClick()
-        rule.waitUntil(4000) { rule.onAllNodesWithText("选择一项查看").fetchSemanticsNodes().isEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText("选择一项查看").fetchSemanticsNodes().isEmpty() }
         // The list keeps its row and the detail pane shows the same notice to its right.
         val copies = rule.onAllNodesWithText("甲 回复了你").assertCountEquals(2)
         val row = copies[0].assertIsDisplayed().getUnclippedBoundsInRoot()
@@ -47,7 +47,7 @@ class WideMailTest {
 class WideOnlineShelfTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
     private fun shown(text: String): SemanticsNodeInteraction {
-        rule.waitUntil(8000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
         return rule.onNodeWithText(text)
     }
 

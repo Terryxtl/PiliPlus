@@ -59,7 +59,7 @@ class MailEntryTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
     private val app get() = rule.activity.application as MailApp
     private fun shown(text: String): SemanticsNodeInteraction {
-        rule.waitUntil(8000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
         return rule.onNodeWithText(text)
     }
     private fun tap(text: String) { shown(text).performScrollTo().performClick() }
@@ -74,7 +74,7 @@ class MailEntryTest {
         shown("合成账号84").assertIsDisplayed()
         tap("账号管理")
         tap("扫码添加账号")
-        rule.waitUntil(6000) { rule.onAllNodesWithContentDescription("登录二维码").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithContentDescription("登录二维码").fetchSemanticsNodes().isNotEmpty() }
         app.approve = true
         rule.mainClock.advanceTimeBy(2200)
         shown("当前账号 · 合成账号42").assertIsDisplayed()
@@ -85,7 +85,7 @@ class MailEntryTest {
         assertEquals(2, app.accounts.roster.value.ids.size)
         tap("移除")
         rule.onNodeWithText("确认移除").performClick()
-        rule.waitUntil(4000) { app.accounts.roster.value.ids == listOf(84L) }
+        rule.waitUntil(UI_WAIT) { app.accounts.roster.value.ids == listOf(84L) }
         back()
         shown("合成账号84").assertIsDisplayed()
         assertTrue(app.portal.calls.all { it.method == "GET" })

@@ -101,7 +101,7 @@ class LiveEntryTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
     private val app get() = rule.activity.application as LiveApp
     private fun see(text: String) {
-        rule.waitUntil(8000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     }
     private fun press(text: String) {
         see(text)
@@ -110,7 +110,7 @@ class LiveEntryTest {
         node.assertIsDisplayed().performClick()
     }
     private fun ready(url: String) {
-        rule.waitUntil(10000) {
+        rule.waitUntil(UI_WAIT) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
                 .idleFor(30, java.util.concurrent.TimeUnit.MILLISECONDS)
             app.active?.playerError?.let { throw it }
@@ -169,9 +169,9 @@ class LiveEntryTest {
         app.block = true
         press("重试")
         press("合成直播")
-        rule.waitUntil(6000) { app.waiting.count == 0L }
+        rule.waitUntil(UI_WAIT) { app.waiting.count == 0L }
         rule.onNodeWithContentDescription("返回").performClick()
-        rule.waitUntil(6000) { app.interrupted.count == 0L }
+        rule.waitUntil(UI_WAIT) { app.interrupted.count == 0L }
         see("合成直播")
         assertFalse(app.calls.any { "getRoomPlayInfo" in it })
     }
@@ -186,7 +186,7 @@ class LiveEntryTest {
         val failed = app.active!!
         app.http = 200
         press("重试")
-        rule.waitUntil(8000) { app.active !== failed }
+        rule.waitUntil(UI_WAIT) { app.active !== failed }
         assertTrue(failed.isReleased)
         ready("a.bilivideo.com/live.ts")
         rule.onNodeWithContentDescription("返回").performClick()

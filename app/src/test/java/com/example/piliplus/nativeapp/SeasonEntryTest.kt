@@ -40,7 +40,7 @@ class SeasonEntryTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
     private val app get() = rule.activity.application as SeasonApp
     private fun see(text: String) {
-        try { rule.waitUntil(8000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() } }
+        try { rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() } }
         catch (e: ComposeTimeoutException) { throw AssertionError("Missing $text " + rule.onRoot().printToString(), e) }
     }
     private fun press(text: String) {
@@ -55,7 +55,7 @@ class SeasonEntryTest {
         press("番剧")
         press("剧集卡片")
         see("测试简介")
-        rule.waitUntil(6000) { rule.onAllNodes(hasText("本机追番追剧") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodes(hasText("本机追番追剧") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         press("本机追番追剧")
         see("✓ 本机追番追剧")
         press("倒序")
@@ -64,7 +64,7 @@ class SeasonEntryTest {
         assertFalse(app.calls.any { "/pgc/player" in it })
         press("花絮")
         press("播放本集")
-        rule.waitUntil(10000) {
+        rule.waitUntil(UI_WAIT) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
                 .idleFor(30, java.util.concurrent.TimeUnit.MILLISECONDS)
             app.active?.playerError?.let { throw it }
@@ -93,7 +93,7 @@ class SeasonEntryTest {
         press("重试")
         press("第二季")
         rule.waitForIdle()
-        rule.waitUntil(6000) { app.calls.any { "season_id=100" in it } }
+        rule.waitUntil(UI_WAIT) { app.calls.any { "season_id=100" in it } }
         see("第二季详情")
         see("暂无分集")
         back()

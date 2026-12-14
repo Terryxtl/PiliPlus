@@ -35,7 +35,7 @@ class EntryTest {
         // The rejected stream replaces the progress bar above the description.
         // Wait for that final layout before scrolling the smaller viewport.
         val description = text == "视频简介内容"
-        rule.waitUntil(6000) {
+        rule.waitUntil(UI_WAIT) {
             rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() &&
                 (!description || rule.onAllNodesWithText("重试").fetchSemanticsNodes().isNotEmpty())
         }
@@ -51,7 +51,7 @@ class EntryTest {
         see("测试投稿")
         rule.onNodeWithText("测试投稿").performClick()
         see("视频简介内容")
-        rule.waitUntil(6000) {
+        rule.waitUntil(UI_WAIT) {
             rule.onAllNodes(hasText("收藏") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
         rule.onNodeWithText("收藏").performClick()

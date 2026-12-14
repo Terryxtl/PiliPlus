@@ -17,7 +17,7 @@ class WideVideoTest {
     private val app get() = rule.activity.application as PlayerApp
 
     private fun see(text: String) {
-        rule.waitUntil(8000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test fun playerBesideTabsAndKeptThroughFullscreen() {

@@ -15,7 +15,7 @@ import org.robolectric.annotation.Config
 class WideLiveTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
     private fun see(text: String) {
-        rule.waitUntil(8000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     }
     private fun press(text: String) {
         see(text)
@@ -41,7 +41,7 @@ class WideLiveTest {
         press("开启弹幕")
         see("观众  合成弹幕")
         press("高清")
-        rule.waitUntil(8000) { rule.onAllNodes(hasText("高清") and isSelected()).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodes(hasText("高清") and isSelected()).fetchSemanticsNodes().isNotEmpty() }
         see("观众  合成弹幕")
         rule.onNodeWithText("线路 1 · TS").assertIsSelected()
     }

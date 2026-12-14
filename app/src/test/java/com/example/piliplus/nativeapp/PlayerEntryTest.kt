@@ -42,14 +42,14 @@ class PlayerEntryTest {
     private val app get() = rule.activity.application as PlayerApp
 
     private fun see(text: String) {
-        rule.waitUntil(8000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     }
     private fun press(text: String) {
         see(text)
         rule.onNodeWithText(text).performClick()
     }
     private fun ready() {
-        rule.waitUntil(8000) {
+        rule.waitUntil(UI_WAIT) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(30, java.util.concurrent.TimeUnit.MILLISECONDS)
             app.active?.playerError?.let { throw it }
             app.active?.playbackState == Player.STATE_READY
@@ -70,7 +70,7 @@ class PlayerEntryTest {
         ready()
         press("480P")
         press("360P")
-        rule.waitUntil(6000) { app.last?.quality == 16 }
+        rule.waitUntil(UI_WAIT) { app.last?.quality == 16 }
         rule.waitForIdle()
         assertSame(player, app.active)
         ready()
@@ -83,7 +83,7 @@ class PlayerEntryTest {
         }
         rule.onNodeWithText("音轨 · 192K").performScrollTo().performClick()
         press("64K")
-        rule.waitUntil(6000) { app.last?.audio?.endsWith("30216.m4a") == true }
+        rule.waitUntil(UI_WAIT) { app.last?.audio?.endsWith("30216.m4a") == true }
         ready()
         assertTrue(app.last!!.audio!!.endsWith("30216.m4a"))
         rule.onNodeWithText("字幕").performScrollTo().performClick()
