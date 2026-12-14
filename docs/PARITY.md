@@ -4,13 +4,15 @@
 
 按原版 `lib/pages/**/view.dart` 穷举 164 个页面和面板。每行对照同一数据的布局、暗色、旋转、入口、返回位置、加载、空白、失败重试及持久化。只有原版 Android 和两种目标架构真机逐项比对后才能标为通过。部分表示存在原生路径，不能据此判断一致。只列目标行为，不含第三方服务许可。
 
-当前 62 项部分移植，102 项待做，0 项通过双架构对照验收。入口测试、接口实测与设备验证分别记录在 [验证记录](VERIFICATION.md)。
+当前 69 项部分移植，95 项待做，0 项通过双架构对照验收。入口测试、接口实测与设备验证分别记录在 [验证记录](VERIFICATION.md)。
 
 0.3.1 接力范围为 `video`。用本地合成样本及 Robolectric 测试入口手势、画中画回调、后台暂停和受限媒体控制。公网 DASH 视频分轨曾返回 403，没有验证公网合流或真实系统浮窗。下一轮仍需 ARM 双架构实机对照。
 
 0.4.0 覆盖缓存入口、队列与本地回放。仅限明确获准的单文件 MP4，已用本地合成样本检查。公网和双 ARM 对照待验。
 
 0.5.0 新增直播间、分区与番剧影视详情。近期弹幕按前台快照刷新，订阅只存本机。播放只用合成媒体检验，未完成公网播放或设备对照。
+
+账号与消息源码接力在 0.5.0 基线上新增多账号和原生只读消息页。网页会话与响应均只经合成测试，见[账号说明](ACCOUNTS.md)。没有新的签名交付。
 
 |原版入口|要检查的行为|移植状态|
 |---|---|---|
@@ -68,7 +70,7 @@
 |[group_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/group_panel/view.dart)|新建修改分组、移动用户|待做|
 |[history](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/history/view.dart)|播放历史、续播、删除、清空|部分 · 视频游标分页、按分 P 续播、单条确认删除、进度同步开关，缺在线批量操作与其它内容类型|
 |[history_search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/history_search/view.dart)|历史检索、跳转|部分 · 本机和在线历史检索，在线仅显示视频|
-|[home](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/home/view.dart)|搜索框、消息、六页签、滑动刷新|部分 · 顶部搜索、六页签、滑动切换，缺消息角标|
+|[home](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/home/view.dart)|搜索框、消息、六页签、滑动刷新|部分 · 顶部搜索、六页签、滑动切换、消息中心与未读角标，缺自定义未读类型及推送|
 |[hot](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/hot/view.dart)|最热分页、每周必看、入站必刷|部分 · 热门、周榜、必刷列表|
 |[later](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/later/view.dart)|稍后再看、筛选、排序、批量移除|部分 · 在线添加、移除、分页及本机列表，缺分类、排序与批量移除|
 |[later_search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/later_search/view.dart)|稍后再看检索|部分 · 本机过滤及在线关键词查询，缺未看完筛选|
@@ -85,7 +87,7 @@
 |[live_search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_search/view.dart)|直播搜索|待做|
 |[live_search/child](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_search/child/view.dart)|分类结果、进房|待做|
 |[log_table](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/log_table/view.dart)|登录、经验、硬币日志|待做|
-|[login](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/login/view.dart)|多账号、扫码、短信、Cookie、退出|部分 · 单账号网页扫码、确认、过期、加密恢复、退出。缺多账号、短信、手动 Cookie 和 HD 登录|
+|[login](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/login/view.dart)|多账号、扫码、短信、Cookie、退出|部分 · 网页扫码添加与更新、分账号加密、切换与退出，缺分用途账号、短信、手动 Cookie 和 HD 登录|
 |[login_devices](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/login_devices/view.dart)|设备管理|待做|
 |[main](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/main/view.dart)|首页、动态、我的、返回栈、侧栏|部分 · 三栏导航与返回，缺侧栏|
 |[main_reply](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/main_reply/view.dart)|主评论定位、回复|待做|
@@ -114,12 +116,12 @@
 |[member_video_web/archive](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_video_web/archive/view.dart)|网页投稿列表|待做|
 |[member_video_web/base](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_video_web/base/view.dart)|网页视频入口|待做|
 |[member_video_web/season_series](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/member_video_web/season_series/view.dart)|网页合集详情|待做|
-|[mine](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/mine/view.dart)|登录状态、个人统计、快捷菜单|部分 · 游客或登录头像、UID、本机与在线入口、进度上报开关。缺统计|
-|[msg_feed_top/at_me](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/msg_feed_top/at_me/view.dart)|被提及消息、跳转|待做|
-|[msg_feed_top/like_detail](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/msg_feed_top/like_detail/view.dart)|点赞详情|待做|
-|[msg_feed_top/like_me](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/msg_feed_top/like_me/view.dart)|收到的赞|待做|
-|[msg_feed_top/reply_me](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/msg_feed_top/reply_me/view.dart)|回复通知与定位|待做|
-|[msg_feed_top/sys_msg](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/msg_feed_top/sys_msg/view.dart)|系统通知|待做|
+|[mine](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/mine/view.dart)|登录状态、个人统计、快捷菜单|部分 · 账号管理、消息中心、在线与本机资料、进度上报开关，缺完整统计|
+|[msg_feed_top/at_me](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/msg_feed_top/at_me/view.dart)|被提及消息、跳转|部分 · 提及列表、游标与正文，缺原文跳转|
+|[msg_feed_top/like_detail](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/msg_feed_top/like_detail/view.dart)|点赞详情|部分 · 按卡片读取点赞者与时间，缺原文和空间跳转|
+|[msg_feed_top/like_me](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/msg_feed_top/like_me/view.dart)|收到的赞|部分 · 最新与累计去重、详情入口，缺删除和通知管理|
+|[msg_feed_top/reply_me](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/msg_feed_top/reply_me/view.dart)|回复通知与定位|部分 · 回复列表、原评论正文与翻页，缺评论定位和回复操作|
+|[msg_feed_top/sys_msg](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/msg_feed_top/sys_msg/view.dart)|系统通知|部分 · 系统标题、正文与游标，不更新远端已读状态|
 |[music](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/music/view.dart)|音乐详情|待做|
 |[music/video](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/music/video/view.dart)|相关视频|待做|
 |[my_reply](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/my_reply/view.dart)|我的评论与跳转|待做|
@@ -172,9 +174,9 @@
 |[video/view_point](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/view_point/view.dart)|章节定位|待做|
 |[webdav](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/webdav/view.dart)|备份还原与冲突|待做|
 |[webview](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/webview/view.dart)|网页内导航、链接分流|待做|
-|[whisper](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/whisper/view.dart)|私信会话、置顶删除|待做|
+|[whisper](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/whisper/view.dart)|私信会话、置顶删除|部分 · 单聊会话、未读数、摘要和分页，缺置顶、删除、用户卡片及推送|
 |[whisper_block](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/whisper_block/view.dart)|消息黑名单|待做|
-|[whisper_detail](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/whisper_detail/view.dart)|文字图片收发、撤回|待做|
+|[whisper_detail](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/whisper_detail/view.dart)|文字图片收发、撤回|部分 · 只读文字、图片和撤回占位、历史翻页。缺图片展示、发送、撤回和已读回执|
 |[whisper_link_setting](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/whisper_link_setting/view.dart)|链接接收设置|待做|
 |[whisper_secondary](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/whisper_secondary/view.dart)|折叠消息|待做|
 |[whisper_settings](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/whisper_settings/view.dart)|聊天设置|待做|

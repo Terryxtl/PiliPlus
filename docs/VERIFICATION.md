@@ -18,6 +18,64 @@ sha256sum "$apk"
 
 默认包名为 `com.example.piliplus.nativeapp`，minSdk 24、targetSdk 35。构建并存包需在 Gradle 命令中增加 `-PsideBySide=true`。调试密钥不入库，不同机器构建的签名和哈希可不同。
 
+## 0.5.0 之后的源码接力 · 账号与消息
+
+基线 [9bbaf50](https://github.com/Terryxtl/PiliPlus/commit/9bbaf5031297d4ef2c36b7ab65b2180640b2799e)，代码与测试 [f2e080e](https://github.com/Terryxtl/PiliPlus/commit/f2e080e29700b3b267a536109b9972aebea4c2c3)。固定上游对照范围与数据边界见[账号与消息](ACCOUNTS.md)。原版 Android 的账号模式、消息页和请求模型仅做源码对照。
+
+### 可复测步骤
+
+本轮没有可用的 0.5.0 预览签名。只在本机临时 Gradle 初始化脚本中关闭 debug 签名，沿用默认包名、版本代码 6 和 0.5.0 版本名。未修改项目签名或包名配置。验证产物不能安装或用于升级，不作为 APK 分发。
+
+```sh
+./gradlew :app:testDebugUnitTest --tests '*MultiAccountTest'
+./gradlew :app:testDebugUnitTest --tests '*Mail*' --tests '*SignedEntryTest'
+./gradlew :app:testDebugUnitTest --rerun
+cat > /tmp/unsigned.gradle <<'GRADLE'
+allprojects {
+    plugins.withId("com.android.application") {
+        androidComponents.finalizeDsl { dsl -> dsl.buildTypes.debug.signingConfig = null }
+    }
+}
+GRADLE
+./gradlew -I /tmp/unsigned.gradle :app:assembleDebug :app:lintDebug
+apk=$(find app/build/outputs/apk/debug -name '*unsigned.apk' -print -quit)
+python3 tools/check_apk.py "$apk"
+"$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk"
+"$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+```
+
+最终源码的未签名 Debug 构建成功，Lint 0 错误、29 警告。aapt 确认启动类为 `com.example.piliplus.nativeapp.MainActivity`。未签名文件 SHA-256 `eca96464339b4a6ed8b4348ecc01cac4ff022aa9135de31c99cb8897f332d811`，apksigner 按预期没有找到签名。CRC 检查通过。仅含 arm64-v8a 和 armeabi-v7a，两个架构各有 libandroidx.graphics.path.so 的三个 PT_LOAD 段与 libsqliteJni.so 的两个 PT_LOAD 段，全部 p_align 为 `0x4000`，文件偏移与虚拟地址同余。另用 zipalign 独立验证 ZIP 16 KB 对齐通过。构建工具保留两种库的原始符号。
+
+首次配置 Robolectric 时修正了本机 Maven 地址。首次调整“我的”菜单时，原在线历史入口在测试小屏上无法点击，把账号管理和消息移到顶栏后原测试通过。首轮强制全量执行 67 项，新增 12 项均通过。既有 EntryTest.tabsAndSearchById 的简介可见性断言失败一次，PlayerEntryTest 有四项等待 READY 超时、另一项切换画质超时。未改动播放器、搜索和相关用例的超时或可见性断言。复测使用临时 Gradle 脚本，单个测试进程堆上限 1024 MiB，串行执行，每四个类更换测试进程。
+
+分进程复测 66 项通过，搜索和播放器全部通过。MailEntryTest 在切换系统通知时出现一次 Compose 布局重入异常。[820a846](https://github.com/Terryxtl/PiliPlus/commit/820a846ab972b7472d63781901f705773fd6ea6b) 取消首次加载时强制同步重排，刷新且列表已滚动时才请求在下一次布局回到顶部。恢复默认测试进程配置后定向 15 项通过。复测命令如下。
+
+```sh
+./gradlew :app:testDebugUnitTest --tests '*MailEntryTest' --tests '*SignedEntryTest' --tests '*EntryTest.tabsAndSearchById' --tests '*PlayerEntryTest'
+./gradlew :app:testDebugUnitTest --rerun
+```
+
+820a846 恢复默认单进程强制全量时复现前述六项失败，账号和消息相关测试全部通过。再次使用分进程配置完整回归，15 个测试类共 67 项全部通过，0 失败、0 错误、0 跳过。其中本轮新增 MultiAccountTest 5 项、MailApiTest 3 项、MailEntryTest 4 项。为保持默认命令可复现，[fc4017f](https://github.com/Terryxtl/PiliPlus/commit/fc4017fb08a005a85e5eab5ed6c522fe77f81d10) 将上述测试进程配置写入 app/build.gradle。使用该配置的下一次默认命令回归中，只有简介可见性断言再次失败。模拟播放被拒后，“重试”区替换较矮的进度条，可能使提前滚入视口的简介再次移出。[d11ac35](https://github.com/Terryxtl/PiliPlus/commit/d11ac35472a957a5d8996470d8711f7bfba8b651) 让测试等简介与“重试”都出现再滚动。未延长原有 6 秒等待，保留原可见性断言，未改搜索或播放器功能。
+
+最终在 `d11ac35472a957a5d8996470d8711f7bfba8b651` 上直接执行 `./gradlew :app:testDebugUnitTest --rerun`，无需测试初始化脚本。JUnit XML 合计 15 个测试类、67 项通过、0 失败、0 错误、0 跳过。以上记录保留中途的失败，单次通过不能保证消除测试环境的时序差异。
+
+### 合成测试路径
+
+使用 Robolectric API 35 的 MainActivity 和拦截器直接构造响应，账号请求不走公网。所有登录信息、UID、加密测试密钥、未读数和消息内容均为合成数据。没有真实扫码、写入、消息发送或风控处理。
+
+|操作|验证点|
+|---|---|
+|我的 → 账号管理 → 扫码添加账号 → 切换 → 移除|二维码请求不携带已有登录，核对 UID 后切换。取消和确认移除非活动账号，返回后当前账号不变。原有退出后扫码、收藏与历史确认入口继续回归。|
+|本机登录恢复、切换与进度|用旧版密文迁移，独立密钥、同 UID 去重、单个密钥丢失、退出后重启保持游客。取消切换、网络失败、UID 不符、旧退出确认、排队心跳和旧 -101 响应均有断言。|
+|首页角标 → 回复 → 详情 → 返回 → 加载更多|重复项与循环游标不重复展示。翻页故障保留首屏，重试使用相同游标。返回检查“本次已查看”，切到提及空状态。详情时登录过期，旧正文消失，游客仅能前往个人中心。|
+|我的 → 消息中心 → 收到的赞、系统通知、私信|最新与累计重复数据、点赞者、系统正文、只读单聊、错误收发人、已撤回占位、会话时间戳与历史序号。检查 HTTPS 主机、GET 方法、Cookie、无回执、重定向拒绝、异常数据和 -352。|
+
+### 交付限制
+
+0.5.0 的包名为 `com.example.piliplus.nativeapp.livepreview`，证书 SHA-256 见下节。本次授权环境没有对应的签名配置，未传输私钥或另造预览包名。建议由维护者在受保护的持久 QA 签名环境中保管固定密钥，构建前绑定目标 applicationId、校验证书指纹、递增 versionCode，再检查签名和两种对齐。若原签名无法恢复，新 QA 密钥无法直接覆盖旧包，应先由维护者决定迁移和数据保留方案。
+
+未用真实账号验证网页协议、权限、未读数或实际退出效果。未在 ARM 设备验证系统 Keystore、升级迁移、扫码、后台恢复、截图保护、系统断网和原版同屏差异。未实现短信等其他登录通道、跨账号分用途授权、实时消息、媒体消息展示、发送和远端已读写入。
+
 ## 0.5.0 直播与剧集
 
 从 `db69ce6d818c957fea0794a92f9e827fcecafccf` 串行接力。应用源码止于 [8774a69](https://github.com/Terryxtl/PiliPlus/commit/8774a690cc6672dc11d6b94741ed5167209956b2)，[57860da](https://github.com/Terryxtl/PiliPlus/commit/57860dae29bf429c5249fb9580917b90b2013358) 仅增强 ELF 检查。对照固定上游的 `lib/pages/live`、`live_area`、`live_area_detail/child`、`live_room`、`pgc`、`video/introduction/pgc`、`fav/pgc` 与 `lib/http/{live,search,video}.dart`。按原生游客路径实现，本轮只对直播和剧集使用游客请求，未修改账号或私信。
@@ -166,6 +224,6 @@ Gradle 构建、Robolectric 测试和 Lint 成功。23 项测试全部通过，0
 ## 下一批切入位置
 
 1. 先在两台目标设备安装，用同一个公开视频核对原版与当前版的首页、搜索、分 P、横竖屏、记录与返回。拍摄对照图，记录每一步触控与网络结果。重点检查 Player.kt 中的音视频合流、分段进度、速度与横屏控制。Danmaku.kt 还需从 XML 普通弹幕补齐分段、高级弹幕、合并、屏蔽和互动。
-2. 在 Session.kt、Login.kt 和 AccountApi.kt 上补系统密钥失效、服务端会话轮换、跨设备确认、真实授权接口契约与网络中断测试。优先补齐在线稍后再看的初始状态和同步失败重查、分组与多账号。Online.kt 的账号数据和游客库分开，禁止自动上传既有本机记录。
+2. 在 Session.kt、Login.kt 和 AccountApi.kt 上补系统密钥失效、服务端会话轮换、跨设备确认、真实授权接口契约与网络中断测试。优先补齐在线稍后再看的初始状态和同步失败重查、分组与分用途账号。Online.kt 的账号数据和游客库分开，禁止自动上传既有本机记录。
 3. 在 OfflineQueue.kt 和 OfflineSource.kt 上核对明确获准的公网单文件、真机断点和进程恢复。继续对照原版分集管理、独立详情页及可用下载格式。
-4. 按逐屏表核实游客直播间与剧集播放、补齐实时弹幕、在线追剧及时间表。继续对照动态互动与发布、消息、专栏、播放器附加工具、投屏、主题及完整设置。网页跳转不算原生验收通过。
+4. 按逐屏表核实游客直播间与剧集播放、补齐实时弹幕、在线追剧及时间表。继续对照动态互动与发布、消息推送和只读接口差异、专栏、播放器附加工具、投屏、主题及完整设置。网页跳转不算原生验收通过。

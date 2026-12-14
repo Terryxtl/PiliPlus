@@ -1,14 +1,34 @@
-# 0.2.0 账号路径与验证边界
+# 原生账号与消息
 
 ## 对照范围
 
-原版 [LoginHttp](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/http/login.dart) 提供 HD 等多种通道。这一批移植的是单账号扫码交互，协议选用 [网页二维码生成与轮询](https://github.com/bilibili-plugins/bilibili-api-collect/blob/master/docs/login/login_action/QR.md)。这是社区整理的第三方接口资料，生产可用性尚未核实。没有引入原版设备标识、应用密钥、口令提交或挑战处理代码。
+原版 [LoginHttp](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/http/login.dart) 提供 HD 等多种通道。本分支沿用网页扫码交互，支持保存多个登录，协议选用 [网页二维码生成与轮询](https://github.com/bilibili-plugins/bilibili-api-collect/blob/master/docs/login/login_action/QR.md)。这是社区整理的第三方接口资料，生产可用性尚未核实。没有引入原版设备标识、应用密钥、口令提交或挑战处理代码。
 
 1. 点“我的 → 扫码登录”后通过 HTTPS 获取二维码。只显示受信任的扫码路径，校验 key 参数，登录窗口设置 FLAG_SECURE。二维码由 ZXing 在内存生成。界面离开前台时停止轮询，再次进入会请求新码。
 2. 轮询区分待扫码、待确认、过期和成功。只接收成功响应中的必要会话字段，随后调用 nav 核对登录态和 UID。未核对成功不保存。取消、刷新或退出之后的旧验证结果不会覆盖当前账号。
 3. Session.kt 通过 [Android Keystore](https://developer.android.com/privacy-and-security/keystore) 创建 AES-256 密钥，用 GCM 与每次生成的 IV 加密会话。密文位于 noBackupFilesDir，AtomicFile 替换写入。生产密钥的硬件支持情况依设备而异。没有把会话放入 Room、共享偏好、Intent、Compose 可保存状态或诊断输出。
-4. 启动先验证保存的会话。网络暂不可用时保留密文，可重新验证或忘记登录。授权已失效、身份不符或密文损坏时丢弃本机登录。主动退出先清除本地会话与密钥，再请求服务端退出，无法核实远端退出时提示。网络断开不能保证远端撤销。
-5. AccountApi 使用独立客户端，固定 API 与 passport 源，关闭重定向、CookieJar 和连接失败自动重试。账号写请求带 CSRF。读写绑定具体登录实例，重新登录同一 UID 也拒绝之前排队的操作。已经发送的网络请求不能保证撤回，写入失败后应手动刷新核实。遇到验证要求或访问限制直接显示错误。
+4. 从“我的 → 账号管理 → 扫码添加账号”添加。账号列表按 UID 去重，重扫同一 UID 更新会话。切换时用目标会话查询 nav，只有身份吻合后才选中。临时网络故障保留原登录和目标记录，明确过期或身份不符只删除该条。重启时仅验证上次选中的账号。离线时可以重试、切换或忘记对应的本机登录。
+5. “退出登录”先移除当前账号的本机登录，再用该会话请求远端退出。失败不自动重发，也不自动登录另一个账号。账号管理中“移除”只清除指定非活动账号的本机凭据，需确认。两种操作均不注销平台账号。
+
+## 存储与同步隔离
+
+- 对照固定上游 [账号模式](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/utils/accounts.dart) 和 [登录管理](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/login/controller.dart)。当前仅有一个活动账号，没有为视频、心跳等用途分别指定账号。能解锁设备并打开应用的人可切换已保存账号。
+- 沿用 `session.v1` 的加密文件、外层密钥和附加认证数据。首次成功解密旧格式时，原子迁移为加密索引和独立密文。每个 UID 的会话使用随机别名的独立 Keystore 密钥。切换不解密其他账号的会话。删除账号时销毁对应密钥，最后一条移除时同时清理外层。旧版本无法读取新格式。外层密钥或整个文件损坏会影响全部账号，先重试，确认无法恢复才选择清除全部本机登录并重新扫码。
+- 扫码和切换使用递增的操作序号。每次成功登录、切换或恢复均新建活动实例。退出确认绑定到发起操作的实例，排队的在线操作、网络发送前和响应返回后都检查当前实例。旧的过期响应不会清除新登录，即使 UID 相同。已经发出的请求无法保证撤回。
+- 切换、重登、退出或过期会关闭原实例进度上报。新实例默认关闭，播放页绑定创建播放器时的账号。原本机记录不上传。在线写入使用独立客户端和 CSRF，关闭重定向、CookieJar 与连接失败自动重试。遇到额外验证或访问限制提示用户，不切换身份或改用其他接口重试。
+
+## 只读消息
+
+首页信封和“我的 → 消息中心”进入同一原生页面。游客仅见登录提示。固定上游 [通知请求](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/http/msg.dart) 使用网页接口，[会话页](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/whisper/controller.dart) 和 [聊天页](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/whisper_detail/controller.dart) 使用 gRPC。本分支复用网页登录和 [同一版本列出的网页读取路径](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/http/api.dart#L464-L517)。私信列表与详情使用登录验证响应中的公开 WBI 参数。未验证生产服务是否仍接受这些请求。
+
+|入口|行为与限制|
+|---|---|
+|首页、消息页|读取互动、系统及关注和未关注私信计数。会话内缓存 60 秒，手动刷新可重查。部分计数失败会提示。未做实时推送。|
+|回复、提及、赞、系统|查看纯文本，赞按卡片去重并可查看点赞者。支持手动翻页、刷新、网络失败重试。未跟随正文中的链接，未实现原文定位。|
+|私信|单聊按 UID 展示，核对收发双方。文字最新在前，图片与撤回显示占位，暂不加载媒体。不发送消息、回执或更新游标，不提供置顶、删除或撤回。|
+|详情和返回|返回保留当前列表位置。按 ID 或消息序号去重，重复游标和无新增结果停止翻页。失败保留已加载结果。页面退出或账号变化时丢弃正文和“本次已查看”标记，不修改服务端未读数。|
+
+消息请求只允许 GET，固定使用 `api.bilibili.com`、`api.vc.bilibili.com` 和 `message.bilibili.com`。不在地址中加入会话或 CSRF，不载入消息返回的远端图片。登录后的消息页启用 FLAG_SECURE。未验证服务端会否在读取时自动改变状态。
 
 ## 本机与在线行为
 
@@ -25,6 +45,6 @@
 
 ## 测试边界
 
-SessionTest 和 OnlineTest 使用 OkHttp 拦截器直接返回合成响应，不连接真实账号。UI 用例从 MainActivity 的“我的”入口进入，覆盖退出、扫码确认、在线收藏夹变更、取消删除和确认删除。会话测试完成合成二维码往返、超时状态、UID 不匹配、错误来源、旧会话写入拒绝、恢复、退出、临时 AES 密钥加密往返与篡改拒绝。API 测试还检查 CSRF、表单字段、历史游标与进度、动态分页、关注请求和仅自己可见的收藏夹参数。
+SessionTest、MultiAccountTest、OnlineApiTest 和 MailApiTest 使用 OkHttp 拦截器直接返回合成响应，不连接真实账号。UI 用例从 MainActivity 的“我的”入口进入，覆盖退出、扫码确认、在线收藏夹变更、取消删除和确认删除。会话测试完成合成二维码往返、超时状态、UID 不匹配、错误来源、旧会话写入拒绝、恢复、退出、临时 AES 密钥加密往返与篡改拒绝。API 测试还检查 CSRF、表单字段、历史游标与进度、动态分页、关注请求和仅自己可见的收藏夹参数。
 
-没有登录真实账号，没有向平台提交测试修改。单元测试中的内存库、临时 AES 密钥和模拟设备不能验证系统 Keystore、服务端协议、设备扫码、账号真实权限、硬解与后台行为。后续先用受控测试环境复查二维码响应、Cookie 有效期、服务器读回和后台恢复，再判断是否达到原版对等。禁止提交会话、二维码截图、含敏感参数的请求日志或签名私钥。
+[验证记录](VERIFICATION.md)另列账号切换和消息入口的测试步骤。没有登录真实账号，没有向平台提交测试修改。单元测试中的内存库、临时 AES 密钥和模拟设备不能验证系统 Keystore、服务端协议、设备扫码、账号真实权限、硬解与后台行为。后续先用受控测试环境复查二维码响应、Cookie 有效期、服务器读回和后台恢复，再判断是否达到原版对等。禁止提交会话、二维码截图、含敏感参数的请求日志或签名私钥。
