@@ -14,37 +14,70 @@ import coil.compose.AsyncImage
 internal fun SeasonPage(route: String, open: Open, back: () -> Unit) {
     val app = LocalApp.current
     var refresh by remember { mutableIntStateOf(0) }
+    val wide = rememberWindowLayout().twoPane
     Column {
         Heading("剧集详情", back) {
             TextButton({ open("shelf:SERIES") }) { Text("我的追番追剧") }
         }
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Load sits outside both layouts, and the episode panel is movable, so rotating between
+        // them keeps the season, the selected episode and its player.
+        Box(Modifier.padding(horizontal = 14.dp)) {
             Load(refresh, { app.api.guest { season(route) } }) { season ->
-                val entry = season.entry
-                Row {
-                    if (entry.image.isNotEmpty()) AsyncImage(entry.image, null,
-                        Modifier.size(92.dp, 126.dp).padding(end = 10.dp))
-                    Column {
-                        Text(entry.title, style = MaterialTheme.typography.titleLarge)
-                        if (entry.by.isNotBlank()) Text(entry.by, style = MaterialTheme.typography.bodySmall)
-                        Toggle(Shelf.SERIES, entry, "本机追番追剧")
+                val episodes = remember {
+                    movableContentOf { current: Season ->
+                        if (current.chapters.isEmpty()) Failure("暂无分集") { refresh++ }
+                        else EpisodePanel(current, route)
                     }
                 }
-                if (season.siblings.size > 1) {
-                    Choices(season.siblings.map { it.title }, season.siblings.indexOfFirst { it.id == entry.id }) {
-                        open(season.siblings[it].id)
+                val spacing = Arrangement.spacedBy(8.dp)
+                if (wide) Row(Modifier.fillMaxSize()) {
+                    Column(Modifier.weight(.4f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(end = 14.dp),
+                        verticalArrangement = spacing) {
+                        SeasonOverview(season, open)
+                        SeasonSummary(season)
+                        Spacer(Modifier.height(16.dp))
                     }
+                    VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                    Column(Modifier.weight(.6f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(start = 14.dp),
+                        verticalArrangement = spacing) {
+                        episodes(season)
+                        Spacer(Modifier.height(16.dp))
+                    }
+                } else Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = spacing) {
+                    SeasonOverview(season, open)
+                    episodes(season)
+                    SeasonSummary(season)
+                    Spacer(Modifier.height(16.dp))
                 }
-                if (season.chapters.isEmpty()) Failure("暂无分集") { refresh++ }
-                else EpisodePanel(season, route)
-                if (season.summary.isNotBlank()) {
-                    Text("简介", style = MaterialTheme.typography.titleMedium)
-                    Text(season.summary, style = MaterialTheme.typography.bodyMedium)
-                }
-                Spacer(Modifier.height(16.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun SeasonOverview(season: Season, open: Open) {
+    val entry = season.entry
+    Row {
+        if (entry.image.isNotEmpty()) AsyncImage(entry.image, null,
+            Modifier.size(92.dp, 126.dp).padding(end = 10.dp))
+        Column {
+            Text(entry.title, style = MaterialTheme.typography.titleLarge)
+            if (entry.by.isNotBlank()) Text(entry.by, style = MaterialTheme.typography.bodySmall)
+            Toggle(Shelf.SERIES, entry, "本机追番追剧")
+        }
+    }
+    if (season.siblings.size > 1) {
+        Choices(season.siblings.map { it.title }, season.siblings.indexOfFirst { it.id == entry.id }) {
+            open(season.siblings[it].id)
+        }
+    }
+}
+
+@Composable
+private fun SeasonSummary(season: Season) {
+    if (season.summary.isNotBlank()) {
+        Text("简介", style = MaterialTheme.typography.titleMedium)
+        Text(season.summary, style = MaterialTheme.typography.bodyMedium)
     }
 }
 

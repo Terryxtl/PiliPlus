@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -46,6 +47,8 @@ fun Video(route: String, open: Open, back: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val quality = app.prefs.getInt("quality", 32)
     val pip = (LocalActivity.current as? MainActivity)?.inPip == true
+    // Side by side only while the page chrome shows; fullscreen and PiP keep the single player.
+    val wide = rememberWindowLayout().twoPane && !full && !pip
     BackHandler(full) { full = false }
     Column {
         if (!full && !pip) Heading(id, back) {
@@ -58,53 +61,71 @@ fun Video(route: String, open: Open, back: () -> Unit) {
             }) { Icon(Icons.Default.Share, "分享视频") }
         }
         Load(id, { app.api.detail(id) }) { detail ->
-            val item = detail.video
-            val index = part.coerceIn(detail.parts.indices)
-            val cid = detail.parts[index].cid
-            val history = if (detail.parts.size == 1) item else
-                item.copy(id = "$id#$index", title = "${item.title} · P${index + 1}")
-            key(cid) {
-                Load(cid, {
-                    val position = when {
-                        !app.prefs.getBoolean("resume", true) || app.prefs.getBoolean("private", false) -> 0L
-                        onlineProgress != null && index == requestedPart -> onlineProgress
-                        app.accounts.state.value is Identity.Signed -> 0L
-                        else -> app.resumePosition(Shelf.HISTORY, history.id)
+            // Movable so switching between the stacked and side-by-side layouts (rotation, fold,
+            // fullscreen) moves the player and tab content with their state instead of rebuilding them.
+            val player = remember {
+                movableContentOf { video: Detail, index: Int, sideBySide: Boolean ->
+                    val item = video.video
+                    val cid = video.parts[index].cid
+                    val history = if (video.parts.size == 1) item else
+                        item.copy(id = "$id#$index", title = "${item.title} · P${index + 1}")
+                    key(cid) {
+                        Load(cid, {
+                            val position = when {
+                                !app.prefs.getBoolean("resume", true) || app.prefs.getBoolean("private", false) -> 0L
+                                onlineProgress != null && index == requestedPart -> onlineProgress
+                                app.accounts.state.value is Identity.Signed -> 0L
+                                else -> app.resumePosition(Shelf.HISTORY, history.id)
+                            }
+                            app.api.stream(id, cid, quality, app.prefs.getBoolean("separateTracks", false)) to position
+                        }) { (stream, position) ->
+                            Playback(stream, cid, position, history, full, { full = !full },
+                                previous = if (index > 0) ({ part = index - 1 }) else null,
+                                next = if (index < video.parts.lastIndex) ({ part = index + 1 }) else null,
+                                wide = sideBySide)
+                        }
                     }
-                    app.api.stream(id, cid, quality, app.prefs.getBoolean("separateTracks", false)) to position
-                }) { (stream, position) ->
-                    Playback(stream, cid, position, history, full, { full = !full },
-                        previous = if (index > 0) ({ part = index - 1 }) else null,
-                        next = if (index < detail.parts.lastIndex) ({ part = index + 1 }) else null)
                 }
             }
-            if (!full && !pip) {
-                TabRow(tab) {
-                    listOf("简介", "评论", "相关推荐").forEachIndexed { i, value ->
-                        Tab(tab == i, { tab = i }, text = { Text(value) })
+            val tabs = remember {
+                movableContentOf { video: Detail, index: Int, navigate: Open ->
+                    val item = video.video
+                    TabRow(tab) {
+                        listOf("简介", "评论", "相关推荐").forEachIndexed { i, value ->
+                            Tab(tab == i, { tab = i }, text = { Text(value) })
+                        }
+                    }
+                    when (tab) {
+                        0 -> Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
+                            Text(item.title, style = MaterialTheme.typography.titleMedium)
+                            Text(item.info, style = MaterialTheme.typography.bodySmall)
+                            if (item.mid.isNotBlank()) TextButton({ navigate("user:" + item.mid) }) { Text(item.by + "  ›") }
+                            val active = signedIn()
+                            if (active != null) key(active) { RemoteActions(active, video) }
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                CacheButton(video, index, navigate)
+                                Toggle(Shelf.FAVORITE, item, if (active == null) "收藏" else "本机收藏")
+                                Toggle(Shelf.LATER, item, if (active == null) "稍后再看" else "本机稍后再看")
+                            }
+                            if (video.parts.size > 1) {
+                                Text("选集 · ${video.parts.size} P")
+                                Choices(video.parts.mapIndexed { i, p -> "P${i + 1} ${p.name}" }, index) { part = it }
+                            }
+                            Text(video.description, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium)
+                        }
+                        1 -> Comments(video.aid)
+                        else -> Feed(id, navigate, false) { app.api.related(id) }
                     }
                 }
-                when (tab) {
-                    0 -> Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
-                        Text(item.title, style = MaterialTheme.typography.titleMedium)
-                        Text(item.info, style = MaterialTheme.typography.bodySmall)
-                        if (item.mid.isNotBlank()) TextButton({ open("user:" + item.mid) }) { Text(item.by + "  ›") }
-                        val active = signedIn()
-                        if (active != null) key(active) { RemoteActions(active, detail) }
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CacheButton(detail, index, open)
-                            Toggle(Shelf.FAVORITE, item, if (active == null) "收藏" else "本机收藏")
-                            Toggle(Shelf.LATER, item, if (active == null) "稍后再看" else "本机稍后再看")
-                        }
-                        if (detail.parts.size > 1) {
-                            Text("选集 · ${detail.parts.size} P")
-                            Choices(detail.parts.mapIndexed { i, p -> "P${i + 1} ${p.name}" }, index) { part = it }
-                        }
-                        Text(detail.description, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium)
-                    }
-                    1 -> Comments(detail.aid)
-                    else -> Feed(id, open, false) { app.api.related(id) }
-                }
+            }
+            val index = part.coerceIn(detail.parts.indices)
+            if (wide) Row(Modifier.fillMaxSize()) {
+                Column(Modifier.weight(.62f).fillMaxHeight()) { player(detail, index, true) }
+                VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                Column(Modifier.weight(.38f).fillMaxHeight()) { tabs(detail, index, open) }
+            } else {
+                player(detail, index, false)
+                if (!full && !pip) tabs(detail, index, open)
             }
         }
     }
@@ -115,17 +136,24 @@ fun LocalPlayer(uri: String, back: () -> Unit) {
     val app = LocalApp.current
     var full by rememberSaveable { mutableStateOf(false) }
     val pip = (LocalActivity.current as? MainActivity)?.inPip == true
+    val wide = rememberWindowLayout().twoPane && !full && !pip
     BackHandler(full) { full = false }
     Column {
         if (!full && !pip) Heading("本地视频", back)
         val cacheKey = uri.takeIf { it.startsWith("cache:") }?.substringAfter(':')
-        Load(uri, {
-            if (cacheKey == null) uri to app.resumePosition(Shelf.LOCAL, uri)
-            else app.offline.playback(cacheKey)
-        }) { (source, saved) ->
-            val position = if (app.prefs.getBoolean("resume", true) && !app.prefs.getBoolean("private", false)) saved else 0L
-            Playback(Stream(listOf(source), null, 0, emptyList()), null, position, null, full,
-                { full = !full }, cacheKey = cacheKey)
+        // Wide windows center the player and cap its width. The wrappers stay in every layout
+        // so rotating does not rebuild the player.
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.widthIn(max = if (wide) 960.dp else Dp.Unspecified).fillMaxWidth()) {
+                Load(uri, {
+                    if (cacheKey == null) uri to app.resumePosition(Shelf.LOCAL, uri)
+                    else app.offline.playback(cacheKey)
+                }) { (source, saved) ->
+                    val position = if (app.prefs.getBoolean("resume", true) && !app.prefs.getBoolean("private", false)) saved else 0L
+                    Playback(Stream(listOf(source), null, 0, emptyList()), null, position, null, full,
+                        { full = !full }, cacheKey = cacheKey, wide = wide)
+                }
+            }
         }
     }
 }
@@ -140,7 +168,7 @@ internal suspend fun PiliApp.resumePosition(shelf: Shelf, id: String): Long {
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, full: Boolean,
                      fullscreen: () -> Unit, previous: (() -> Unit)? = null, next: (() -> Unit)? = null,
-                     cacheKey: String? = null) {
+                     cacheKey: String? = null, wide: Boolean = false) {
     val app = LocalApp.current
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -276,8 +304,12 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
     }
     Column(if (full || pip) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
         val limit = LocalConfiguration.current.screenHeightDp.dp * .42f
-        val area = if (full || pip) Modifier.weight(1f).fillMaxWidth()
-            else Modifier.fillMaxWidth().heightIn(max = limit).aspectRatio(16f / 9f, matchHeightConstraintsFirst = false)
+        val area = when {
+            full || pip -> Modifier.weight(1f).fillMaxWidth()
+            // Side by side: as wide as the pane at 16:9, shrinking to the height left above the controls.
+            wide -> Modifier.align(Alignment.CenterHorizontally).weight(1f, fill = false).aspectRatio(16f / 9f)
+            else -> Modifier.fillMaxWidth().heightIn(max = limit).aspectRatio(16f / 9f, matchHeightConstraintsFirst = false)
+        }
         Box(area.background(Color.Black).testTag("videoSurface")) {
             AndroidView({ view }, Modifier.matchParentSize(), update = {
                 val showControls = !pip
