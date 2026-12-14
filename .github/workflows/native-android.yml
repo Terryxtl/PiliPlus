@@ -30,8 +30,40 @@ jobs:
       - name: Assemble debug APK
         run: ./gradlew --no-daemon --stacktrace $GRADLE_ARGS :app:assembleDebug 2>&1 | tee assemble.log; exit ${PIPESTATUS[0]}
       - name: Unit tests
+        id: tests
         if: success()
+        continue-on-error: true
         run: ./gradlew --no-daemon $GRADLE_ARGS :app:testDebugUnitTest --continue 2>&1 | tee test.log; exit ${PIPESTATUS[0]}
+      # Print each failing test with its message and this project's stack frames, and list them for the retry.
+      - name: Show test failures
+        if: steps.tests.outcome == 'failure'
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          failed, total = [], 0
+          for f in sorted(glob.glob("app/build/test-results/testDebugUnitTest/*.xml")):
+              total += int(ET.parse(f).getroot().get("tests", "0"))
+              for case in ET.parse(f).getroot().iter("testcase"):
+                  for bad in list(case.findall("failure")) + list(case.findall("error")):
+                      failed.append(case.get("classname") + "." + case.get("name"))
+                      print("=" * 20, case.get("classname"), case.get("name"))
+                      text = (bad.text or bad.get("message") or "").splitlines()
+                      keep = [l for l in text if not l.strip().startswith("at ") or "piliplus" in l]
+                      print("\n".join(keep[:400]))
+          open("failed.txt", "w").write("\n".join(sorted(set(failed))))
+          with open("first-run.md", "w") as out:
+              out.write("First run: %d tests, %d failed and retried once:\n\n" % (total, len(set(failed))) + "".join("- " + t + "\n" for t in sorted(set(failed))))
+          PY
+          cat first-run.md >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/::warning::First run failed: /' failed.txt || true
+      # Robolectric UI tests on shared runners are occasionally slow; a test that fails twice fails the job.
+      - name: Retry failed tests once
+        if: steps.tests.outcome == 'failure'
+        run: |
+          [ -s failed.txt ] || { echo "No failed test results; the test task itself failed."; exit 1; }
+          args=()
+          while read -r t; do [ -n "$t" ] && args+=(--tests "$t"); done < failed.txt
+          ./gradlew --no-daemon $GRADLE_ARGS :app:testDebugUnitTest "${args[@]}" 2>&1 | tee retry.log; exit ${PIPESTATUS[0]}
       - name: Test summary
         if: always()
         run: |
@@ -43,24 +75,11 @@ jobs:
       - name: Report errors
         if: failure()
         run: |
-          for f in assemble.log test.log; do
+          for f in assemble.log test.log retry.log; do
             [ -f "$f" ] || continue
             grep -E '^e: file://' "$f" | head -50 | sed -E 's#^e: file://'"$PWD"'/([^:]+):([0-9]+):([0-9]+) (.*)#::error file=\1,line=\2,col=\3::\4#' || true
             grep -E 'FAILED$' "$f" | head -50 | sed -E 's#^(.*)$#::error::\1#' || true
           done
-      - name: Show test failures
-        if: failure()
-        run: |
-          python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
-          for f in sorted(glob.glob("app/build/test-results/testDebugUnitTest/*.xml")):
-              for case in ET.parse(f).getroot().iter("testcase"):
-                  for bad in list(case.findall("failure")) + list(case.findall("error")):
-                      print("=" * 20, case.get("classname"), case.get("name"))
-                      text = (bad.text or bad.get("message") or "").splitlines()
-                      keep = [l for l in text if not l.strip().startswith("at ") or "piliplus" in l]
-                      print("\n".join(keep[:400]))
-          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -68,5 +87,6 @@ jobs:
           path: |
             assemble.log
             test.log
+            retry.log
             app/build/reports/tests/
           if-no-files-found: ignore

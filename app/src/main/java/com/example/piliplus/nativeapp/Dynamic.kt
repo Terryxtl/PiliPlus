@@ -427,25 +427,26 @@ private fun DynamicTopicPage(route: String, open: Open, back: () -> Unit) {
                     }
                     loading = false
                 }
-                LazyColumn(Modifier.fillMaxSize()) {
-                    val about = header
-                    if (about != null && (about.description.isNotBlank() || about.views > 0 || about.discussions > 0))
-                        item(key = "header") { DynamicTopicHeader(about) }
-                    if (sorts.size > 1) item(key = "sort") {
-                        Choices(sorts.map { it.name }, sorts.indexOfFirst { it.value == shown }) { index ->
-                            sorts.getOrNull(index)?.let { sort = it.value }
+                // The sort chips stay above the list so they never scroll away or wait on item composition.
+                Column(Modifier.fillMaxSize()) {
+                    if (sorts.size > 1) Choices(sorts.map { it.name }, sorts.indexOfFirst { it.value == shown }) { index ->
+                        sorts.getOrNull(index)?.let { sort = it.value }
+                    }
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                        val about = header
+                        if (about != null && (about.description.isNotBlank() || about.views > 0 || about.discussions > 0))
+                            item(key = "header") { DynamicTopicHeader(about) }
+                        items(posts, key = { it.id }) { post ->
+                            DynamicFeedCard(post, open)
+                            HorizontalDivider()
                         }
-                    }
-                    items(posts, key = { it.id }) { post ->
-                        DynamicFeedCard(post, open)
-                        HorizontalDivider()
-                    }
-                    item(key = "footer") {
-                        when {
-                            loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                            error != null -> Failure(error!!) { loading = true; error = null; count++ }
-                            offset != null -> TextButton({ loading = true; count++ }, Modifier.fillMaxWidth()) { Text("加载更多") }
-                            posts.isEmpty() -> Text("暂无动态", Modifier.padding(18.dp))
+                        item(key = "footer") {
+                            when {
+                                loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                                error != null -> Failure(error!!) { loading = true; error = null; count++ }
+                                offset != null -> TextButton({ loading = true; count++ }, Modifier.fillMaxWidth()) { Text("加载更多") }
+                                posts.isEmpty() -> Text("暂无动态", Modifier.padding(18.dp))
+                            }
                         }
                     }
                 }
