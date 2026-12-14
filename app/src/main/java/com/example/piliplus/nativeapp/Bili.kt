@@ -145,9 +145,7 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
                 "copyright" to -1, "season_status" to -1, "season_month" to -1, "year" to -1,
                 "style_id" to -1, "sort" to 0, "season_type" to 1, "type" to 1,
                 "page" to page, "pagesize" to 20,
-                *if (section == "影视") arrayOf("index_type" to 102) else emptyArray()).obj("data").list("list").map {
-                Entry(REFERER + "bangumi/play/ss" + it.str("season_id"), it.str("title"), it.str("cover").https(), it.str("index_show"))
-            }
+                *if (section == "影视") arrayOf("index_type" to 102) else emptyArray()).obj("data").list("list").mapNotNull { it.seasonEntry() }
         }
         return data.mapNotNull { it.video() }
     }
@@ -171,8 +169,7 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
             val title = it.str("title").clean()
             when (type) {
                 "bili_user" -> user(it, "uname", "upic")
-                "media_bangumi", "media_ft" -> Entry(REFERER + "bangumi/play/ss" + it.str("season_id"),
-                    title, it.str("cover").https(), it.str("index_show"))
+                "media_bangumi", "media_ft" -> it.seasonEntry()
                 "live_room" -> it.liveEntry()
                 "article" -> Entry(REFERER + "read/cv" + it.str("id"), title,
                     it.optJSONArray("image_urls")?.optString(0).orEmpty().https(), it.str("author"))

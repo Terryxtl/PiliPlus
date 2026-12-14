@@ -13,12 +13,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 
-internal fun contentRoute(input: String): String? {
-    val room = Regex("""https://live\.bilibili\.com/([1-9]\d*)(?:[/?#].*)?""")
-        .matchEntire(input)?.groupValues?.get(1)?.toLongOrNull()
-    return if (room != null) "live:$room" else videoRoute(input)
-}
-
 @Composable
 internal fun LiveHome(open: Open) {
     val api = LocalApp.current.api

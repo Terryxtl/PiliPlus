@@ -43,6 +43,7 @@ fun Mine(open: Open) {
         Action("观看记录", Icons.AutoMirrored.Filled.List) { open("shelf:HISTORY") }
         Action("我的收藏", Icons.Default.Star) { open("shelf:FAVORITE") }
         Action("稍后再看", Icons.Default.CheckCircle) { open("shelf:LATER") }
+        Action("追番追剧", Icons.Default.Favorite) { open("shelf:SERIES") }
         Action("我的关注", Icons.Default.Person) { open("shelf:FOLLOW") }
         HorizontalDivider(Modifier.padding(16.dp))
         Action("设置", Icons.Default.Settings) { open("settings") }
@@ -233,7 +234,7 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit) {
             app.prefs.edit().putInt("quality", quality).apply()
         }
         HorizontalDivider(Modifier.padding(16.dp))
-        ListItem({ Text("PiliPlus · 原生 Android 0.4.0") }, supportingContent = {
+        ListItem({ Text("PiliPlus · 原生 Android 0.5.0") }, supportingContent = {
             Text("GPLv3 · bggRGjQaUbCoE/PiliPlus\n基于 guozhigq/pilipala、orz12/PiliPalaX。仅用于学习与测试。")
         })
     }

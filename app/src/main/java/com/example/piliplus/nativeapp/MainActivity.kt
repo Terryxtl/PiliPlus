@@ -136,6 +136,7 @@ private fun App(app: PiliApp, initial: String?) {
                                 1 -> Updates(open)
                                 else -> Mine(open)
                             }
+                            screen.startsWith("ss:") || screen.startsWith("ep:") -> SeasonPage(screen, open, back)
                             screen.startsWith("live:") -> LiveRoom(screen.substringAfter(':').toLong(), open, back)
                             screen == "search" -> Search(open, back)
                             screen == "login" -> Login(back)
@@ -243,6 +244,9 @@ fun Home(open: Open) {
                 if (section == 3) Choices(zones.keys.toList(), zone) { zone = it }
                 val label = names[section]
                 if (label == "直播") LiveHome(open)
+                else if (label == "番剧" || label == "影视") {
+                    Feed(label, open) { page -> api.guest { feed(label, page, 0) } }
+                }
                 else if (label == "热门") Hot(open)
                 else Feed(label to zone, open, section != 3) { page -> api.feed(label, page, zones.values.elementAt(zone)) }
             }

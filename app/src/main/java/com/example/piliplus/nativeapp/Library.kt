@@ -6,7 +6,7 @@ import androidx.sqlite.execSQL
 
 enum class Shelf(val label: String) {
     HISTORY("观看记录"), FAVORITE("我的收藏"), LATER("稍后再看"), FOLLOW("我的关注"),
-    QUERY("搜索历史"), LOCAL("离线缓存")
+    SERIES("追番追剧"), QUERY("搜索历史"), LOCAL("离线缓存")
 }
 
 // One connection per process. Run all calls on Dispatchers.IO.
