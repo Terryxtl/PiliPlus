@@ -4,7 +4,7 @@
 
 按原版 `lib/pages/**/view.dart` 穷举 164 个页面和面板。每行对照同一数据的布局、暗色、旋转、入口、返回位置、加载、空白、失败重试及持久化。只有原版 Android 和两种目标架构真机逐项比对后才能标为通过。部分表示存在原生路径，不能据此判断一致。只列目标行为，不含第三方服务许可。
 
-当前 51 项部分移植，113 项待做，0 项通过双架构对照验收。入口测试、接口实测与设备验证分别记录在 [验证记录](VERIFICATION.md)。
+当前 52 项部分移植，112 项待做，0 项通过双架构对照验收。入口测试、接口实测与设备验证分别记录在 [验证记录](VERIFICATION.md)。
 
 |原版入口|要检查的行为|移植状态|
 |---|---|---|
@@ -21,10 +21,10 @@
 |[danmaku_block](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/danmaku_block/view.dart)|关键词与用户屏蔽|待做|
 |[dlna](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dlna/view.dart)|设备发现、连接、进度同步|待做|
 |[download/detail](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/download/detail/view.dart)|已缓存分集、播放删除|待做|
-|[download/download](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/download/download/view.dart)|已完成与下载中切换|部分 · 系统文件导入、查询、移除与本地播放，缺站内缓存|
+|[download/download](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/download/download/view.dart)|已完成与下载中切换|部分 · 系统文件导入、查询、移除与本地续播，缺站内缓存|
 |[download/downloading](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/download/downloading/view.dart)|进度、暂停恢复、失败重试|待做|
 |[download/page](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/download/page/view.dart)|缓存分组与管理|待做|
-|[download/search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/download/search/view.dart)|本地缓存检索|部分 · 系统文件导入、查询、移除与本地播放，缺站内缓存|
+|[download/search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/download/search/view.dart)|本地缓存检索|部分 · 系统文件导入、查询、移除与本地续播，缺站内缓存|
 |[dynamics](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics/view.dart)|全部、投稿、番剧、刷新|部分 · 登录后全部、投稿、番剧、专栏，游客按本机关注展示。缺互动与完整转发|
 |[dynamics_create](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_create/view.dart)|图文编辑、表情、发布|待做|
 |[dynamics_create_reserve](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/dynamics_create_reserve/view.dart)|预约创建|待做|
@@ -145,13 +145,13 @@
 |[sponsor_block](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/sponsor_block/view.dart)|跳过片段、标记|待做|
 |[subscription](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/subscription/view.dart)|订阅列表|待做|
 |[subscription_detail](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/subscription_detail/view.dart)|订阅内容、取消|待做|
-|[video](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/view.dart)|播放暂停、进度、手势、倍速、画质、字幕、弹幕、全屏、画中画|部分 · Media3、倍速、进度、清晰度、全屏，缺字幕、画中画等|
+|[video](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/view.dart)|播放暂停、进度、手势、倍速、画质、字幕、弹幕、全屏、画中画|部分 · Media3 单时间轴、变速、手势、全屏、循环、前台媒体控制、公开 AVC/AAC 切换与 BCC 字幕。缺画中画、后台和双架构验证，见[播放器记录](PLAYBACK.md)|
 |[video/ai_conclusion](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/ai_conclusion/view.dart)|AI摘要与跳转|待做|
 |[video/download_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/download_panel/view.dart)|选集、清晰度、缓存|待做|
-|[video/introduction/local](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/introduction/local/view.dart)|离线详情、切换分集|部分 · 系统文件导入、查询、移除与本地播放，缺站内缓存|
+|[video/introduction/local](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/introduction/local/view.dart)|离线详情、切换分集|部分 · 系统文件导入、查询、移除与本地续播，缺站内缓存|
 |[video/introduction/pgc](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/introduction/pgc/view.dart)|番剧介绍、追番、跳过片头尾|待做|
 |[video/introduction/ugc](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/introduction/ugc/view.dart)|简介、作者、分P、三连、标签|部分 · 标题、作者、分P、描述与本机收藏，缺三连、合集、标签|
-|[video/medialist](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/medialist/view.dart)|播放队列、倒序、连续播放|待做|
+|[video/medialist](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/medialist/view.dart)|播放队列、倒序、连续播放|部分 · 多 P 前后切换与自动连播，缺跨视频队列与倒序|
 |[video/member](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/member/view.dart)|作者信息、空间|部分 · 作者跳转公开空间|
 |[video/note](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/note/view.dart)|视频笔记与时间点|待做|
 |[video/pay_coins](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/pay_coins/view.dart)|投币并点赞|待做|

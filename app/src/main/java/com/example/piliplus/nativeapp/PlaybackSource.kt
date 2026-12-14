@@ -1,0 +1,52 @@
+package com.example.piliplus.nativeapp
+
+import android.content.Context
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.session.MediaSession
+import androidx.media3.common.MediaMetadata
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.*
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+fun Stream.source(context: Context, entry: Entry?): MediaSource {
+    val http = DefaultHttpDataSource.Factory().setUserAgent(AGENT).setDefaultRequestProperties(mapOf("Referer" to REFERER))
+    val factory = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context, http))
+    val metadata = MediaMetadata.Builder().setArtist(entry?.by).setTitle(entry?.title ?: "本地视频").build()
+    fun item(url: String) = MediaItem.Builder().setUri(url).setMediaMetadata(metadata).build()
+    fun single(url: String) = factory.createMediaSource(item(url))
+    return when {
+        audio != null -> MergingMediaSource(single(urls.first()), single(audio))
+        urls.size == 1 -> single(urls.first())
+        else -> ConcatenatingMediaSource2.Builder().setMediaItem(item(urls.first())).apply {
+            urls.forEachIndexed { index, url -> add(single(url), lengths[index]) }
+        }.build()
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+fun ExoPlayer.replaceTracks(source: MediaSource, offset: Long = currentPosition) {
+    setMediaSource(source, offset.coerceAtLeast(0))
+    prepare()
+}
+
+// Keep queue and stream URLs under the app's control. The foreground session
+// exposes transport actions, not arbitrary replacements or playback of new URIs.
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+fun foregroundSession(context: Context, player: ExoPlayer): MediaSession =
+    MediaSession.Builder(context, player)
+        .setId(java.util.UUID.randomUUID().toString())
+        .setCallback(object : MediaSession.Callback {
+            override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+                if (!controller.isTrusted && controller.uid != android.os.Process.myUid())
+                    return MediaSession.ConnectionResult.reject()
+                val commands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+                    .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+                    .remove(Player.COMMAND_SET_MEDIA_ITEM)
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailablePlayerCommands(commands).build()
+            }
+        }).build()

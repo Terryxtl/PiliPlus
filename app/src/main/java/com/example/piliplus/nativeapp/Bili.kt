@@ -31,7 +31,6 @@ data class Entry(
 )
 data class Part(val cid: Long, val name: String)
 data class Detail(val video: Entry, val aid: Long, val description: String, val parts: List<Part>)
-data class Stream(val urls: List<String>, val audio: String?, val quality: Int, val options: List<Int>)
 data class Comment(val author: String, val message: String, val likes: Int, val replies: List<Comment>)
 fun JSONArray?.objects() = (0 until (this?.length() ?: 0)).mapNotNull { this?.optJSONObject(it) }
 fun JSONObject.obj(key: String) = optJSONObject(key) ?: JSONObject()
@@ -59,7 +58,7 @@ internal fun signedQuery(params: Map<String, Any>, key: String, seconds: Long): 
     return "$text&w_rid=$hash"
 }
 
-private val client = OkHttpClient.Builder().callTimeout(18, TimeUnit.SECONDS).build()
+private val client = OkHttpClient.Builder().followRedirects(false).callTimeout(18, TimeUnit.SECONDS).build()
 private fun request(url: String): ByteArray {
     val request = Request.Builder().url(url).header("Referer", REFERER).header("User-Agent", AGENT).build()
     client.newCall(request).execute().use {
@@ -167,6 +166,7 @@ class Bili(private val get: (String) -> ByteArray = ::request) {
     fun detail(id: String): Detail {
         require(videoId(id) == id)
         val data = api("/x/web-interface/wbi/view", "bvid" to id).getJSONObject("data")
+        data.obj("rights").requirePublic()
         val entry = data.video() ?: throw IOException("无视频详情")
         val parts = data.list("pages").map { Part(it.getLong("cid"), it.str("part")) }
         return Detail(entry, data.getLong("aid"), data.str("desc"),
@@ -203,24 +203,20 @@ class Bili(private val get: (String) -> ByteArray = ::request) {
         api("/x/space/wbi/arc/search", "mid" to mid, "pn" to page, "ps" to 30, "order" to "pubdate")
             .obj("data").obj("list").list("vlist").mapNotNull { it.video() }
 
-    fun stream(id: String, cid: Long, quality: Int): Stream {
+    fun stream(id: String, cid: Long, quality: Int, separateTracks: Boolean = false): Stream {
         val data = api("/x/player/wbi/playurl", "bvid" to id, "cid" to cid, "qn" to quality,
-            "fnval" to 16, "fnver" to 0, "platform" to "html5").getJSONObject("data")
-        if (data.optInt("is_drm") != 0 || data.optBoolean("is_drm")) throw IOException("服务要求受保护播放")
-        val dash = data.obj("dash")
-        val videos = dash.list("video").filter { it.str("codecs").startsWith("avc") }
-        fun JSONObject.source() = str("baseUrl").ifEmpty { str("base_url") }.https()
-        if (videos.isNotEmpty()) {
-            val available = videos.map { it.getInt("id") }.distinct().sorted()
-            val selected = available.lastOrNull { it <= quality } ?: available.first()
-            val video = videos.first { it.getInt("id") == selected }.source()
-            val audio = dash.list("audio").maxByOrNull { it.optInt("bandwidth") }?.source()
-            if (video.isBlank() || audio == "") throw IOException("服务未提供有效播放地址")
-            return Stream(listOf(video), audio, selected, available)
-        }
-        val parts = data.list("durl").map { it.str("url").https() }
-        if (parts.isEmpty() || parts.any { it.isBlank() }) throw IOException("服务未提供可播放的公开视频流")
-        return Stream(parts, null, data.optInt("quality"), emptyList())
+            "fnval" to 16, "fnver" to 0,
+            *if (separateTracks) emptyArray() else arrayOf("platform" to "html5")).getJSONObject("data")
+        return data.playable(quality)
+    }
+
+    fun captions(id: String, cid: Long): List<Caption> =
+        api("/x/player/wbi/v2", "bvid" to id, "cid" to cid).obj("data")
+            .obj("subtitle").list("subtitles").mapNotNull { it.caption() }
+
+    fun cues(track: Caption): List<Cue> {
+        require(validCaptionUrl(track.url))
+        return parseCues(get(track.url))
     }
 
     fun danmaku(cid: Long) = parseDanmaku(get("$BASE/x/v1/dm/list.so?oid=$cid"))

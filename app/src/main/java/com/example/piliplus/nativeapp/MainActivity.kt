@@ -39,6 +39,13 @@ open class PiliApp : Application() {
         writes.launch { accounts.restore() }
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    open fun createPlayer() = androidx.media3.exoplayer.ExoPlayer.Builder(this)
+        .setSeekBackIncrementMs(10000).setSeekForwardIncrementMs(10000).build()
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    open fun sourceFor(stream: Stream, item: Entry?) = stream.source(this, item)
+
     open val api by lazy { Bili() }
     open val library by lazy {
         Library(BundledSQLiteDriver().open(filesDir.resolve("library.db").absolutePath))
@@ -172,12 +179,12 @@ fun Failure(message: String, retry: () -> Unit) {
 }
 
 @Composable
-fun <T : Any> Load(id: Any, fetch: () -> T, content: @Composable (T) -> Unit) {
+fun <T : Any> Load(id: Any, fetch: suspend () -> T, content: @Composable (T) -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     key(id, attempt) {
         var result by remember { mutableStateOf<Result<T>?>(null) }
         LaunchedEffect(Unit) {
-            result = withContext(Dispatchers.IO) { runCatching(fetch) }
+            result = withContext(Dispatchers.IO) { runCatching { fetch() } }
         }
         val response = result
         when {

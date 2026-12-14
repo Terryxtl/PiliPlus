@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Synthetic sources only. No network input. Regenerate from the repository root.
+set -eu
+out=app/src/test/resources/player
+mkdir -p "$out"
+video() {
+    ffmpeg -v error -y -f lavfi -i "color=c=$1:s=$2:r=5:d=6" -an -c:v libx264 -threads 1 \
+        -g 5 -movflags +faststart "$out/$3.mp4"
+}
+audio() {
+    ffmpeg -v error -y -f lavfi -i "sine=frequency=$1:sample_rate=16000:duration=6" \
+        -c:a aac -b:a 16k -movflags +faststart "$out/$2.m4a"
+}
+video green 160x90 16
+video red 320x180 32
+audio 440 30216
+audio 880 30280
+for file in "$out"/*; do
+    ffmpeg -xerror -v error -i "$file" -f null -
+    ffprobe -v error -show_entries stream=codec_name,width,duration -of csv "$file"
+done

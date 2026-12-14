@@ -214,6 +214,15 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit) {
                 })
             })
         }
+        var separate by remember { mutableStateOf(app.prefs.getBoolean("separateTracks", false)) }
+        ListItem({ Text("请求分离音视频轨道（DASH）") }, supportingContent = {
+            Text("下次打开视频时生效。仅显示公开返回的画质和音轨，部分来源可能无法播放。")
+        }, trailingContent = {
+            Switch(separate, {
+                separate = it
+                app.prefs.edit().putBoolean("separateTracks", it).apply()
+            })
+        })
         Text("默认清晰度", Modifier.padding(16.dp))
         var quality by remember { mutableIntStateOf(app.prefs.getInt("quality", 32)) }
         val levels = listOf(16, 32, 64, 80)
@@ -222,7 +231,7 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit) {
             app.prefs.edit().putInt("quality", quality).apply()
         }
         HorizontalDivider(Modifier.padding(16.dp))
-        ListItem({ Text("PiliPlus · 原生 Android 0.2.0") }, supportingContent = {
+        ListItem({ Text("PiliPlus · 原生 Android 0.3.0") }, supportingContent = {
             Text("GPLv3 · bggRGjQaUbCoE/PiliPlus\n基于 guozhigq/pilipala、orz12/PiliPalaX。仅用于学习与测试。")
         })
     }

@@ -31,6 +31,15 @@ class Library(private val db: SQLiteConnection) {
     }
 
     @Synchronized
+    fun updateLocalPosition(id: String, position: Long) {
+        db.prepare("UPDATE items SET progress=? WHERE shelf='LOCAL' AND id=?").use {
+            it.bindLong(1, position)
+            it.bindText(2, id)
+            it.step()
+        }
+    }
+
+    @Synchronized
     fun remove(shelf: Shelf, id: String? = null) {
         db.prepare("DELETE FROM items WHERE shelf=?" + if (id == null) "" else " AND id=?").use {
             it.bindText(1, shelf.name)
