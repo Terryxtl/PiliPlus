@@ -4,8 +4,6 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
@@ -17,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -31,7 +30,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 
 fun qualityLabel(q: Int) = mapOf(16 to "360P", 32 to "480P", 64 to "720P", 80 to "1080P")[q] ?: "画质 $q"
@@ -259,8 +257,13 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
         val limit = LocalConfiguration.current.screenHeightDp.dp * .42f
         val area = if (full) Modifier.weight(1f).fillMaxWidth()
             else Modifier.fillMaxWidth().heightIn(max = limit).aspectRatio(16f / 9f, matchHeightConstraintsFirst = false)
-        Box(area.background(Color.Black)) {
-            val view = remember(player) { PlayerView(context).apply { this.player = player; keepScreenOn = true } }
+        Box(area.background(Color.Black).testTag("videoSurface")) {
+            val view = remember(player) {
+                PlayerView(context).apply {
+                    setControllerAnimationEnabled(false)
+                    this.player = player
+                }
+            }
             AndroidView({ view }, Modifier.matchParentSize(), update = {
                 it.resizeMode = when (resize) {
                     1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -270,39 +273,23 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
                 it.setShowSubtitleButton(cid == null)
             })
             // Leave the transport buttons and scrubber to Media3 while they are visible.
-            var controls by remember { mutableStateOf(true) }
+            var controls by remember(view) { mutableStateOf(view.isControllerFullyVisible) }
             DisposableEffect(view) {
                 view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener {
                     controls = it == android.view.View.VISIBLE
                 })
-                onDispose { view.player = null }
+                val screen = object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) { view.keepScreenOn = isPlaying }
+                }
+                view.keepScreenOn = player.isPlaying
+                player.addListener(screen)
+                onDispose {
+                    player.removeListener(screen)
+                    view.player = null
+                }
             }
             if (!controls && !error) {
-                DragControls(player, Modifier.matchParentSize().pointerInput(player, speed) {
-                    detectTapGestures(
-                        onTap = { view.showController() },
-                        onDoubleTap = { offset ->
-                            when {
-                                offset.x < size.width / 3f -> player.seekTo((player.currentPosition - 10000).coerceAtLeast(0))
-                                offset.x > size.width * 2f / 3f -> player.seekTo(player.currentPosition + 10000)
-                                player.isPlaying -> player.pause()
-                                else -> player.play()
-                            }
-                        },
-                        onPress = {
-                            coroutineScope {
-                                val hold = launch {
-                                    delay(450)
-                                    if (player.isPlaying) player.setPlaybackSpeed(2f)
-                                }
-                                try { tryAwaitRelease() } finally {
-                                    hold.cancel()
-                                    if (player.playbackParameters.speed != speed) player.setPlaybackSpeed(speed)
-                                }
-                            }
-                        }
-                    )
-                })
+                GestureControls(player, Modifier.matchParentSize()) { view.showController() }
             }
             if (danmaku && cid != null && !error) Overlay(cid, player)
             if (!error) Captions(player, captions, controls)

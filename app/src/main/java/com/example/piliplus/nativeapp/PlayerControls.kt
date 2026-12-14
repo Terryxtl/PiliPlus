@@ -3,6 +3,8 @@ package com.example.piliplus.nativeapp
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -117,11 +119,60 @@ fun BoxScope.Captions(player: Player, state: CaptionState, controls: Boolean) {
 }
 
 @Composable
-fun DragControls(player: Player, modifier: Modifier) {
+fun GestureControls(player: Player, modifier: Modifier, showController: () -> Unit) {
     val activity = LocalActivity.current
     val window = activity?.window
     var hint by remember { mutableStateOf("") }
-    Box(modifier.pointerInput(player) {
+    var boost by remember(player) { mutableStateOf<Float?>(null) }
+    var jump by remember(player) { mutableStateOf("") }
+    LaunchedEffect(jump) {
+        if (jump.isNotEmpty()) {
+            delay(750)
+            jump = ""
+        }
+    }
+    Box(modifier.testTag("playerGestures").pointerInput(player) {
+        var original = 1f
+        detectTapGestures(
+            onTap = { showController() },
+            onDoubleTap = { offset ->
+                when {
+                    offset.x < size.width / 3f || offset.x > size.width * 2f / 3f -> {
+                        if (player.duration > 0 && player.isCurrentMediaItemSeekable) {
+                            val delta = if (offset.x < size.width / 2f) -10000L else 10000L
+                            val target = (player.currentPosition + delta).coerceIn(0, player.duration)
+                            player.seekTo(target)
+                            jump = (if (delta > 0) "快进至 " else "快退至 ") + timeLabel(target)
+                        } else jump = "当前无法跳转"
+                    }
+                    player.playbackState == Player.STATE_ENDED -> {
+                        player.seekToDefaultPosition()
+                        player.play()
+                    }
+                    player.playWhenReady -> player.pause()
+                    else -> player.play()
+                }
+            },
+            onLongPress = {
+                if (player.isPlaying) {
+                    original = player.playbackParameters.speed
+                    val rate = (original * 2f).coerceIn(2f, 4f)
+                    if (rate > original) {
+                        boost = rate
+                        player.setPlaybackSpeed(rate)
+                    }
+                }
+            },
+            onPress = {
+                try { tryAwaitRelease() } finally {
+                    if (boost != null) {
+                        if (player.playbackParameters.speed == boost) player.setPlaybackSpeed(original)
+                        boost = null
+                    }
+                }
+            }
+        )
+    }.pointerInput(player) {
         var x = 0f
         var y = 0f
         var start = 0L
@@ -155,7 +206,7 @@ fun DragControls(player: Player, modifier: Modifier) {
                 if (player.duration > 0 && player.isCurrentMediaItemSeekable) {
                     val to = (start + (x / size.width * minOf(120000, player.duration)).toLong()).coerceIn(0, player.duration)
                     target = to
-                    hint = "进度 " + (to / 60000) + ":" + (to / 1000 % 60).toString().padStart(2, '0')
+                    hint = "进度 " + timeLabel(to)
                 }
             } else {
                 val fraction = (level - y / size.height).coerceIn(0f, 1f)
@@ -166,6 +217,9 @@ fun DragControls(player: Player, modifier: Modifier) {
             }
         }
     }, contentAlignment = Alignment.Center) {
-        if (hint.isNotBlank()) Text(hint, Modifier.background(Color.Black.copy(alpha = .75f)).padding(12.dp), color = Color.White)
+        val message = boost?.let { "$it × 加速中" } ?: hint.ifEmpty { jump }
+        if (message.isNotBlank()) Text(message, Modifier.background(Color.Black.copy(alpha = .75f)).padding(12.dp), color = Color.White)
     }
 }
+
+private fun timeLabel(ms: Long) = "${ms / 60000}:" + (ms / 1000 % 60).toString().padStart(2, '0')

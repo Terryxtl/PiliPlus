@@ -20,7 +20,7 @@ class PlayerApp : TestApp() {
         super.onCreate()
         prefs.edit().putBoolean("auto", false).putBoolean("dm", false).apply()
     }
-    override fun createPlayer() = TestExoPlayerBuilder(this).build().also { active = it }
+    override fun createPlayer() = TestExoPlayerBuilder(this).setClock(androidx.media3.common.util.Clock.DEFAULT).build().also { active = it }
     override fun sourceFor(stream: Stream, item: Entry?) = mapMedia(stream).source(this, item).also { last = stream }
     override val api = Bili { url ->
         when {
@@ -150,5 +150,62 @@ class PlayerEntryTest {
         see("测试投稿")
         app.prefs.edit().putBoolean("private", false).apply()
         assertEquals(1200L, runBlocking { app.resumePosition(Shelf.HISTORY, id) })
+    }
+
+    private fun gestures(): SemanticsNodeInteraction {
+        val layer = rule.onNodeWithTag("playerGestures")
+        if (rule.onAllNodesWithTag("playerGestures").fetchSemanticsNodes().isEmpty()) {
+            rule.onNodeWithTag("videoSurface").performTouchInput { click(percentOffset(.12f, .12f)) }
+        }
+        return layer.assertIsDisplayed()
+    }
+
+    @Test fun seekAndAdjustLevelsFromVideoSurface() {
+        press("测试投稿")
+        ready()
+        val player = app.active!!
+        gestures().performTouchInput { swipe(percentOffset(.15f, .4f), percentOffset(.65f, .4f)) }
+        ready()
+        rule.runOnIdle {
+            assertTrue("drag seek ${player.currentPosition}", player.currentPosition in 1800L..3300L)
+            assertFalse(player.playWhenReady)
+        }
+        gestures().performTouchInput { doubleClick(percentOffset(.15f, .5f)) }
+        rule.runOnIdle { assertEquals(0L, player.currentPosition) }
+        gestures().performTouchInput { doubleClick(percentOffset(.85f, .5f)) }
+        rule.runOnIdle { assertTrue(player.currentPosition in (player.duration - 1)..player.duration) }
+        rule.runOnIdle { player.seekTo(1000) }
+        ready()
+        gestures().performTouchInput { swipe(percentOffset(.8f, .15f), percentOffset(.8f, .8f)) }
+        val window = rule.activity.window
+        val original = window.attributes.screenBrightness
+        rule.runOnIdle {
+            assertTrue("volume ${player.volume}", player.volume in .2f.. .7f)
+            assertEquals(original, window.attributes.screenBrightness)
+        }
+        gestures().performTouchInput { swipe(percentOffset(.2f, .8f), percentOffset(.2f, .15f)) }
+        rule.runOnIdle { assertTrue(window.attributes.screenBrightness > 0f) }
+        rule.onNodeWithContentDescription("返回").performClick()
+        see("测试投稿")
+        rule.runOnIdle { assertEquals(original, window.attributes.screenBrightness) }
+    }
+
+    @Test fun doubleTapAndHoldRestoreChosenSpeed() {
+        press("测试投稿")
+        ready()
+        press("1.0 ×")
+        press("1.5 ×")
+        val player = app.active!!
+        gestures().performTouchInput { doubleClick(center) }
+        rule.runOnIdle { assertTrue(player.isPlaying) }
+        val surface = gestures()
+        surface.performTouchInput { down(center) }
+        rule.mainClock.advanceTimeBy(650)
+        rule.runOnIdle { assertEquals(3f, player.playbackParameters.speed) }
+        surface.performTouchInput { up() }
+        rule.runOnIdle { assertEquals(1.5f, player.playbackParameters.speed) }
+        gestures().performTouchInput { doubleClick(center) }
+        rule.runOnIdle { assertFalse(player.playWhenReady) }
+        rule.onNodeWithContentDescription("返回").performClick()
     }
 }
