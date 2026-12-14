@@ -24,10 +24,10 @@
 |W2 直播间|宽屏左播放器右近期弹幕与房间信息；直播首页分区|`Live.kt`|完成，CI 编译与单元测试通过，待真机验证（2026-12-14）|
 |W3 列表与设置页|消息中心列表-详情两栏；我的、设置、账号、关注、本机与在线收藏、离线缓存、登录页限宽或两栏|`Messages.kt`、`Personal.kt`、`Online.kt`、`Social.kt`、`Login.kt`、`OfflineShelf.kt`|完成，CI 编译与单元测试通过，待真机验证（2026-12-14）|
 |W4 首页与搜索|首页顶栏在宽屏的排布；搜索页宽屏左历史热搜、右结果|`MainActivity.kt` 的 `Home`/`Hot`、`Discovery.kt`|完成，CI 编译与单元测试通过，待真机验证（2026-12-14）|
-|F1 专栏|article、article_list：原生专栏正文与文集切换，搜索结果和动态里的专栏改走原生页|新建 `Article.kt`、`ArticleApi.kt`；`Bili.kt` 中专栏搜索结果解析|已接入，待 CI 编译与测试（2026-12-14）|
-|F2 评论|video/reply_new、reply_reply、main_reply：评论排序、楼中楼、对话展开，可复用到专栏和动态|新建 `Replies.kt`、`ReplyApi.kt`；`Player.kt` 的 `Comments`|已接入，待 CI 编译与测试（2026-12-14）|
-|F3 用户空间|member_home、member_profile、member_contribute、member_season_series、member_favorite：个人主页、资料、投稿分类、合集系列、公开收藏|新建 `Space.kt`、`SpaceApi.kt`；从 `Personal.kt` 移出 `Member`|已接入，待 CI 编译与测试（2026-12-14）|
-|F4 弹幕屏蔽|danmaku_block：关键词、正则与用户屏蔽，本机保存并作用于播放器弹幕|`Danmaku.kt`，新建 `DanmakuBlock.kt`|已接入，待 CI 编译与测试（2026-12-14）|
+|F1 专栏|article、article_list：原生专栏正文与文集切换，搜索结果和动态里的专栏改走原生页|新建 `Article.kt`、`ArticleApi.kt`；`Bili.kt` 中专栏搜索结果解析|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
+|F2 评论|video/reply_new、reply_reply、main_reply：评论排序、楼中楼、对话展开，可复用到专栏和动态|新建 `Replies.kt`、`ReplyApi.kt`；`Player.kt` 的 `Comments`|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
+|F3 用户空间|member_home、member_profile、member_contribute、member_season_series、member_favorite：个人主页、资料、投稿分类、合集系列、公开收藏|新建 `Space.kt`、`SpaceApi.kt`；从 `Personal.kt` 移出 `Member`|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
+|F4 弹幕屏蔽|danmaku_block：关键词、正则与用户屏蔽，本机保存并作用于播放器弹幕|`Danmaku.kt`，新建 `DanmakuBlock.kt`|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
 |F 其余功能|按 PARITY.md 的“待做”逐项移植，按页面新建文件|按页面新建文件|待做|
 
 更新本表时只改自己模块那一行。
@@ -36,11 +36,21 @@
 
 ## 已知风险（2026-12-14 这一轮）
 
-- W1–W4 在 GitHub Actions（`.github/workflows/native-android.yml`）上编译通过，73 项单元测试全过（含 6 个宽屏测试）。还没有在平板、折叠屏和手机横屏真机上看过。
+- W1–W4 在 GitHub Actions（`.github/workflows/native-android.yml`）上编译通过，73 项单元测试全过（含 6 个宽屏测试；第一批功能后为 100 项）。还没有在平板、折叠屏和手机横屏真机上看过。
 - CI 共享机器较慢，UI 测试等待统一用 `TestTimeouts.kt` 的 `UI_WAIT`（30 秒，条件满足即返回）。新写测试请用它，不要写固定的几秒。
 - 新增的宽屏测试 `WideVideoTest.kt`、`WideLiveTest.kt`、`WideListsTest.kt`、`WideHomeTest.kt` 用 `w1280dp-h800dp-land`，依赖首页“直播”标签、侧边栏“我的”和“消息中心”按钮的文字。
 - 视频页和剧集页用 `movableContentOf` 在两种布局间移动播放器，旋转时不重建 ExoPlayer。真机上若有问题，可退回普通分支（代价是旋转时播放器重建）。
 - 消息中心和在线收藏的选中项用 `remember` 保存，只在 Activity 不重建时保留。
+
+## 已知风险（2026-12-14 第一批功能 F1–F4）
+
+- CI 编译通过，100 项单元测试全过（新增专栏 8、评论 6、用户空间 5、弹幕屏蔽 8）。所有接口只用合成 JSON 测过，没有连线上服务。
+- 专栏：`/x/article/view` 已按原版加 WBI 签名（`Bili.api()` 里的 `ARTICLE_SIGNED_PATHS`）。只走 opus 段落、ops 与 HTML 正文，原版跟随跳转到 opus 详情，少数纯 opus 专栏可能只显示摘要。图片只放行 hdslb.com、biliimg.com、bilibili.com。
+- 评论：先用游标接口 `/x/v2/reply/main`，被拒时退回页码接口 `/x/v2/reply`。对话（原版走 gRPC）、点赞、发评论、表情图片都没做。动态页还没接评论，调用方式是 `ReplyList(comment_id, comment_type, open)`。
+- 用户空间：`acc/info` 与 `arc/search` 不带 Origin/Referer，游客可能被 -352 拒，届时投稿显示重试、资料只显示卡片数据。合集、系列、收藏用的是网页接口，原版用 App 接口。
+- 弹幕屏蔽：按 UID 屏蔽假定弹幕里的发送者字段是 UID 的 CRC32 十六进制；有规则时弹幕行位按过滤后的列表排，规则变化瞬间弹幕会空一下。
+- `SignedEntryTest.logoutThenQrLoginThroughLauncher` 在 CI 上偶发超时（扫码轮询时序），重跑通过，与本批改动无关。
+- `Bili.kt` 里旧的 `comments()`、`submissions()` 已无调用，可在下次改 `Bili.kt` 时删掉。
 
 ## 验证
 
