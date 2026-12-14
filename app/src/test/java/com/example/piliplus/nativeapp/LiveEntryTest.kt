@@ -1,5 +1,6 @@
 package com.example.piliplus.nativeapp
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.media3.common.Player
@@ -17,6 +18,7 @@ import org.robolectric.annotation.Config
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 private const val CARD = """{"roomid":41,"title":"合成直播","uname":"测试主播"}"""
 private fun liveData(qn: Int) = """{"room_id":41,"live_status":1,"playurl_info":{"playurl":{
@@ -33,6 +35,7 @@ open class LiveApp : TestApp() {
     @Volatile var deny = false
     @Volatile var empty = false
     @Volatile var http = 200
+    @Volatile var areaPage: ((String) -> String?)? = null
     val waiting = CountDownLatch(1)
     val interrupted = CountDownLatch(1)
     val calls = CopyOnWriteArrayList<String>()
@@ -61,15 +64,18 @@ live.ts
 
     override val api = Bili { url ->
         calls.add(url)
+        val page = areaPage
         val data = when {
             "/nav" in url || "/feed/rcmd" in url -> null
+            "second/getList" in url && page != null -> page(url)
             "getUserRecommend" in url || "second/getList" in url -> when {
                 deny -> null
                 empty -> """{"list":[]}"""
                 "page=2" in url -> """{"list":[$CARD,{"roomid":42,"title":"第二间"}]}"""
                 else -> """{"list":[$CARD]}"""
             }
-            "Area/getList" in url -> """[{"id":2,"name":"游戏","list":[{"id":"12","name":"竞速"}]}]"""
+            "Area/getList" in url -> """[{"id":2,"name":"游戏","list":[{"id":"12","name":"竞速"}]},
+                {"id":3,"name":"音乐区","list":[]}]"""
             "getH5InfoByRoom" in url -> {
                 if (block) {
                     waiting.countDown()
@@ -93,6 +99,14 @@ live.ts
             else -> """{"code":-352}"""
         }.toByteArray()
     }
+}
+
+class SignedAreaApp : LiveApp() {
+    private val portal = FakePortal().apply {
+        vault.stored = Session(42, "synthetic", "mock-csrf")
+        onCall = { if (it.url.encodedPath.endsWith("/nav")) FakePortal.profile else """{"code":-352}""" }
+    }
+    override val accounts get() = portal.accounts
 }
 
 @RunWith(RobolectricTestRunner::class)
@@ -155,6 +169,122 @@ class LiveEntryTest {
         rule.onNodeWithContentDescription("返回").performClick()
         see("合成直播")
         rule.onNodeWithText("竞速").assertIsSelected()
+        rule.onNodeWithText("第二间").assertIsDisplayed()
+    }
+
+    private fun openRacing() {
+        press("直播")
+        press("直播分区")
+        press("竞速")
+    }
+
+    private fun pages() = app.calls.filter { "parent_area_id=2&area_id=12&" in it }
+        .map { it.substringAfter("&page=").substringBefore('&').toInt() }
+
+    private fun areaGrid(title: String) = rule.onNode(
+        SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and
+            hasAnyDescendant(hasText(title))
+    )
+
+    @Config(application = SignedAreaApp::class)
+    @Test fun secondPageRoomBackRestoresGridAndNextPage() {
+        app.status = 0
+        val batch = (101..115).joinToString { """{"roomid":$it,"title":"房间$it"}""" }
+        app.areaPage = { url ->
+            when {
+                "parent_area_id=3&" in url -> """{"list":[{"roomid":60,"title":"音乐房间"}]}"""
+                "page=2&" in url -> """{"list":[$batch,$CARD]}"""
+                "page=3&" in url -> """{"list":[{"roomid":50,"title":"第三页"}]}"""
+                else -> """{"list":[{"roomid":40,"title":"首间"}]}"""
+            }
+        }
+        openRacing()
+        see("首间")
+        see("关注")
+        val account = (app.accounts.state.value as Identity.Signed).account
+        press("加载更多")
+        see("房间101")
+        areaGrid("首间").performScrollToIndex(16)
+        val room = rule.onNodeWithText("合成直播")
+        val before = room.assertIsDisplayed().getUnclippedBoundsInRoot()
+        rule.onNodeWithText("首间").assertIsNotDisplayed()
+        room.performClick()
+        see("直播详情")
+        assertTrue(app.calls.any { "getH5InfoByRoom?room_id=41" in it })
+        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        see("竞速")
+        rule.onNodeWithText("竞速").assertIsSelected()
+        assertSame(account, (app.accounts.state.value as Identity.Signed).account)
+        assertEquals(before, room.assertIsDisplayed().getUnclippedBoundsInRoot())
+        assertEquals(listOf(1, 2), pages())
+        press("加载更多")
+        see("第三页")
+        assertEquals(listOf(1, 2, 3), pages())
+        areaGrid("第三页").performScrollToIndex(0)
+        rule.onNodeWithText("首间").assertIsDisplayed()
+        press("音乐区")
+        see("音乐房间")
+        assertTrue(app.calls.any { "parent_area_id=3&area_id=0&page=1&" in it })
+        rule.onNodeWithText("房间101").assertDoesNotExist()
+    }
+
+    @Test fun failedAreaAppendRetriesSamePageKeepingFirst() {
+        openRacing()
+        see("合成直播")
+        app.deny = true
+        press("加载更多")
+        see("接口 -352 · 服务限制了本次访问，请稍后重试")
+        rule.onNodeWithText("合成直播").assertIsDisplayed()
+        assertEquals(listOf(1, 2), pages())
+        app.deny = false
+        press("重试")
+        see("第二间")
+        rule.onAllNodesWithText("合成直播").assertCountEquals(1)
+        assertEquals(listOf(1, 2, 2), pages())
+    }
+
+    @Test fun lateAreaPageCannotReplaceNewSelection() {
+        val started = CountDownLatch(1)
+        val cancelled = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val returned = CountDownLatch(1)
+        app.areaPage = { url ->
+            when {
+                "area_id=12&page=2&" in url -> {
+                    started.countDown()
+                    try {
+                        release.await(UI_WAIT, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        // Simulate a transport completing even after cancellation.
+                        cancelled.countDown()
+                        release.await(UI_WAIT, TimeUnit.MILLISECONDS)
+                    }
+                    returned.countDown()
+                    """{"list":[{"roomid":43,"title":"过期房间"}]}"""
+                }
+                "area_id=12&" in url -> """{"list":[$CARD]}"""
+                else -> """{"list":[{"roomid":44,"title":"全部分区房间"}]}"""
+            }
+        }
+        openRacing()
+        see("合成直播")
+        press("加载更多")
+        try {
+            rule.waitUntil(UI_WAIT) { pages().size >= 2 }
+            assertTrue(app.calls.toString(), started.await(2, TimeUnit.SECONDS))
+            press("全部")
+            see("全部分区房间")
+            rule.waitUntil(UI_WAIT) { cancelled.count == 0L }
+        } finally {
+            release.countDown()
+        }
+        rule.waitUntil(UI_WAIT) { returned.count == 0L }
+        press("加载更多")
+        see("刷新")
+        rule.onNodeWithText("全部分区房间").assertIsDisplayed()
+        rule.onNodeWithText("合成直播").assertDoesNotExist()
+        rule.onNodeWithText("过期房间").assertDoesNotExist()
+        assertTrue(app.calls.any { "parent_area_id=2&area_id=0&page=2&" in it })
     }
 
     @Test fun restrictionEmptyRetryAndCancelByBack() {

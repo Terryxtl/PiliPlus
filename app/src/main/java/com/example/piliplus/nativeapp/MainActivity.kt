@@ -104,6 +104,8 @@ private fun App(app: PiliApp, initial: String?) {
     var stack by rememberSaveable { mutableStateOf<List<String>>(listOfNotNull(initial)) }
     var root by rememberSaveable { mutableIntStateOf(0) }
     val holder = rememberSaveableStateHolder()
+    // Keep public room pages above the destination switch, out of the saved-state Bundle.
+    val liveAreas = remember { LiveAreaState() }
     val screen = stack.lastOrNull()
     val stateKey = if (screen == null) "root$root" else "${stack.size}:$screen"
     val open: Open = {
@@ -143,7 +145,7 @@ private fun App(app: PiliApp, initial: String?) {
                         holder.SaveableStateProvider(stateKey) {
                             when {
                                 screen == null -> when (root) {
-                                    0 -> Home(open)
+                                    0 -> Home(open, liveAreas)
                                     1 -> Updates(open)
                                     else -> Mine(open)
                                 }
@@ -258,7 +260,7 @@ fun <T : Any> Load(id: Any, fetch: suspend () -> T, content: @Composable (T) -> 
 }
 
 @Composable
-fun Home(open: Open) {
+internal fun Home(open: Open, liveAreas: LiveAreaState) {
     val api = LocalApp.current.api
     val scope = rememberCoroutineScope()
     val layout = rememberWindowLayout()
@@ -296,7 +298,7 @@ fun Home(open: Open) {
             Column(Modifier.fillMaxSize()) {
                 if (section == 3) Choices(zones.keys.toList(), zone) { zone = it }
                 val label = names[section]
-                if (label == "直播") LiveHome(open)
+                if (label == "直播") LiveHome(open, liveAreas)
                 else if (label == "番剧" || label == "影视") {
                     TextButton({ open(if (label == "番剧") "pgcIndex:1" else "pgcIndex:102") },
                         Modifier.align(Alignment.End).padding(end = 8.dp)) { Text("索引") }

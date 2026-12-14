@@ -17,8 +17,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 
+internal class LiveAreaState {
+    var groups by mutableStateOf<List<Area>?>(null)
+    var feed: FeedState? = null
+}
+
 @Composable
-internal fun LiveHome(open: Open) {
+internal fun LiveHome(open: Open, state: LiveAreaState) {
     val api = LocalApp.current.api
     var section by rememberSaveable { mutableIntStateOf(0) }
     var parent by rememberSaveable { mutableLongStateOf(0) }
@@ -40,24 +45,31 @@ internal fun LiveHome(open: Open) {
         return
     }
     var refresh by remember { mutableIntStateOf(0) }
-    Load(refresh, { api.guest { areas() } }) { groups ->
-        val area = groups.firstOrNull { it.id == parent } ?: groups.firstOrNull()
-        if (area == null) Failure("暂无直播分区") { refresh++ }
-        else {
-            Choices(groups.map { it.name }, groups.indexOf(area)) {
-                parent = groups[it].id
-                child = 0
-            }
-            val selected = area.children.indexOfFirst { it.id == child } + 1
-            val sub = area.children.getOrNull(selected - 1)?.id ?: 0
-            if (area.children.isNotEmpty()) key(area.id) {
-                Choices(listOf("全部") + area.children.map { it.name }, selected) {
-                    child = area.children.getOrNull(it - 1)?.id ?: 0
-                }
-            }
-            Feed(area.id to sub, open) { page -> api.guest { areaRooms(area.id, sub, page) } }
+    val groups = state.groups
+    if (groups == null) {
+        Load(refresh, { api.guest { areas() } }) { result ->
+            if (result.isEmpty()) Failure("暂无直播分区") { refresh++ }
+            else SideEffect { state.groups = result }
+        }
+        return
+    }
+    val area = groups.firstOrNull { it.id == parent } ?: groups.first()
+    Choices(groups.map { it.name }, groups.indexOf(area)) {
+        parent = groups[it].id
+        child = 0
+    }
+    val selected = area.children.indexOfFirst { it.id == child } + 1
+    val sub = area.children.getOrNull(selected - 1)?.id ?: 0
+    if (area.children.isNotEmpty()) key(area.id) {
+        Choices(listOf("全部") + area.children.map { it.name }, selected) {
+            child = area.children.getOrNull(it - 1)?.id ?: 0
         }
     }
+    // Retain just the active area. Changing either ID detaches the previous request and grid.
+    val id = area.id to sub
+    val feed = remember(id) { state.feed?.takeIf { it.id == id } ?: FeedState(id) }
+    SideEffect { state.feed = feed }
+    Feed(id, open, retained = feed) { page -> api.guest { areaRooms(area.id, sub, page) } }
 }
 
 private fun statusText(status: Int) = when (status) {

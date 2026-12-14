@@ -67,40 +67,57 @@ fun Cover(entry: Entry, open: Open) {
 /** Minimum cover width for feed grids: a little larger on expanded windows, unchanged elsewhere. */
 fun feedCell(layout: WindowLayout): Dp = if (layout.width == WidthClass.EXPANDED) 180.dp else 150.dp
 
+internal class FeedState(val id: Any) {
+    var entries by mutableStateOf(emptyList<Entry>())
+    var end by mutableStateOf(false)
+    var page by mutableIntStateOf(1)
+    var loading by mutableStateOf(true)
+    var error by mutableStateOf<String?>(null)
+    var revision by mutableIntStateOf(0)
+
+    fun reload() {
+        revision++
+        entries = emptyList()
+        end = false
+        page = 1
+        error = null
+        loading = true
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.dp, fetch: suspend (Int) -> List<Entry>) {
-    var refresh by remember { mutableIntStateOf(0) }
-    key(id, refresh) {
-        var entries by remember { mutableStateOf(emptyList<Entry>()) }
-        var end by remember { mutableStateOf(false) }
-        var page by remember { mutableIntStateOf(1) }
-        var attempt by remember { mutableIntStateOf(0) }
-        var loading by remember { mutableStateOf(true) }
-        var error by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(page, attempt) {
-            loading = true
-            error = null
+internal fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.dp,
+                  retained: FeedState? = null, fetch: suspend (Int) -> List<Entry>) {
+    val state = retained ?: remember(id) { FeedState(id) }
+    val revision = state.revision
+    key(id, revision) {
+        val page = state.page
+        LaunchedEffect(page, state.loading) {
+            // On back the retained list may already contain this page.
+            if (!state.loading) return@LaunchedEffect
             val result = withContext(Dispatchers.IO) { runCatching { fetch(page) } }
+            if (revision != state.revision || page != state.page) return@LaunchedEffect
             result.onSuccess { batch ->
-                val merged = (entries + batch).distinctBy { it.id }
-                end = !paginate || merged.size == entries.size
-                entries = merged
-            }.onFailure { error = it.readable() }
-            loading = false
+                val merged = (state.entries + batch).distinctBy { it.id }
+                state.end = !paginate || merged.size == state.entries.size
+                state.entries = merged
+            }.onFailure { state.error = it.readable() }
+            state.loading = false
         }
         // Capture the same immutable list for both the grid count and cell lookup.
-        val visibleEntries = entries
-        PullToRefreshBox(loading && page == 1 && refresh > 0, { refresh++ }, Modifier.fillMaxSize()) {
+        val visibleEntries = state.entries
+        PullToRefreshBox(state.loading && page == 1 && revision > 0, { state.reload() }, Modifier.fillMaxSize()) {
             LazyVerticalGrid(GridCells.Adaptive(cell), Modifier.fillMaxSize(), contentPadding = PaddingValues(7.dp)) {
                 items(visibleEntries, key = { it.id }) { Cover(it, open) }
                 item(span = { GridItemSpan(maxLineSpan) }) {
+                    val error = state.error
                     when {
-                        error != null -> Failure(error!!) { attempt++ }
-                        loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                        visibleEntries.isEmpty() -> Failure("暂无内容") { refresh++ }
-                        !end -> TextButton({ page++ }) { Text("加载更多") }
-                        else -> TextButton({ refresh++ }) { Text("刷新") }
+                        error != null -> Failure(error) { state.error = null; state.loading = true }
+                        state.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        visibleEntries.isEmpty() -> Failure("暂无内容") { state.reload() }
+                        !state.end -> TextButton({ state.page = page + 1; state.loading = true }) { Text("加载更多") }
+                        else -> TextButton({ state.reload() }) { Text("刷新") }
                     }
                 }
             }

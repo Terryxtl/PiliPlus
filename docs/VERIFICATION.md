@@ -18,6 +18,23 @@ sha256sum "$apk"
 
 默认包名为 `com.example.piliplus.nativeapp`，minSdk 24、targetSdk 35。构建并存包需在 Gradle 命令中增加 `-PsideBySide=true`。调试密钥不入库，不同机器构建的签名和哈希可不同。
 
+## 直播分区翻页与进房返回
+
+基线 [828d25c](https://github.com/Terryxtl/PiliPlus/commit/828d25c8d0c52a50aa4e4fc310865acf002bc76c)。固定上游的[子分区列表](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_area_detail/child/view.dart)按父、子分区挂接控制器，保留列表和滚动位置，最后一张卡片触发加载。[直播卡片](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live/widgets/live_item_app.dart)调用 [PageUtils.toLiveRoom](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/utils/page_utils.dart)，默认保留前页。仅做源码对照。原生端沿用“加载更多”，当前分区的列表和分页状态只保留在本次 Activity 内存中，网格位置由 Compose 保存。换区从第一页开始。
+
+Robolectric API 35，411 × 850 dp，合成服务，从 MainActivity 进入首页 → 直播 → 直播分区 → 竞速。使用 `./gradlew :app:testDebugUnitTest --tests 'com.example.piliplus.nativeapp.LiveEntryTest'`。仅加测试时 8 项中 2 项失败，工具栏和系统返回后都看不到第二页房间，模拟账号和分区选择仍在。修复后 8 项全部通过。
+
+|操作|观察结果|
+|---|---|
+|第二页滚到首间离屏，点房间 41，系统返回|模拟账号、分区和卡片边界相同，未重拉房间列表。再加载得到第三页，回到顶部仍有首间，页码为 1、2、3|
+|游客翻页、进房切换清晰度、下播后工具栏返回|第一、二页房间均可见，同一房间去重|
+|切父分区，或在竞速第二页等待期间切到全部|新父分区请求子区 0 的第一页。切到全部会取消旧请求，模拟服务延迟返回的旧房间未混入新列表|
+|第二页返回 -352 再重试|保留首间，重试同一页，页码为 1、2、2，跨页重复房间只显示一次|
+
+本地串行执行 `:app:testDebugUnitTest` 和 `:app:assembleDebug`，58 套 248 项首轮全通过，无跳过。既有话题收藏偶发超时本轮未复现，未改动该用例。默认调试包包含 arm64-v8a 与 armeabi-v7a，仓库 ELF 检查、16 KiB zipalign、aapt 和调试签名校验通过。构建工具未剥离两种原生库的调试符号，按原样打包。使用本机新调试证书，未验证覆盖安装。
+
+未用真实账号或访问公网直播服务。未做双 ARM 真机安装、播放、原版同屏对照、旋转、进程重建或 Lint。矩阵仍为部分移植。
+
 ## 0.5.0 之后的源码接力 · 账号与消息
 
 基线 [9bbaf50](https://github.com/Terryxtl/PiliPlus/commit/9bbaf5031297d4ef2c36b7ab65b2180640b2799e)，代码与测试 [f2e080e](https://github.com/Terryxtl/PiliPlus/commit/f2e080e29700b3b267a536109b9972aebea4c2c3)。固定上游对照范围与数据边界见[账号与消息](ACCOUNTS.md)。原版 Android 的账号模式、消息页和请求模型仅做源码对照。
