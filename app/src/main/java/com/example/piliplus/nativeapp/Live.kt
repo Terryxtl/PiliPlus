@@ -145,19 +145,23 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                 }
                 if (wide) {
                     VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                    Column(Modifier.weight(.35f).fillMaxHeight().verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val current = chat
-                        if (current == null) Text("开播后显示近期弹幕", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        else {
-                            DanmakuSwitch(messages) { messages = it }
-                            if (messages) RecentMessages(current)
+                    Column(Modifier.weight(.35f).fillMaxHeight()) {
+                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val current = chat
+                            if (current == null) Text("开播后显示近期弹幕", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            else {
+                                DanmakuSwitch(messages) { messages = it }
+                                if (messages) RecentMessages(current)
+                            }
                         }
+                        chat?.let { LiveSendBar(it, open) }
                     }
                 }
             }
         }
+        if (!wide) chat?.let { LiveSendBar(it, open) }
     }
 }
 
@@ -207,6 +211,7 @@ private fun RecentMessages(id: Long) {
     var refresh by remember { mutableIntStateOf(0) }
     var batch by remember { mutableStateOf<List<LiveMessage>?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
+    val rules = rememberLiveDmRules(id)
     LaunchedEffect(id, refresh, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             if (failure != null) return@repeatOnLifecycle
@@ -228,7 +233,7 @@ private fun RecentMessages(id: Long) {
         failure != null -> Failure(failure!!) { failure = null; batch = null; refresh++ }
         batch == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
         batch!!.isEmpty() -> Text("暂无弹幕")
-        else -> batch!!.asReversed().forEach {
+        else -> batch!!.asReversed().filter { liveDanmakuAllowed(it.text, 0, rules, it.author) }.forEach {
             Text(listOf(it.author, it.text).filter(String::isNotBlank).joinToString("  "), style = MaterialTheme.typography.bodyMedium)
         }
     }

@@ -106,6 +106,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                             if (active != null) key(active) { RemoteActions(active, video) }
                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 CacheButton(video, index, navigate)
+                                CoinButton(video.aid, navigate)
                                 Toggle(Shelf.FAVORITE, item, if (active == null) "收藏" else "本机收藏")
                                 Toggle(Shelf.LATER, item, if (active == null) "稍后再看" else "本机稍后再看")
                             }
@@ -114,6 +115,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                                 Choices(video.parts.mapIndexed { i, p -> "P${i + 1} ${p.name}" }, index) { part = it }
                             }
                             VideoExtrasPanel(id, video.parts[index].cid, item.mid, extras)
+                            VideoNotesPanel(video.aid, { ms -> if (!extras.seek(ms)) app.note("播放器尚未就绪") }, navigate)
                             Text(video.description, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium)
                         }
                         1 -> Comments(video.aid, navigate)
@@ -217,6 +219,7 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
         }
     }
     val captions = remember(player) { CaptionState() }
+    val sentDanmaku = remember(player) { SentBullets() }
     var initialized by remember(player) { mutableStateOf(false) }
     LaunchedEffect(selected) {
         error = false
@@ -346,7 +349,7 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
             if (!pip && !controls && !error) {
                 GestureControls(player, Modifier.matchParentSize()) { view.showController() }
             }
-            if (!pip && danmaku && cid != null && !error) Overlay(cid, player)
+            if (!pip && danmaku && cid != null && !error) Overlay(cid, player, sentDanmaku)
             if (!error) Captions(player, captions, controls && !pip)
             if (extras != null && cid != null && item != null)
                 PlaybackExtras(player, view, extras, item.id.substringBefore('#'), cid, showPrompt = !pip && !error)
@@ -379,6 +382,7 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
                         stream.audioTracks.map { it.label }) { audio = it }
                 }
                 CaptionMenu(item.id.substringBefore('#'), cid, captions)
+                DanmakuSendButton(cid, item.id.substringBefore('#'), player, sentDanmaku)
             }
             val sizes = listOf("适应", "裁剪", "拉伸")
             TrackMenu(sizes[resize], sizes) { resize = it }

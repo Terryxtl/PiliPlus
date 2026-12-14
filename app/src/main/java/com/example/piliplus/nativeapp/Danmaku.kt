@@ -41,7 +41,7 @@ internal fun parseDanmaku(bytes: ByteArray): List<Bullet> {
 }
 
 @Composable
-fun Overlay(cid: Long, player: Player) {
+fun Overlay(cid: Long, player: Player, sent: SentBullets? = null) {
     val app = LocalApp.current
     var comments by remember(cid) { mutableStateOf(emptyList<Bullet>()) }
     var clock by remember { mutableLongStateOf(0L) }
@@ -62,11 +62,12 @@ fun Overlay(cid: Long, player: Player) {
             delay(if (player.isPlaying) 32 else 200)
         }
     }
+    val shown = withSent(if (filter == null) comments else filtered, sent)
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { setShadowLayer(4f, 1f, 1f, android.graphics.Color.BLACK) } }
     Canvas(Modifier.fillMaxSize()) {
         val now = clock
         // Without rules the loaded list is drawn as before.
-        val visible = if (filter == null) comments else filtered
+        val visible = shown
         val slice = visible.binarySearchBy(now - 6000) { it.ms }
         val start = if (slice < 0) slice.inv() else slice
         paint.textSize = 16f * density

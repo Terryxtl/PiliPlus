@@ -34,8 +34,9 @@ internal fun PgcReviewPage(route: String, open: Open, back: () -> Unit) {
     val mediaId = route.substringAfter(':', "").toLongOrNull()?.takeIf { it > 0 }
     var kind by rememberSaveable { mutableIntStateOf(PgcReviewKind.SHORT.ordinal) }
     var sort by rememberSaveable { mutableIntStateOf(PgcReviewSort.DEFAULT.ordinal) }
+    var refresh by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
-        Heading("剧评", back)
+        Heading("剧评", back) { if (mediaId != null) PgcReviewWriteButton(mediaId, open) { refresh++ } }
         if (mediaId == null) {
             Text("无效的剧评链接", Modifier.padding(16.dp))
             return@Column
@@ -45,7 +46,7 @@ internal fun PgcReviewPage(route: String, open: Open, back: () -> Unit) {
                 Choices(PgcReviewKind.entries.map { it.label }, kind) { kind = it }
                 Spacer(Modifier.height(4.dp))
                 Choices(PgcReviewSort.entries.map { it.label }, sort) { sort = it }
-                PgcReviewList(mediaId, PgcReviewKind.entries[kind], PgcReviewSort.entries[sort], open)
+                key(refresh) { PgcReviewList(mediaId, PgcReviewKind.entries[kind], PgcReviewSort.entries[sort], open) }
             }
         }
     }

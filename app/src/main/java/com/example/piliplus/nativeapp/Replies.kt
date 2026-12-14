@@ -49,23 +49,40 @@ fun ReplyList(oid: Long, type: Int, open: Open, modifier: Modifier = Modifier) {
     // Kept here so the list and its scroll position survive opening a thread on narrow panes.
     val pager = remember(oid, type, order) { ReplyPager(ReplyCursor.START) }
     val scroll = rememberSaveable(oid, type, order, saver = LazyListState.Saver) { LazyListState() }
-    BoxWithConstraints(modifier) {
-        val sideBySide = layout.twoPane && maxWidth >= 600.dp
-        val root = thread
-        val main = @Composable { pane: Modifier ->
-            ReplyMainPane(oid, type, order, pager, scroll, { sort = it.ordinal }, open, show, root, pane)
-        }
-        when {
-            root == null -> main(Modifier.fillMaxSize())
-            sideBySide -> Row(Modifier.fillMaxSize()) {
-                main(Modifier.weight(.55f).fillMaxHeight())
-                VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                ReplyThreadPane(oid, type, root, tapped?.takeIf { it.id == root }, open, true,
-                    { thread = null }, Modifier.weight(.45f).fillMaxHeight())
+    val scope = rememberCoroutineScope()
+    val sentInThreads = remember(oid, type) { mutableStateListOf<Reply>() }
+    var replying by remember(oid, type) { mutableStateOf<ReplyTarget?>(null) }
+    val answer: (Reply) -> Unit = { replying = it.asTarget() }
+    Column(modifier) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val sideBySide = layout.twoPane && maxWidth >= 600.dp
+            val root = thread
+            val main = @Composable { pane: Modifier ->
+                ReplyMainPane(oid, type, order, pager, scroll, { sort = it.ordinal }, open, show, root, answer, pane)
             }
-            else -> ReplyThreadPane(oid, type, root, tapped?.takeIf { it.id == root }, open, false,
-                { thread = null }, Modifier.fillMaxSize())
+            when {
+                root == null -> main(Modifier.fillMaxSize())
+                sideBySide -> Row(Modifier.fillMaxSize()) {
+                    main(Modifier.weight(.55f).fillMaxHeight())
+                    VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                    ReplyThreadPane(oid, type, root, tapped?.takeIf { it.id == root }, open, true,
+                        { thread = null }, answer, sentInThreads, Modifier.weight(.45f).fillMaxHeight())
+                }
+                else -> ReplyThreadPane(oid, type, root, tapped?.takeIf { it.id == root }, open, false,
+                    { thread = null }, answer, sentInThreads, Modifier.fillMaxSize())
+            }
         }
+        ReplyComposer(oid, type, null, { sent ->
+            if (sent != null && pager.items.none { it.id == sent.id }) {
+                pager.items.add(0, sent)
+                if (pager.total >= 0) pager.total++
+                thread = null
+                scope.launch { scroll.scrollToItem(pager.pinned.size) }
+            }
+        }, open = open)
+    }
+    replying?.let { target ->
+        ReplySheet(oid, type, target, { sent -> if (sent != null) sentInThreads.add(0, sent) }, { replying = null }, open)
     }
 }
 
@@ -117,7 +134,7 @@ private class ReplyPager<C : Any>(start: C) {
 @Composable
 private fun ReplyMainPane(oid: Long, type: Int, sort: ReplySort, pager: ReplyPager<ReplyCursor>, scroll: LazyListState,
                           select: (ReplySort) -> Unit, open: Open, show: (Reply) -> Unit, selected: Long?,
-                          modifier: Modifier) {
+                          answer: (Reply) -> Unit, modifier: Modifier) {
     val api = LocalApp.current.api
     val scope = rememberCoroutineScope()
     val fetch: suspend (ReplyCursor) -> ReplyChunk<ReplyCursor> = { cursor ->
@@ -140,8 +157,8 @@ private fun ReplyMainPane(oid: Long, type: Int, sort: ReplySort, pager: ReplyPag
             !pager.loaded && error != null -> Failure(error, more)
             !pager.loaded -> LinearProgressIndicator(Modifier.fillMaxWidth())
             else -> LazyColumn(Modifier.fillMaxSize(), scroll) {
-                items(pager.pinned) { ReplyRow(it, open, show, it.id == selected) }
-                items(pager.items) { ReplyRow(it, open, show, it.id == selected) }
+                items(pager.pinned) { ReplyRow(it, open, show, it.id == selected, answer) }
+                items(pager.items) { ReplyRow(it, open, show, it.id == selected, answer) }
                 if (pager.pinned.isEmpty() && pager.items.isEmpty()) {
                     item { Text("暂无评论", Modifier.padding(16.dp)) }
                 } else {
@@ -154,7 +171,7 @@ private fun ReplyMainPane(oid: Long, type: Int, sort: ReplySort, pager: ReplyPag
 
 @Composable
 private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, open: Open, beside: Boolean,
-                            close: () -> Unit, modifier: Modifier) {
+                            close: () -> Unit, answer: (Reply) -> Unit, sent: List<Reply>, modifier: Modifier) {
     val api = LocalApp.current.api
     val scope = rememberCoroutineScope()
     val pager = remember(oid, type, root) { ReplyPager(1) }
@@ -177,17 +194,19 @@ private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, op
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
         val head = pager.head ?: tapped
         val error = pager.error
+        val mine = sent.filter { r -> r.root == root && pager.items.none { it.id == r.id } }
         LazyColumn(Modifier.fillMaxSize()) {
             if (head != null) {
-                item { ReplyRow(head, open, null) }
+                item { ReplyRow(head, open, null, answer = answer) }
                 item { HorizontalDivider(thickness = 6.dp, color = MaterialTheme.colorScheme.surfaceVariant) }
             }
+            items(mine) { ReplyRow(it, open, null, answer = answer) }
             when {
                 !pager.loaded && error != null -> item { Failure(error, more) }
                 !pager.loaded -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                pager.items.isEmpty() -> item { Text("暂无回复", Modifier.padding(16.dp)) }
+                pager.items.isEmpty() -> if (mine.isEmpty()) item { Text("暂无回复", Modifier.padding(16.dp)) }
                 else -> {
-                    items(pager.items) { ReplyRow(it, open, null) }
+                    items(pager.items) { ReplyRow(it, open, null, answer = answer) }
                     item { ReplyFooter(pager.loading, error, pager.next != null, more) }
                 }
             }
@@ -210,7 +229,8 @@ private fun ReplyFooter(loading: Boolean, error: String?, hasMore: Boolean, more
 
 /** One comment. [thread] opens its replies; null inside a thread, where previews are not shown. */
 @Composable
-private fun ReplyRow(reply: Reply, open: Open, thread: ((Reply) -> Unit)?, selected: Boolean = false) {
+private fun ReplyRow(reply: Reply, open: Open, thread: ((Reply) -> Unit)?, selected: Boolean = false,
+                     answer: ((Reply) -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val user: (() -> Unit)? = reply.mid.takeIf { it.isNotEmpty() }?.let { mid -> { open("user:$mid") } }
     var viewing by remember { mutableStateOf<String?>(null) }
@@ -243,8 +263,13 @@ private fun ReplyRow(reply: Reply, open: Open, thread: ((Reply) -> Unit)?, selec
             }
             val meta = listOf(if (reply.likes > 0) "${reply.likes} 赞" else "", reply.time, reply.location)
                 .filter { it.isNotBlank() }.joinToString("  ·  ")
-            if (meta.isNotEmpty()) Text(meta, Modifier.padding(top = 4.dp),
-                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            if (meta.isNotEmpty() || answer != null) Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (meta.isNotEmpty()) Text(meta, Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                if (answer != null && reply.id > 0) Text("回复", Modifier.padding(start = 12.dp)
+                    .clickable { answer(reply) }.padding(horizontal = 4.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.bodySmall, color = colors.primary)
+            }
             val canOpen = thread != null && reply.id != 0L && reply.count > 0
             if (thread != null && (reply.preview.isNotEmpty() || canOpen)) {
                 Surface(onClick = { thread(reply) }, enabled = canOpen, modifier = Modifier.padding(top = 6.dp).fillMaxWidth(),

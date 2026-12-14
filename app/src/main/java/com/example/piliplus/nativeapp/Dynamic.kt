@@ -57,6 +57,7 @@ internal fun DynamicPage(route: String, open: Open, back: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Heading("动态", back) {
             if (id != null) {
+                if (signedIn() != null) TextButton({ open("dynamicRepost:$id") }) { Text("转发动态") }
                 DynamicShare(title, url, "分享动态")
                 TextButton({ app.external(url) }) { Text("在浏览器打开") }
             }
@@ -394,6 +395,7 @@ private fun DynamicTopicPage(route: String, open: Open, back: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Heading(header?.name?.let { "#$it" } ?: "话题", back) {
             if (id != null) {
+                if (signedIn() != null) TextButton({ open("dynamicCreate:topic:$id" + header?.name?.let { ":$it" }.orEmpty()) }) { Text("参与话题") }
                 DynamicShare(header?.name.orEmpty(), url, "分享话题")
                 TextButton({ app.external(url) }) { Text("在浏览器打开") }
             }

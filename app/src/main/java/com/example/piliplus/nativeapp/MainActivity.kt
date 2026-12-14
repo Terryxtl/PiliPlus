@@ -187,6 +187,9 @@ private fun App(app: PiliApp, initial: String?) {
                                 screen.startsWith("whisperLinkSettings:") -> WhisperLinkSettingsPage(screen, open, back)
                                 screen.startsWith("whisperFolded:") -> WhisperFoldedPage(screen, open, back)
                                 screen.startsWith("spaceExtra:") || screen.startsWith("spaceSeason:") || screen.startsWith("spaceSeries:") -> SpaceExtraPage(screen, open, back)
+                                screen.startsWith("liveDmBlock:") -> LiveDmBlockPage(screen, open, back)
+                                screen == "dynamicCreate" || screen.startsWith("dynamicCreate:") || screen.startsWith("dynamicRepost:") ->
+                                    DynamicCreatePage(screen, open, back) { insert -> EmotePanel(insert) }
                                 screen.startsWith("account:") -> OnlineShelf(Shelf.valueOf(screen.substringAfter(':')), open, back)
                                 screen.startsWith("shelf:") -> ShelfPage(Shelf.valueOf(screen.substringAfter(':')), open, back)
                                 screen.startsWith("user:") -> Member(screen.substringAfter(':'), open, back)

@@ -66,6 +66,7 @@ fun AccountUpdates(active: Active, open: Open) {
     val types = mapOf("全部" to "all", "投稿" to "video", "番剧" to "pgc", "专栏" to "article")
     Heading("动态") {
         IconButton({ refresh++ }) { Icon(Icons.Default.Refresh, "刷新动态") }
+        TextButton({ open("dynamicCreate") }) { Text("发动态") }
         TextButton({ open("topics") }) { Text("话题") }
         TextButton({ open("following") }) { Text("在线关注") }
     }
