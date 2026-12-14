@@ -117,6 +117,12 @@ class AccountApi(transport: OkHttpClient = OkHttpClient()) {
         }
     }
 
+    fun createFolder(session: Session, title: String, intro: String, public: Boolean) {
+        require(title.isNotBlank() && title.length <= 20 && intro.length <= 100)
+        send("/x/v3/fav/folder/add", session, form = mapOf("title" to title, "intro" to intro,
+            "privacy" to if (public) 0 else 1, "cover" to ""))
+    }
+
     fun changeFolders(session: Session, aid: Long, add: Set<Long>, remove: Set<Long>) {
         require(aid > 0 && add.intersect(remove).isEmpty() && (add + remove).isNotEmpty())
         send("/x/v3/fav/resource/batch-deal", session, form = mapOf("resources" to "$aid:2",
@@ -136,9 +142,12 @@ class AccountApi(transport: OkHttpClient = OkHttpClient()) {
         return Videos(videos, if (data.optBoolean("has_more", raw.size == 20)) Cursor(page + 1L) else null)
     }
 
-    fun history(session: Session, cursor: Cursor): Videos {
-        val data = send("/x/web-interface/history/cursor", session, mapOf("type" to "archive",
+    fun history(session: Session, cursor: Cursor, keyword: String = ""): Videos {
+        val page = cursor.max.coerceAtLeast(1)
+        val data = if (keyword.isBlank()) send("/x/web-interface/history/cursor", session, mapOf("type" to "archive",
             "ps" to 20, "max" to cursor.max, "view_at" to cursor.viewAt))
+        else send("/x/web-interface/history/search", session,
+            mapOf("pn" to page, "keyword" to keyword, "business" to "all"))
         val raw = data.list("list")
         val videos = raw.mapNotNull {
             val h = it.obj("history")
@@ -152,6 +161,7 @@ class AccountApi(transport: OkHttpClient = OkHttpClient()) {
             RemoteVideo(Entry(route, it.str("title"), it.str("cover").https(), it.str("author_name"),
                 info = label), aid, "archive_${it.optLong("kid", aid)}")
         }
+        if (keyword.isNotBlank()) return Videos(videos, if (raw.isEmpty()) null else Cursor(page + 1))
         val last = raw.lastOrNull()
         val next = last?.let {
             val c = data.obj("cursor")
@@ -187,4 +197,59 @@ class AccountApi(transport: OkHttpClient = OkHttpClient()) {
         if (add) send("/x/v2/history/toview/add", session, form = mapOf("aid" to aid))
         else send("/x/v2/history/toview/v2/dels", session, form = mapOf("resources" to aid))
     }
+
+    fun follows(session: Session, page: Int, frequent: Boolean): People {
+        val data = send("/x/relation/followings", session, mapOf("vmid" to session.mid, "pn" to page,
+            "ps" to 20, "order" to "desc", "order_type" to if (frequent) "attention" else ""))
+        val people = data.list("list").map {
+            val mid = it.getLong("mid").toString()
+            Entry("user:$mid", it.str("uname"), it.str("face").https(), it.str("sign").take(72), mid)
+        }
+        return People(people, data.optInt("total"))
+    }
+
+    fun following(session: Session, mid: Long): Boolean {
+        val attribute = send("/x/relation", session, mapOf("fid" to mid)).getInt("attribute")
+        if (attribute !in listOf(0, 1, 2, 6)) throw AccountFailure("当前关系不支持在此修改")
+        return attribute > 0
+    }
+
+    fun follow(session: Session, mid: Long, add: Boolean) {
+        require(mid > 0 && mid != session.mid)
+        send("/x/relation/modify", session, form = mapOf(
+            "fid" to mid, "act" to if (add) 1 else 2, "re_src" to 11))
+    }
+
+    fun timeline(session: Session, type: String, offset: String): Timeline {
+        val data = send("/x/polymer/web-dynamic/v1/feed/all", session, mapOf(
+            "type" to type, "offset" to offset, "features" to "itemOpusStyle"))
+        val posts = data.list("items").mapNotNull { item ->
+            val modules = item.obj("modules")
+            val owner = modules.obj("module_author")
+            val dynamic = modules.obj("module_dynamic")
+            val major = dynamic.obj("major")
+            val archive = major.obj("archive")
+            val opus = major.obj("opus")
+            val pgc = major.obj("pgc")
+            val article = major.obj("article")
+            val id = item.str("id_str")
+            if (id.isEmpty()) return@mapNotNull null
+            val text = listOf(dynamic.obj("desc").str("text"), archive.str("title"),
+                opus.str("title"), opus.obj("summary").str("text"), pgc.str("title"), article.str("title"))
+                .filter(String::isNotBlank).distinct().joinToString("\n")
+            val cover = listOf(archive.str("cover"), pgc.str("cover"),
+                opus.list("pics").firstOrNull()?.str("url").orEmpty(),
+                major.obj("draw").list("items").firstOrNull()?.str("src").orEmpty())
+                .firstOrNull(String::isNotEmpty).orEmpty().https()
+            Post(id, Entry(videoId(archive.str("bvid")) ?: "https://t.bilibili.com/$id",
+                text.ifBlank { "查看动态" }, cover, owner.str("name"), owner.str("mid"), owner.str("pub_time")))
+        }
+        return Timeline(posts, data.str("offset").takeIf {
+            data.optBoolean("has_more") && it.isNotEmpty() && it != offset
+        })
+    }
 }
+
+data class People(val users: List<Entry>, val total: Int)
+data class Post(val id: String, val entry: Entry)
+data class Timeline(val posts: List<Post>, val next: String?)

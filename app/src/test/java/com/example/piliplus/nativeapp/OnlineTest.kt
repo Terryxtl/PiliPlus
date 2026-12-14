@@ -134,4 +134,34 @@ class OnlineApiTest {
         }
         assertNotNull(f.vault.stored)
     }
+
+    @Test fun followingAndTimelinePagination() {
+        val f = FakePortal()
+        val active = f.signIn()
+        f.onCall = { """{"code":0,"data":{"list":[{"mid":22,"uname":"关注作者"}],"total":21}}""" }
+        val people = f.accounts.scoped(active) { follows(it, 1, false) }
+        assertEquals("user:22", people.users.single().id)
+        assertEquals("42", f.calls.last().url.queryParameter("vmid"))
+        f.onCall = { """{"code":0,"data":{"attribute":6}}""" }
+        assertTrue(f.accounts.scoped(active) { following(it, 22) })
+        f.accounts.scoped(active) { follow(it, 22, false) }
+        assertEquals("2", f.calls.last().fields()["act"])
+        f.onCall = { """{"code":0,"data":{"items":[{"id_str":"902","modules":{"module_author":{"mid":22,"name":"阿甲"},"module_dynamic":{"major":{"archive":{"bvid":"BV17x411w7KC","title":"新视频"}}}}}],"has_more":true,"offset":"next"}}""" }
+        val page = f.accounts.scoped(active) { timeline(it, "video", "") }
+        assertEquals("next", page.next)
+        assertEquals("BV17x411w7KC", page.posts.single().entry.id)
+        assertNull(f.accounts.scoped(active) { timeline(it, "video", "next") }.next)
+    }
+
+    @Test fun privateFolderAndOnlineSearch() {
+        val f = FakePortal()
+        val active = f.signIn()
+        f.onCall = { """{"code":0,"data":{"id":8}}""" }
+        f.accounts.scoped(active) { createFolder(it, "私人测试", "简介", false) }
+        assertEquals("1", f.calls.last().fields()["privacy"])
+        f.onCall = { HISTORY }
+        f.accounts.scoped(active) { history(it, Cursor(), "音乐 & 现场") }
+        assertEquals("音乐 & 现场", f.calls.last().url.queryParameter("keyword"))
+        assertEquals("/x/web-interface/history/search", f.calls.last().url.encodedPath)
+    }
 }

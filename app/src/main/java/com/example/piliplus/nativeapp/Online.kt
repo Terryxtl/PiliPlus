@@ -27,6 +27,7 @@ fun OnlineLibrary(open: Open, active: Active) {
     val app = LocalApp.current
     val private = app.prefs.getBoolean("private", false)
     Text("哔哩哔哩账号", Modifier.padding(start = 16.dp, top = 8.dp), color = MaterialTheme.colorScheme.primary)
+    Action("在线关注", Icons.Default.Person) { open("following") }
     Action("在线收藏", Icons.Default.Star) { open("account:FAVORITE") }
     Action("在线历史", Icons.Default.DateRange) { open("account:HISTORY") }
     Action("在线稍后再看", Icons.Default.CheckCircle) { open("account:LATER") }
@@ -50,6 +51,7 @@ fun OnlineShelf(shelf: Shelf, open: Open, back: () -> Unit) {
         return
     }
     key(active, shelf) {
+        var create by remember { mutableStateOf(false) }
         var folder by remember { mutableStateOf<Folder?>(null) }
         var refresh by remember { mutableIntStateOf(0) }
         val returnToList: () -> Unit = { if (folder == null) back() else { folder = null; refresh++ } }
@@ -61,9 +63,13 @@ fun OnlineShelf(shelf: Shelf, open: Open, back: () -> Unit) {
                 else -> "在线稍后再看"
             }
             Heading(title, returnToList) {
+                if (shelf == Shelf.FAVORITE && folder == null) {
+                    IconButton({ create = true }) { Icon(Icons.Default.Add, "新建收藏夹") }
+                }
                 IconButton({ refresh++ }) { Icon(Icons.Default.Refresh, "刷新在线列表") }
             }
             if (shelf == Shelf.FAVORITE && folder == null) {
+                if (create) CreateFolder(active, { create = false }, { create = false; refresh++ })
                 Load(refresh, { app.accounts.scoped(active) { folders(it) } }) { folders ->
                     LazyColumn {
                         if (folders.isEmpty()) item { Text("暂无收藏夹", Modifier.padding(18.dp)) }
@@ -90,10 +96,10 @@ private fun OnlineVideos(active: Active, shelf: Shelf, folder: Long?, open: Open
     val history = shelf == Shelf.HISTORY
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp)) {
         OutlinedTextField(input, { input = it.take(90) }, Modifier.weight(1f), singleLine = true,
-            placeholder = { Text(if (history) "筛选已加载历史" else "搜索视频") },
+            placeholder = { Text(if (history) "搜索在线历史" else "搜索视频") },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { query = input.trim() }))
-        if (!history) TextButton({ query = input.trim() }) { Text("搜索") }
+        TextButton({ query = input.trim() }) { Text("搜索") }
     }
     if (folder != null) Choices(listOf("最近收藏", "最多播放", "最新投稿"), order) { order = it }
     key(query, order) {
@@ -111,7 +117,7 @@ private fun OnlineVideos(active: Active, shelf: Shelf, folder: Long?, open: Open
                     app.accounts.scoped(active) { session ->
                         when {
                             folder != null -> favorites(session, folder, page, query, listOf("mtime", "view", "pubtime")[order])
-                            history -> history(session, cursor)
+                            history -> history(session, cursor, query)
                             else -> later(session, page, query)
                         }
                     }
@@ -123,9 +129,7 @@ private fun OnlineVideos(active: Active, shelf: Shelf, folder: Long?, open: Open
             }.onFailure { error = it.readable() }
             loading = false
         }
-        val filtered = if (!history) videos else videos.filter {
-            it.entry.title.contains(input, true) || it.entry.by.contains(input, true)
-        }
+        val filtered = videos
         LazyColumn {
             items(filtered, key = { it.historyKey ?: it.aid }) { video ->
                 EntryLine(video.entry, open) { remove = video }
@@ -157,7 +161,7 @@ private fun OnlineVideos(active: Active, shelf: Shelf, folder: Long?, open: Open
 }
 
 @Composable
-private fun ConfirmWrite(title: String, text: String, ok: String, dismiss: () -> Unit,
+internal fun ConfirmWrite(title: String, text: String, ok: String, dismiss: () -> Unit,
                          submit: () -> Unit, done: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -234,4 +238,40 @@ fun RemoteActions(active: Active, detail: Detail) {
                 }
             }, enabled = original != null && checked != original && !busy && error == null) { Text("保存") } })
     }
+}
+
+@Composable
+private fun CreateFolder(active: Active, dismiss: () -> Unit, done: () -> Unit) {
+    val accounts = LocalApp.current.accounts
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf("") }
+    var intro by remember { mutableStateOf("") }
+    var public by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    AlertDialog({ if (!busy) dismiss() }, title = { Text("新建在线收藏夹") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(name, { name = it.take(20) }, label = { Text("名称") }, singleLine = true, enabled = !busy)
+                OutlinedTextField(intro, { intro = it.take(100) }, label = { Text("简介（可选）") }, enabled = !busy)
+                ListItem({ Text("公开收藏夹") }, trailingContent = {
+                    Switch(public, { public = it }, enabled = !busy)
+                })
+                Text(if (public) "其他人可以看到此收藏夹" else "仅自己可见")
+                failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        dismissButton = { TextButton(dismiss, enabled = !busy) { Text("取消") } },
+        confirmButton = {
+            TextButton({
+                busy = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { accounts.scoped(active) { createFolder(it, name.trim(), intro.trim(), public) } }
+                    }
+                    busy = false
+                    result.onSuccess { done() }.onFailure { failure = it.readable() + "，请刷新检查结果" }
+                }
+            }, enabled = !busy && failure == null && name.isNotBlank()) { Text("创建") }
+        })
 }

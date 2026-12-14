@@ -118,6 +118,7 @@ private fun App(app: PiliApp, initial: String?) {
                             }
                             screen == "search" -> Search(open, back)
                             screen == "login" -> Login(back)
+                            screen == "following" -> Following(open, back)
                             screen == "profile" -> Column { Heading("个人中心", back); Mine(open) }
                             screen == "settings" -> Settings(mode, {
                                 mode = it

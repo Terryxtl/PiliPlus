@@ -152,6 +152,9 @@ fun Member(mid: String, open: Open, back: () -> Unit) {
                 Toggle(Shelf.FOLLOW, Entry("user:$mid", name, mid = mid), "本机关注")
             })
         }
+        val active = signedIn()
+        val uid = mid.toLongOrNull()
+        if (active != null && uid != null) key(active, uid) { FollowAction(active, uid) }
         Choices(listOf("投稿", "动态"), tab) { tab = it }
         if (tab == 0) Feed(mid, open) { app.api.submissions(mid, it) }
         else Posts(mid, open)
@@ -162,6 +165,11 @@ fun Member(mid: String, open: Open, back: () -> Unit) {
 fun Updates(open: Open) {
     val app = LocalApp.current
     Column {
+        val active = signedIn()
+        if (active != null) {
+            key(active) { AccountUpdates(active, open) }
+            return@Column
+        }
         Heading("动态") { TextButton({ open("shelf:FOLLOW") }) { Text("我的关注") } }
         Load("following", { app.library.list(Shelf.FOLLOW) }) { people ->
             var who by rememberSaveable { mutableIntStateOf(0) }
