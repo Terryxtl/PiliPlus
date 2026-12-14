@@ -48,6 +48,19 @@ jobs:
             grep -E '^e: file://' "$f" | head -50 | sed -E 's#^e: file://'"$PWD"'/([^:]+):([0-9]+):([0-9]+) (.*)#::error file=\1,line=\2,col=\3::\4#' || true
             grep -E 'FAILED$' "$f" | head -50 | sed -E 's#^(.*)$#::error::\1#' || true
           done
+      - name: Show test failures
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for f in sorted(glob.glob("app/build/test-results/testDebugUnitTest/*.xml")):
+              for case in ET.parse(f).getroot().iter("testcase"):
+                  for bad in list(case.findall("failure")) + list(case.findall("error")):
+                      print("=" * 20, case.get("classname"), case.get("name"))
+                      text = (bad.text or bad.get("message") or "").splitlines()
+                      keep = [l for l in text if not l.strip().startswith("at ") or "piliplus" in l]
+                      print("\n".join(keep[:120]))
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
