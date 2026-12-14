@@ -162,19 +162,25 @@ class VideoExtrasEntryTest {
         }
     }
 
+    // The info column below the player can be re-laid out while the player ticks, so a scroll-then-click
+    // can land outside the node; the semantics action tests the same handler without depending on position.
+    private fun tap(text: String) {
+        rule.onNodeWithText(text).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+    }
+
     @Test fun chaptersAndSummarySeekWithoutContactingSponsorBlock() {
         see("测试投稿")
         rule.onNodeWithText("测试投稿").performClick()
         waitReady(rule, app)
         val player = app.active!!
         see("章节 · 2")
-        rule.onNodeWithText("章节 · 2").performScrollTo().performClick()
+        tap("章节 · 2")
         see("第二章")
-        rule.onNodeWithText("第二章").performScrollTo().performClick()
+        tap("第二章")
         rule.runOnIdle { assertEquals(1000L, player.currentPosition) }
-        rule.onNodeWithText("AI 摘要").performScrollTo().performClick()
+        tap("AI 摘要")
         see("这是摘要")
-        rule.onNodeWithText("细节").performScrollTo().performClick()
+        tap("细节")
         rule.runOnIdle { assertEquals(2000L, player.currentPosition) }
         // The switch is off by default: nothing goes to the third-party server.
         rule.onNodeWithText("跳过").assertDoesNotExist()
