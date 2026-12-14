@@ -72,10 +72,20 @@ internal class OfflineTransfer(
     private val allowed: () -> Boolean
 ) {
     @Volatile private var stopped = false
+    @Volatile private var call: Call? = null
+
+    // Synchronous calls leave OkHttp's dispatcher before the body is consumed.
+    // Keep the actual call so a pause can interrupt a blocked read too.
+    private fun execute(request: Request): Response {
+        val next = client.newCall(request)
+        call = next
+        checkNetwork()
+        return next.execute()
+    }
 
     fun stop() {
         stopped = true
-        client.dispatcher.cancelAll()
+        call?.cancel()
     }
 
     private fun checkNetwork() {
@@ -87,7 +97,7 @@ internal class OfflineTransfer(
 
     private fun resolve(task: OfflineItem) = Bili { url ->
         checkNetwork()
-        client.newCall(request(url).build()).execute().use {
+        execute(request(url).build()).use {
             if (it.code != 200) throw OfflineError("服务返回 HTTP ${it.code}")
             it.body?.bytes() ?: throw OfflineError("服务未返回信息")
         }
@@ -109,7 +119,7 @@ internal class OfflineTransfer(
         checkSpace(total - start)
         val builder = request(source.url.toString()).header("Accept-Encoding", "identity")
         if (start > 0) builder.header("Range", "bytes=$start-").header("If-Range", tag!!)
-        client.newCall(builder.build()).execute().use { response ->
+        execute(builder.build()).use { response ->
             val body = response.body ?: throw OfflineError("服务未返回媒体")
             val etag = response.header("ETag")?.takeIf { STRONG_ETAG.matches(it) }
             val append = when (response.code) {
