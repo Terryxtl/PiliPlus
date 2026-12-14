@@ -27,7 +27,8 @@ import kotlinx.coroutines.*
 fun AccountCard(open: Open) {
     val app = LocalApp.current
     val state by app.accounts.state.collectAsState()
-    var confirm by remember { mutableStateOf(false) }
+    val roster by app.accounts.roster.collectAsState()
+    var confirm by remember(state) { mutableStateOf(false) }
     val guest = state as? Identity.Guest
     val active = (state as? Identity.Signed)?.account
     ListItem({
@@ -52,18 +53,92 @@ fun AccountCard(open: Open) {
     })
     if (guest?.retry == true) Row {
         TextButton({ app.writes.launch { app.accounts.restore() } }) { Text("重新验证") }
-        TextButton({ confirm = true }) { Text("忘记本机登录") }
+        TextButton({ confirm = true }) { Text(if (roster.selected == null) "清除本机全部登录" else "忘记本机登录") }
     }
-    if (confirm) AlertDialog({ confirm = false },
-        title = { Text("退出这个账号？") },
-        text = { Text("移除本机登录信息，保留本机收藏和观看记录。") },
-        confirmButton = { TextButton({
-            confirm = false
-            app.writes.launch {
-                if (!app.accounts.logout()) app.note("本机已退出，服务端退出未确认")
-            }
-        }) { Text("确认退出") } },
-        dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
+    if (confirm) {
+        val expected = state
+        val reset = guest?.retry == true && roster.selected == null
+        AlertDialog({ confirm = false },
+            title = { Text(if (reset) "清除本机全部账号？" else "退出这个账号？") },
+            text = { Text("移除本机登录信息，保留本机收藏和观看记录。") },
+            confirmButton = { TextButton({
+                confirm = false
+                app.writes.launch {
+                    if (!app.accounts.logout(expected)) app.note("退出未完全确认，请检查登录状态")
+                }
+            }) { Text("确认退出") } },
+            dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
+    }
+}
+
+@Composable
+fun ManageAccounts(open: Open, back: () -> Unit) {
+    val accounts = LocalApp.current.accounts
+    val identity by accounts.state.collectAsState()
+    if (identity is Identity.Checking) {
+        Column {
+            Heading("账号管理", back)
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        return
+    }
+    val roster by accounts.roster.collectAsState()
+    val current = (identity as? Identity.Signed)?.account?.profile
+    var removing by remember(roster, identity) { mutableStateOf<Long?>(null) }
+    var switchToken by remember { mutableLongStateOf(0L) }
+    DisposableEffect(accounts) { onDispose { accounts.cancel(switchToken) } }
+    var switching by remember { mutableStateOf<Long?>(null) }
+    var error by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        Heading("账号管理", back)
+        Text("切换前会验证登录状态。切换成功后需重新开启进度同步。", Modifier.padding(16.dp))
+        for (mid in roster.ids) {
+            ListItem({ Text("UID $mid") }, supportingContent = {
+                if (current?.mid == mid) Text("当前账号 · ${current.name}")
+                else if (switching == mid) Text("正在验证")
+            }, trailingContent = {
+                if (current?.mid != mid) Row {
+                    TextButton({
+                        if (switching != null) return@TextButton
+                        switching = mid
+                        error = ""
+                        val token = accounts.ticket()
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { accounts.switchTo(token, mid) }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                error = e.readable()
+                            } finally {
+                                switching = null
+                            }
+                        }
+                        switchToken = token
+                    }, enabled = switching == null) { Text("切换") }
+                    TextButton({ removing = mid }, enabled = switching == null) { Text("移除") }
+                }
+            })
+        }
+        if (error.isNotEmpty()) Text(error, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
+        OutlinedButton({ open("login") }, Modifier.padding(16.dp), enabled = switching == null) {
+            Text("扫码添加账号")
+        }
+    }
+    removing?.let { mid ->
+        val expected = roster
+        AlertDialog({ removing = null }, title = { Text("移除 UID $mid？") },
+            text = { Text("仅移除此账号在本机保存的登录信息。") },
+            confirmButton = { TextButton({
+                removing = null
+                scope.launch {
+                    runCatching { withContext(Dispatchers.IO) { accounts.removeSaved(mid, expected) } }
+                        .onFailure { error = it.readable() }
+                }
+            }) { Text("确认移除") } },
+            dismissButton = { TextButton({ removing = null }) { Text("取消") } })
+    }
 }
 
 internal fun qrBitmap(url: String): Bitmap {
@@ -97,11 +172,12 @@ fun Login(back: () -> Unit) {
             if (!alreadySecure) window.clearFlags(flag)
         }
     }
-    if (state is Identity.Signed) {
+    val original = remember { (state as? Identity.Signed)?.account }
+    if (state is Identity.Signed && (state as Identity.Signed).account !== original) {
         LaunchedEffect(Unit) { back() }
         return
     }
-    if (active && state is Identity.Guest) {
+    if (active && state !is Identity.Checking) {
         val token = remember(attempt) { app.accounts.ticket() }
         DisposableEffect(token) { onDispose { app.accounts.cancel(token) } }
         LaunchedEffect(token) {

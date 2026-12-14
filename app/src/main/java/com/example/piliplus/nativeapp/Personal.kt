@@ -31,9 +31,11 @@ internal fun Action(label: String, icon: ImageVector, action: () -> Unit) {
 
 @Composable
 fun Mine(open: Open) {
-    val app = LocalApp.current
+    val roster by LocalApp.current.accounts.roster.collectAsState()
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Heading("我的") {
+            if (roster.ids.isNotEmpty()) TextButton({ open("accounts") }) { Text("账号管理") }
+            TextButton({ open("messages") }) { Text("消息中心") }
             IconButton({ open("settings") }) { Icon(Icons.Default.Settings, "打开设置") }
         }
         AccountCard(open)
@@ -47,7 +49,6 @@ fun Mine(open: Open) {
         Action("我的关注", Icons.Default.Person) { open("shelf:FOLLOW") }
         HorizontalDivider(Modifier.padding(16.dp))
         Action("设置", Icons.Default.Settings) { open("settings") }
-        Action("消息中心（浏览器）", Icons.Default.Email) { app.external("https://message.bilibili.com/") }
     }
 }
 

@@ -17,10 +17,21 @@ import java.util.concurrent.CopyOnWriteArrayList
 import javax.crypto.KeyGenerator
 
 class MemoryVault : Vault {
+    private val entries = mutableMapOf<Long, Session>()
     var stored: Session? = null
+        set(value) {
+            if (value != null) entries[value.mid] = value
+            field = value
+        }
+    override fun roster() = Roster(stored?.mid, entries.keys.sorted())
     override fun save(session: Session) { stored = session }
-    override fun read() = stored
-    override fun clear() { stored = null }
+    override fun select(mid: Long) { stored = read(mid) }
+    override fun read(mid: Long) = entries.getValue(mid)
+    override fun remove(mid: Long) {
+        entries.remove(mid)
+        if (stored?.mid == mid) stored = null
+    }
+    override fun clear() { entries.clear(); stored = null }
 }
 
 // The interceptor never calls proceed. All requests and responses remain inside the test process.

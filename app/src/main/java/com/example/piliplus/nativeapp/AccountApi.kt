@@ -26,11 +26,13 @@ data class RemoteVideo(val entry: Entry, val aid: Long, val historyKey: String? 
 data class Cursor(val max: Long = 0, val viewAt: Long = 0)
 data class Videos(val videos: List<RemoteVideo>, val next: Cursor? = null)
 
-class AccountApi(transport: OkHttpClient = OkHttpClient()) {
+class AccountApi private constructor(private val client: OkHttpClient, private val validate: () -> Unit) {
     // Separate from public API, image and media clients. No redirects or implicit mutation retries.
-    private val client = transport.newBuilder().cookieJar(CookieJar.NO_COOKIES)
+    constructor(transport: OkHttpClient = OkHttpClient()) : this(transport.newBuilder().cookieJar(CookieJar.NO_COOKIES)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-        .callTimeout(16, TimeUnit.SECONDS).build()
+        .callTimeout(16, TimeUnit.SECONDS).build(), {})
+
+    internal fun guarded(validate: () -> Unit) = AccountApi(client, validate)
 
     private fun send(
         path: String,
@@ -38,8 +40,24 @@ class AccountApi(transport: OkHttpClient = OkHttpClient()) {
         query: Map<String, Any> = emptyMap(),
         form: Map<String, Any>? = null,
         onCookies: ((List<Cookie>) -> Unit)? = null
+    ): JSONObject = exchange(path, session, query, form, onCookies).obj("data")
+
+    internal fun mail(path: MailPath, session: Session, query: Map<String, Any>, key: String? = null): JSONObject {
+        val params = mapOf<String, Any>("build" to 0, "mobi_app" to "web") + query
+        val suffix = if (key == null) "" else "?" + signedQuery(params, key, System.currentTimeMillis() / 1000)
+        return exchange(path.route + suffix, session, if (key == null) params else emptyMap(), null, null)
+    }
+
+    private fun exchange(
+        path: String, session: Session?, query: Map<String, Any>, form: Map<String, Any>?,
+        onCookies: ((List<Cookie>) -> Unit)?
     ): JSONObject {
-        val host = if (path.startsWith(LOGIN) || path == "/login/exit/v2") PASSPORT else API
+        val host = when {
+            path.startsWith("/session_svr/") || path.startsWith("/svr_sync/") -> "https://api.vc.bilibili.com"
+            path == MailPath.SYSTEM.route -> "https://message.bilibili.com"
+            path.startsWith(LOGIN) || path == "/login/exit/v2" -> PASSPORT
+            else -> API
+        }
         val url = (host + path).toHttpUrl().newBuilder().apply {
             query.forEach { (name, value) -> addQueryParameter(name, value.toString()) }
         }.build()
@@ -53,6 +71,7 @@ class AccountApi(transport: OkHttpClient = OkHttpClient()) {
                 add(if (host == PASSPORT) "biliCSRF" else "csrf", session.csrf)
             }.build())
         }
+        validate()
         client.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) throw AccountFailure("服务返回 HTTP ${response.code}")
             val root = JSONObject(response.body?.string() ?: throw AccountFailure("服务响应为空"))
@@ -63,7 +82,7 @@ class AccountApi(transport: OkHttpClient = OkHttpClient()) {
                 else -> throw AccountFailure("请求未完成（$code）")
             }
             onCookies?.invoke(Cookie.parseAll(url, response.headers))
-            return root.obj("data")
+            return root
         }
     }
 
@@ -98,8 +117,12 @@ class AccountApi(transport: OkHttpClient = OkHttpClient()) {
 
     fun profile(session: Session): Profile {
         val data = send("/x/web-interface/nav", session)
-        if (!data.optBoolean("isLogin")) throw Expired()
-        return Profile(data.getLong("mid"), data.getString("uname"), data.str("face").https())
+        if (!data.getBoolean("isLogin")) throw Expired()
+        val img = data.obj("wbi_img")
+        val key = listOf("img_url", "sub_url").joinToString("") {
+            img.str(it).substringAfterLast('/').substringBefore('.')
+        }
+        return Profile(data.getLong("mid"), data.getString("uname"), data.str("face").https(), key)
     }
 
     fun logout(session: Session) {

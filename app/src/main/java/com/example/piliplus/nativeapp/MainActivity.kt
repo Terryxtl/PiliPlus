@@ -140,6 +140,8 @@ private fun App(app: PiliApp, initial: String?) {
                             screen.startsWith("live:") -> LiveRoom(screen.substringAfter(':').toLong(), open, back)
                             screen == "search" -> Search(open, back)
                             screen == "login" -> Login(back)
+                            screen == "accounts" -> ManageAccounts(open, back)
+                            screen == "messages" -> Messages(open, back)
                             screen == "following" -> Following(open, back)
                             screen == "profile" -> Column { Heading("个人中心", back); Mine(open) }
                             screen == "settings" -> Settings(mode, {
@@ -229,7 +231,7 @@ fun Home(open: Open) {
                     Text("搜索视频、番剧、用户", Modifier.padding(start = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            IconButton({ open("https://message.bilibili.com/") }) { Icon(Icons.Default.Email, "消息中心（浏览器）") }
+            MailButton(open)
             IconButton({ open("profile") }) { Icon(Icons.Default.AccountCircle, "个人中心") }
         }
         TabRow(pager.currentPage, divider = {}) {
