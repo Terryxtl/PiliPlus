@@ -47,6 +47,7 @@ fun Mine(open: Open) {
         Action("稍后再看", Icons.Default.CheckCircle) { open("shelf:LATER") }
         Action("追番追剧", Icons.Default.Favorite) { open("shelf:SERIES") }
         Action("我的关注", Icons.Default.Person) { open("shelf:FOLLOW") }
+        Action("评论记录", Icons.Default.Email) { open("myReplies") }
         HorizontalDivider(Modifier.padding(16.dp))
         Action("设置", Icons.Default.Settings) { open("settings") }
     } }

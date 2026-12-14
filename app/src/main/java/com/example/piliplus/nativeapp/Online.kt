@@ -28,9 +28,17 @@ fun OnlineLibrary(open: Open, active: Active) {
     val private = app.prefs.getBoolean("private", false)
     Text("哔哩哔哩账号", Modifier.padding(start = 16.dp, top = 8.dp), color = MaterialTheme.colorScheme.primary)
     Action("在线关注", Icons.Default.Person) { open("following") }
+    Action("关注分组", Icons.Default.Person) { open("followGroups") }
+    Action("我的粉丝", Icons.Default.Favorite) { open("fans") }
+    Action("黑名单管理", Icons.Default.Lock) { open("blacklist") }
     Action("在线收藏", Icons.Default.Star) { open("account:FAVORITE") }
     Action("在线历史", Icons.Default.DateRange) { open("account:HISTORY") }
     Action("在线稍后再看", Icons.Default.CheckCircle) { open("account:LATER") }
+    Action("我的订阅", Icons.Default.Favorite) { open("subscriptions") }
+    Action("粉丝勋章", Icons.Default.Star) { open("fansMedals") }
+    Action("账号记录", Icons.Default.DateRange) { open("accountLogs") }
+    Action("登录设备", Icons.Default.Lock) { open("loginDevices") }
+    Action("空间隐私", Icons.Default.Settings) { open("spaceSettings") }
     ListItem({ Text("同步播放进度") }, supportingContent = {
         Text(if (private) "无痕模式下不上传" else "仅本次登录有效，只上传开始播放后产生的新进度")
     }, trailingContent = { Switch(enabled && !private, { active.reportHistory.value = it }, enabled = !private) })
@@ -68,10 +76,12 @@ fun OnlineShelf(shelf: Shelf, open: Open, back: () -> Unit) {
                 if (shelf == Shelf.FAVORITE && (folder == null || split)) {
                     IconButton({ create = true }) { Icon(Icons.Default.Add, "新建收藏夹") }
                 }
+                if (shelf == Shelf.FAVORITE) folder?.let { f -> TextButton({ open("favSort:${f.id}") }) { Text("排序") } }
                 IconButton({ refresh++ }) { Icon(Icons.Default.Refresh, "刷新在线列表") }
             }
             if (create) CreateFolder(active, { create = false }, { create = false; refresh++ })
             val current = folder
+            if (shelf == Shelf.FAVORITE && (current == null || split)) FavExtrasRow(open)
             if (split) TwoPane(layout, primaryWeight = .36f, primary = { pane ->
                 Box(pane) { Folders(active, refresh, current?.id) { folder = it } }
             }, secondary = { pane ->

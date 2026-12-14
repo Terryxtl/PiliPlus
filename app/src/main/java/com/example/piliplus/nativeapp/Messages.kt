@@ -80,11 +80,11 @@ internal fun Messages(open: Open, back: () -> Unit) {
         window.addFlags(secure)
         onDispose { if (added) window.clearFlags(secure) }
     }
-    key(owner) { InboxPage(owner, back) }
+    key(owner) { InboxPage(owner, open, back) }
 }
 
 @Composable
-private fun InboxPage(owner: Active, back: () -> Unit) {
+private fun InboxPage(owner: Active, open: Open, back: () -> Unit) {
     val accounts = LocalApp.current.accounts
     val layout = rememberWindowLayout()
     var selectedBox by remember { mutableStateOf(Inbox.REPLIES) }
@@ -104,13 +104,13 @@ private fun InboxPage(owner: Active, back: () -> Unit) {
         BackHandler(selected != null && !split, leave)
         val pick: (Notice) -> Unit = { detail = it }
         val choose: (Inbox) -> Unit = { selectedBox = it }
-        if (!split) MailPane(owner, box, selected, opened ?: list, viewed, leave, choose, pick)
+        if (!split) MailPane(owner, box, selected, opened ?: list, viewed, leave, choose, pick, open = open)
         else TwoPane(layout, primaryWeight = .42f, primary = { pane ->
-            MailPane(owner, box, null, list, viewed, back, choose, pick, pane, current = selected)
+            MailPane(owner, box, null, list, viewed, back, choose, pick, pane, current = selected, open = open)
         }, secondary = { pane ->
             if (selected == null || opened == null) Box(pane, contentAlignment = Alignment.Center) {
                 Text("选择一项查看", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else MailPane(owner, box, selected, opened, viewed, null, choose, null, pane)
+            } else MailPane(owner, box, selected, opened, viewed, null, choose, null, pane, open = open)
         })
     }
 }
@@ -123,7 +123,7 @@ private fun InboxPage(owner: Active, back: () -> Unit) {
 private fun MailPane(
     owner: Active, box: Inbox, selected: Notice?, page: MailList, viewed: MutableMap<Pair<Inbox, Long>, Notice>,
     leave: (() -> Unit)?, choose: (Inbox) -> Unit, pick: ((Notice) -> Unit)?,
-    modifier: Modifier = Modifier, current: Notice? = null,
+    modifier: Modifier = Modifier, current: Notice? = null, open: Open? = null,
 ) {
     val accounts = LocalApp.current.accounts
     val counts = owner.unread
@@ -167,6 +167,10 @@ private fun MailPane(
                     if (selected == null) scope.launch { counts.refresh(accounts, owner, force = true) }
                 }
             }, enabled = !page.busy) { Text("刷新") }
+            if (open != null) {
+                if (selected == null) WhisperSettingsButton(open)
+                else if (box == Inbox.PRIVATE) WhisperChatSettingsButton(selected.id, open)
+            }
         }
         if (selected == null) {
             Choices(Inbox.entries.map { category ->
@@ -179,6 +183,7 @@ private fun MailPane(
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         LazyColumn(state = page.scroll) {
+            if (selected == null && box == Inbox.PRIVATE && open != null) item { WhisperFoldedEntries(open) }
             if (selected != null && box != Inbox.PRIVATE) item {
                 MessageRow(selected, false, false, null)
                 HorizontalDivider()

@@ -58,12 +58,14 @@ fun Member(mid: String, open: Open, back: () -> Unit) {
     val uid = mid.toLongOrNull()
     val header: @Composable (Boolean) -> Unit = { wide ->
         SpaceHeader(mid, card, wide)
+        RelationLinks(mid, open)
         if (active != null && uid != null) key(active, uid) { FollowAction(active, uid) }
     }
     Column {
         Heading("UID $mid", back) {
             if (!searching) IconButton({ searching = true }) { Icon(Icons.Default.Search, "搜索空间") }
             IconButton({ app.external("https://space.bilibili.com/$mid") }) { Icon(Icons.Default.Person, "网页空间") }
+            if (uid != null) SpaceExtrasMenu(uid, open)
         }
         if (searching && !layout.twoPane) {
             // Compact windows give the whole page below the heading to the search.

@@ -4,8 +4,10 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -48,11 +50,33 @@ class AccountApi private constructor(private val client: OkHttpClient, private v
         return exchange(path.route + suffix, session, if (key == null) params else emptyMap(), null, null)
     }
 
+    /**
+     * Shared signed-in gateway for feature modules that add `internal fun AccountApi.xxx(session, ...)`
+     * extensions in their own files. Returns the response's `data` object. A non-null [form] makes it a
+     * POST with the session's csrf added. [host] overrides the default host, for example
+     * "https://api.vc.bilibili.com" or "https://api.live.bilibili.com".
+     */
+    internal fun signed(
+        path: String, session: Session, query: Map<String, Any> = emptyMap(),
+        form: Map<String, Any>? = null, host: String? = null
+    ): JSONObject = exchange(path, session, query, form, null, host).obj("data")
+
+    /** Like [signed] but returns the whole response root, for endpoints whose payload is not under `data`. */
+    internal fun signedRoot(
+        path: String, session: Session, query: Map<String, Any> = emptyMap(),
+        form: Map<String, Any>? = null, host: String? = null
+    ): JSONObject = exchange(path, session, query, form, null, host)
+
+    // Signed-in POST with a JSON body; csrf goes in the query, as the web client sends it. Returns `data`.
+    internal fun signedJson(
+        path: String, session: Session, body: JSONObject, query: Map<String, Any> = emptyMap(), host: String? = null
+    ): JSONObject = exchange(path, session, query + ("csrf" to session.csrf), null, null, host, body).obj("data")
+
     private fun exchange(
         path: String, session: Session?, query: Map<String, Any>, form: Map<String, Any>?,
-        onCookies: ((List<Cookie>) -> Unit)?
+        onCookies: ((List<Cookie>) -> Unit)?, hostOverride: String? = null, json: JSONObject? = null
     ): JSONObject {
-        val host = when {
+        val host = hostOverride ?: when {
             path.startsWith("/session_svr/") || path.startsWith("/svr_sync/") -> "https://api.vc.bilibili.com"
             path == MailPath.SYSTEM.route -> "https://message.bilibili.com"
             path.startsWith(LOGIN) || path == "/login/exit/v2" -> PASSPORT
@@ -70,6 +94,10 @@ class AccountApi private constructor(private val client: OkHttpClient, private v
                 form.forEach { (name, value) -> add(name, value.toString()) }
                 add(if (host == PASSPORT) "biliCSRF" else "csrf", session.csrf)
             }.build())
+        }
+        if (json != null) {
+            requireNotNull(session)
+            builder.post(json.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
         }
         validate()
         client.newCall(builder.build()).execute().use { response ->
