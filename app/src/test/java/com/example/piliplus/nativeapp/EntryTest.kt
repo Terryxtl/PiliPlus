@@ -54,7 +54,7 @@ class EntryTest {
         rule.waitUntil(UI_WAIT) {
             rule.onAllNodes(hasText("收藏") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithText("收藏").performClick()
+        rule.onNodeWithText("收藏").performScrollTo().performClick()
         see("✓ 收藏")
         rule.onNodeWithText("评论").performClick()
         see("评论内容")

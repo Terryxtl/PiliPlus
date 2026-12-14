@@ -106,9 +106,9 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                             if (active != null) key(active) { RemoteActions(active, video) }
                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 CacheButton(video, index, navigate)
-                                CoinButton(video.aid, navigate)
                                 Toggle(Shelf.FAVORITE, item, if (active == null) "收藏" else "本机收藏")
                                 Toggle(Shelf.LATER, item, if (active == null) "稍后再看" else "本机稍后再看")
+                                CoinButton(video.aid, navigate)
                             }
                             if (video.parts.size > 1) {
                                 Text("选集 · ${video.parts.size} P")
