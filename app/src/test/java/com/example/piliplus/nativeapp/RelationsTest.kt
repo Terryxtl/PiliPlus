@@ -299,6 +299,8 @@ class RelationsGuestTest {
         see("粉丝甲")
         assertTrue(rule.onAllNodesWithText("移除").fetchSemanticsNodes().isEmpty())
         rule.onNodeWithText("加载更多").performSemanticsAction(SemanticsActions.OnClick)
+        // Let the click's recomposition start the next page before polling for its request.
+        rule.waitForIdle()
         try { rule.waitUntil(UI_WAIT) { app.calls.any { "/relation/fans?" in it && "pn=2" in it } } }
         catch (e: ComposeTimeoutException) {
             throw AssertionError("No second page. Calls: ${app.calls} " + rule.onRoot().printToString(), e)

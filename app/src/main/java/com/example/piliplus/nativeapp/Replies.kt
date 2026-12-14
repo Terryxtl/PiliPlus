@@ -52,7 +52,9 @@ fun ReplyList(oid: Long, type: Int, open: Open, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     val sentInThreads = remember(oid, type) { mutableStateListOf<Reply>() }
     var replying by remember(oid, type) { mutableStateOf<ReplyTarget?>(null) }
-    val answer: (Reply) -> Unit = { replying = it.asTarget() }
+    // Signed out, the list keeps its full height and rows offer no 回复 action.
+    val signed = signedIn() != null
+    val answer: ((Reply) -> Unit)? = if (signed) { r -> replying = r.asTarget() } else null
     Column(modifier) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val sideBySide = layout.twoPane && maxWidth >= 600.dp
@@ -72,7 +74,7 @@ fun ReplyList(oid: Long, type: Int, open: Open, modifier: Modifier = Modifier) {
                     { thread = null }, answer, sentInThreads, Modifier.fillMaxSize())
             }
         }
-        ReplyComposer(oid, type, null, { sent ->
+        if (signed) ReplyComposer(oid, type, null, { sent ->
             if (sent != null && pager.items.none { it.id == sent.id }) {
                 pager.items.add(0, sent)
                 if (pager.total >= 0) pager.total++
@@ -134,7 +136,7 @@ private class ReplyPager<C : Any>(start: C) {
 @Composable
 private fun ReplyMainPane(oid: Long, type: Int, sort: ReplySort, pager: ReplyPager<ReplyCursor>, scroll: LazyListState,
                           select: (ReplySort) -> Unit, open: Open, show: (Reply) -> Unit, selected: Long?,
-                          answer: (Reply) -> Unit, modifier: Modifier) {
+                          answer: ((Reply) -> Unit)?, modifier: Modifier) {
     val api = LocalApp.current.api
     val scope = rememberCoroutineScope()
     val fetch: suspend (ReplyCursor) -> ReplyChunk<ReplyCursor> = { cursor ->
@@ -171,7 +173,7 @@ private fun ReplyMainPane(oid: Long, type: Int, sort: ReplySort, pager: ReplyPag
 
 @Composable
 private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, open: Open, beside: Boolean,
-                            close: () -> Unit, answer: (Reply) -> Unit, sent: List<Reply>, modifier: Modifier) {
+                            close: () -> Unit, answer: ((Reply) -> Unit)?, sent: List<Reply>, modifier: Modifier) {
     val api = LocalApp.current.api
     val scope = rememberCoroutineScope()
     val pager = remember(oid, type, root) { ReplyPager(1) }
