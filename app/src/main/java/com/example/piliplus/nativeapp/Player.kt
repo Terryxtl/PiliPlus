@@ -2,6 +2,7 @@ package com.example.piliplus.nativeapp
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.platform.LocalConfiguration
@@ -44,9 +45,10 @@ fun Video(route: String, open: Open, back: () -> Unit) {
     var full by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val quality = app.prefs.getInt("quality", 32)
+    val pip = (LocalActivity.current as? MainActivity)?.inPip == true
     BackHandler(full) { full = false }
     Column {
-        if (!full) Heading(id, back) {
+        if (!full && !pip) Heading(id, back) {
             IconButton({
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
@@ -76,7 +78,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                         next = if (index < detail.parts.lastIndex) ({ part = index + 1 }) else null)
                 }
             }
-            if (!full) {
+            if (!full && !pip) {
                 TabRow(tab) {
                     listOf("简介", "评论", "相关推荐").forEachIndexed { i, value ->
                         Tab(tab == i, { tab = i }, text = { Text(value) })
@@ -111,9 +113,10 @@ fun Video(route: String, open: Open, back: () -> Unit) {
 fun LocalPlayer(uri: String, back: () -> Unit) {
     val app = LocalApp.current
     var full by rememberSaveable { mutableStateOf(false) }
+    val pip = (LocalActivity.current as? MainActivity)?.inPip == true
     BackHandler(full) { full = false }
     Column {
-        if (!full) Heading("本地视频", back)
+        if (!full && !pip) Heading("本地视频", back)
         Load(uri, { app.resumePosition(Shelf.LOCAL, uri) }) { position ->
             Playback(Stream(listOf(uri), null, 0, emptyList()), null, position, null, full, { full = !full })
         }
@@ -133,7 +136,9 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
     val app = LocalApp.current
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val window = androidx.activity.compose.LocalActivity.current?.window
+    val activity = LocalActivity.current
+    val window = activity?.window
+    val pip = (activity as? MainActivity)?.inPip == true
     DisposableEffect(window) {
         val original = window?.attributes?.screenBrightness ?: -1f
         onDispose { if (window != null) window.attributes = window.attributes.apply { screenBrightness = original } }
@@ -168,7 +173,8 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
             setAudioAttributes(AudioAttributes.DEFAULT, true)
             setHandleAudioBecomingNoisy(true)
             setPlaybackSpeed(speed)
-            playWhenReady = app.prefs.getBoolean("auto", true)
+            playWhenReady = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                app.prefs.getBoolean("auto", true)
         }
     }
     val captions = remember(player) { CaptionState() }
@@ -253,19 +259,24 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
             player.release()
         }
     }
-    Column(if (full) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
+    val view = remember(player) {
+        PlayerView(context).apply {
+            setControllerAnimationEnabled(false)
+            this.player = player
+        }
+    }
+    Column(if (full || pip) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
         val limit = LocalConfiguration.current.screenHeightDp.dp * .42f
-        val area = if (full) Modifier.weight(1f).fillMaxWidth()
+        val area = if (full || pip) Modifier.weight(1f).fillMaxWidth()
             else Modifier.fillMaxWidth().heightIn(max = limit).aspectRatio(16f / 9f, matchHeightConstraintsFirst = false)
         Box(area.background(Color.Black).testTag("videoSurface")) {
-            val view = remember(player) {
-                PlayerView(context).apply {
-                    setControllerAnimationEnabled(false)
-                    this.player = player
-                }
-            }
             AndroidView({ view }, Modifier.matchParentSize(), update = {
-                it.resizeMode = when (resize) {
+                val showControls = !pip
+                if (it.useController != showControls) {
+                    it.useController = showControls
+                    if (showControls) it.showController()
+                }
+                it.resizeMode = when (if (pip) 0 else resize) {
                     1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                     2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                     else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -288,17 +299,19 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
                     view.player = null
                 }
             }
-            if (!controls && !error) {
+            if (!pip && !controls && !error) {
                 GestureControls(player, Modifier.matchParentSize()) { view.showController() }
             }
-            if (danmaku && cid != null && !error) Overlay(cid, player)
-            if (!error) Captions(player, captions, controls)
-            if (error) Button({ error = false; player.prepare(); player.play() }, Modifier.align(Alignment.Center)) {
+            if (!pip && danmaku && cid != null && !error) Overlay(cid, player)
+            if (!error) Captions(player, captions, controls && !pip)
+            if (error && pip) Text("播放失败，请展开重试", Modifier.align(Alignment.Center), color = Color.White)
+            if (error && !pip) Button({ error = false; player.prepare(); player.play() }, Modifier.align(Alignment.Center)) {
                 Text("播放失败，重试")
             }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+        if (!pip) Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             TextButton(fullscreen) { Text(if (full) "退出全屏" else "全屏") }
+            if (!error) PictureInPictureButton(player, view)
             if (cid != null) FilterChip(danmaku, { danmaku = !danmaku }, { Text("弹幕") })
             var speeds by remember { mutableStateOf(false) }
             Box {

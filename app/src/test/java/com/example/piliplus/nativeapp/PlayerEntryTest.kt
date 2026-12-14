@@ -132,12 +132,14 @@ class PlayerEntryTest {
     }
 
     @Test fun privateModeIgnoresAndPreservesExistingPosition() {
+        supportPip()
         val id = "BV17x411w7KC#0"
         app.library.put(Shelf.HISTORY, Entry(id, "合成样本"), 1200)
         app.prefs.edit().putBoolean("private", true).apply()
         press("测试投稿")
         see("480P")
         ready()
+        rule.onNodeWithText("画中画").assertDoesNotExist()
         rule.runOnIdle {
             val player = app.active!!
             assertEquals(0L, player.currentPosition)
@@ -206,6 +208,63 @@ class PlayerEntryTest {
         rule.runOnIdle { assertEquals(1.5f, player.playbackParameters.speed) }
         gestures().performTouchInput { doubleClick(center) }
         rule.runOnIdle { assertFalse(player.playWhenReady) }
+        rule.onNodeWithContentDescription("返回").performClick()
+    }
+
+    private fun supportPip() {
+        org.robolectric.Shadows.shadowOf(rule.activity.packageManager)
+            .setSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE, true)
+    }
+
+    @Test fun pictureInPictureKeepsPlayerAndRestoresFullScreen() {
+        supportPip()
+        press("测试投稿")
+        ready()
+        press("全屏")
+        val player = app.active!!
+        rule.runOnIdle { player.play() }
+        rule.onNodeWithText("画中画").performScrollTo().performClick()
+        val activity = rule.activity
+        rule.runOnIdle {
+            // ShadowActivity records entry but does not dispatch the platform callbacks.
+            assertTrue(activity.isInPictureInPictureMode)
+            activity.onPictureInPictureModeChanged(true, activity.resources.configuration)
+        }
+        rule.onNodeWithTag("videoSurface").assertIsDisplayed()
+        rule.onNodeWithText("退出全屏").assertDoesNotExist()
+        rule.onNodeWithText("简介").assertDoesNotExist()
+        rule.onNodeWithTag("playerGestures").assertDoesNotExist()
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+        rule.activityRule.scenario.onActivity {
+            assertSame(player, app.active)
+            assertTrue(player.isPlaying)
+            activity.onPictureInPictureModeChanged(false, activity.resources.configuration)
+        }
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        press("退出全屏")
+        see("简介")
+        rule.runOnIdle { assertSame(player, app.active) }
+        rule.onNodeWithContentDescription("返回").performClick()
+    }
+
+    @Test fun backgroundPausesAndDoesNotAutoResume() {
+        press("测试投稿")
+        ready()
+        val player = app.active!!
+        rule.runOnIdle {
+            player.seekTo(1300L)
+            player.play()
+        }
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        rule.activityRule.scenario.onActivity {
+            assertFalse(player.playWhenReady)
+            assertTrue(player.currentPosition >= 1300L)
+        }
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        rule.runOnIdle {
+            assertSame(player, app.active)
+            assertFalse(player.playWhenReady)
+        }
         rule.onNodeWithContentDescription("返回").performClick()
     }
 }

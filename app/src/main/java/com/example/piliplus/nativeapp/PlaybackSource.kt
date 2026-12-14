@@ -42,10 +42,12 @@ fun foregroundSession(context: Context, player: ExoPlayer): MediaSession =
             override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
                 if (!controller.isTrusted && controller.uid != android.os.Process.myUid())
                     return MediaSession.ConnectionResult.reject()
-                val commands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
-                    .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
-                    .remove(Player.COMMAND_SET_MEDIA_ITEM)
-                    .build()
+                val commands = Player.Commands.Builder().addAll(
+                    Player.COMMAND_PLAY_PAUSE, Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_DEFAULT_POSITION, Player.COMMAND_SEEK_BACK,
+                    Player.COMMAND_SEEK_FORWARD, Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
+                    Player.COMMAND_GET_METADATA, Player.COMMAND_GET_TIMELINE
+                ).build()
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                     .setAvailablePlayerCommands(commands).build()
             }

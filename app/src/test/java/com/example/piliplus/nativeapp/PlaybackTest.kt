@@ -94,7 +94,7 @@ class PlaybackTest {
         val deadline = System.nanoTime() + 8_000_000_000
         while (playbackState != state && System.nanoTime() < deadline) {
             playerError?.let { throw it }
-            shadowOf(Looper.getMainLooper()).idle()
+            shadowOf(Looper.getMainLooper()).idleFor(10, java.util.concurrent.TimeUnit.MILLISECONDS)
             Thread.sleep(2)
         }
         assertEquals(state, playbackState)
@@ -141,14 +141,22 @@ class PlaybackTest {
         } finally { player.release() }
     }
 
+    @Test fun pipAspectRatioHandlesUnknownAndExtremeDimensions() {
+        fun ratio(w: Int, h: Int) = androidx.media3.common.VideoSize(w, h).pipRatio().toFloat()
+        assertEquals(16f / 9f, ratio(0, 0), .001f)
+        assertEquals(.42f, ratio(1, 10), .001f)
+        assertEquals(2.38f, ratio(10, 1), .001f)
+        assertEquals(.5625f, ratio(1080, 1920), .001f)
+    }
+
     @Test fun foregroundControllerSeeksButCannotReplaceMedia() {
-        val player = TestExoPlayerBuilder(context).build()
+        val player = TestExoPlayerBuilder(context).setClock(androidx.media3.common.util.Clock.DEFAULT).build()
         val session = foregroundSession(context, player)
         val future = MediaController.Builder(context, session.token).buildAsync()
         fun pump(until: () -> Boolean) {
             val deadline = System.nanoTime() + 6_000_000_000
             while (!until() && System.nanoTime() < deadline) {
-                shadowOf(Looper.getMainLooper()).idle()
+                shadowOf(Looper.getMainLooper()).idleFor(10, java.util.concurrent.TimeUnit.MILLISECONDS)
                 Thread.sleep(2)
             }
             assertTrue(until())
@@ -163,8 +171,15 @@ class PlaybackTest {
             assertTrue(remote.isCommandAvailable(Player.COMMAND_PLAY_PAUSE))
             assertFalse(remote.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS))
             assertFalse(remote.isCommandAvailable(Player.COMMAND_SET_MEDIA_ITEM))
+            assertFalse(remote.isCommandAvailable(Player.COMMAND_SET_REPEAT_MODE))
+            assertFalse(remote.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH))
+            assertFalse(remote.isCommandAvailable(Player.COMMAND_STOP))
             remote.seekTo(3200)
             pump { player.currentPosition == 3200L }
+            remote.play()
+            pump { player.playWhenReady }
+            remote.pause()
+            pump { !player.playWhenReady }
         } finally {
             MediaController.releaseFuture(future)
             session.release()

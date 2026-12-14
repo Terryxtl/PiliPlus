@@ -68,8 +68,13 @@ open class PiliApp : Application() {
 }
 
 class MainActivity : ComponentActivity() {
+    var inPip by mutableStateOf(false)
+        private set
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        inPip = isInPictureInPictureMode
+        addOnPictureInPictureModeChangedListener { inPip = it.isInPictureInPictureMode }
         enableEdgeToEdge()
         val initial = intent.dataString?.let(::videoRoute)
         setContent { App(application as PiliApp, initial) }
