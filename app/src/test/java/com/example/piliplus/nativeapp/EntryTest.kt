@@ -54,7 +54,11 @@ class EntryTest {
         rule.waitUntil(UI_WAIT) {
             rule.onAllNodes(hasText("收藏") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithText("收藏").performScrollTo().performClick()
+        // Reading the description can scroll the actions above the visible column.
+        // Bring the row into view vertically before scrolling to the chip within it.
+        val favorite = rule.onNodeWithText("收藏")
+        favorite.onParent().performScrollTo()
+        favorite.performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
         see("✓ 收藏")
         rule.onNodeWithText("评论").performClick()
         see("评论内容")
