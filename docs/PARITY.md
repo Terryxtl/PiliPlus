@@ -6,6 +6,8 @@
 
 当前 52 项部分移植，112 项待做，0 项通过双架构对照验收。入口测试、接口实测与设备验证分别记录在 [验证记录](VERIFICATION.md)。
 
+0.3.1 接力范围为 `video`。用本地合成样本及 Robolectric 测试入口手势、画中画回调、后台暂停和受限媒体控制。公网 DASH 视频分轨曾返回 403，没有验证公网合流或真实系统浮窗。下一轮仍需 ARM 双架构实机对照。直播、站内缓存各自独立接力。
+
 |原版入口|要检查的行为|移植状态|
 |---|---|---|
 |[about](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/about/view.dart)|版本、声明、来源|部分 · 设置内显示版本和署名|
@@ -145,7 +147,7 @@
 |[sponsor_block](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/sponsor_block/view.dart)|跳过片段、标记|待做|
 |[subscription](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/subscription/view.dart)|订阅列表|待做|
 |[subscription_detail](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/subscription_detail/view.dart)|订阅内容、取消|待做|
-|[video](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/view.dart)|播放暂停、进度、手势、倍速、画质、字幕、弹幕、全屏、画中画|部分 · Media3 单时间轴、变速、手势、全屏、循环、前台媒体控制、公开 AVC/AAC 切换与 BCC 字幕。缺画中画、后台和双架构验证，见[播放器记录](PLAYBACK.md)|
+|[video](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/view.dart)|播放暂停、进度、手势、倍速、画质、字幕、弹幕、全屏、画中画|部分 · Media3 单时间轴、变速、手势、全屏、循环、前台媒体控制、公开 AVC/AAC 切换与 BCC 字幕。0.3.1 增加手动画中画、长按恢复与退后台暂停。缺自动小窗、后台音频服务和双架构验证，见[播放器记录](PLAYBACK.md)|
 |[video/ai_conclusion](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/ai_conclusion/view.dart)|AI摘要与跳转|待做|
 |[video/download_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/download_panel/view.dart)|选集、清晰度、缓存|待做|
 |[video/introduction/local](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/introduction/local/view.dart)|离线详情、切换分集|部分 · 系统文件导入、查询、移除与本地续播，缺站内缓存|

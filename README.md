@@ -16,9 +16,19 @@ adb shell am start -n com.example.piliplus.nativeapp/.MainActivity
 
 Android 7.0 及以上。单个 APK 限定 arm64-v8a 与 armeabi-v7a。使用独立包名以便与原版并存，不读取原版数据。Debug 签名仅用于开发。
 
-## 0.3.0 播放器
+新机器签名不同，不能覆盖旧的 0.2.0 或 0.3.0。需要保留旧版时可构建独立的“PiliPlus 测试”，两者数据隔离。不要卸载旧版或传输签名私钥。
 
-打开一个公开投稿或从“离线缓存”选择已导入的视频。播放器下方的操作栏可以左右滚动。控制器隐藏后双击左右侧跳转 10 秒，双击中央暂停或继续，长按加速，横向拖动调整播放位置。左侧上下滑动调整窗口亮度，右侧调整播放器音量。
+```sh
+./gradlew -PsideBySide=true :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+adb install app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n com.example.piliplus.nativeapp.preview/com.example.piliplus.nativeapp.MainActivity
+```
+
+## 0.3.1 播放器
+
+打开一个公开投稿或从“离线缓存”选择已导入的视频。播放器下方的操作栏可以左右滚动。控制器隐藏后双击左右侧跳转 10 秒，双击中央暂停或继续，长按加速、松手恢复，横向拖动调整播放位置。左侧上下滑动调整窗口亮度，右侧调整播放器音量。
+
+系统支持时可点“画中画”进入小窗，展开后回到原布局。完全退到后台会暂停，回到前台后手动继续。无痕模式停用画中画入口和媒体会话。
 
 默认请求普通视频流。“设置 → 请求分离音视频轨道（DASH）”可在下次打开视频时请求分轨格式。画质、音频码率和字幕取决于公开响应。该版本的分轨切换以合成样本验收，公网视频分轨曾返回 HTTP 403。详见[播放器记录](docs/PLAYBACK.md)。
 

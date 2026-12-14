@@ -11,11 +11,26 @@
 apk=app/build/outputs/apk/debug/app-debug.apk
 python3 tools/check_apk.py "$apk"
 "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk"
-"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
+"$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
 sha256sum "$apk"
 ```
 
-本次构建的包名为 `com.example.piliplus.nativeapp`，版本 0.2.0，minSdk 24、targetSdk 35。为了与原版并存，使用独立包名和本地新生成的调试签名。原版的目标 SDK 是 37。调试密钥不入库，不同机器构建的签名和哈希可不同。
+默认包名为 `com.example.piliplus.nativeapp`，minSdk 24、targetSdk 35。构建并存包需在 Gradle 命令中增加 `-PsideBySide=true`。调试密钥不入库，不同机器构建的签名和哈希可不同。
+
+## 0.3.1 播放器
+
+- [应用源码 1e525b1](https://github.com/Terryxtl/PiliPlus/commit/1e525b1878b760ff20e16a69c8af571aae05ee60) 版本代码 4。并存包 `com.example.piliplus.nativeapp.preview`，启动类 `com.example.piliplus.nativeapp.MainActivity`，显示名“PiliPlus 测试”。共 18,211,721 字节，SHA-256 为 `f864fbfc461e3c7b56de5d7da35bc7a250bf40c044651cbba396cc4770e14925`。
+- 默认包和并存包分别构建、测试与 Lint 成功，各 37 项通过，失败和跳过均为 0。Lint 0 错误、23 警告，其中一项建议启用自动画中画。本次仅支持用户手动进入。APK 通过 v2 签名、16 KB ZIP 对齐、ZIP CRC 与双 ARM ELF 检查。只含 arm64-v8a、armeabi-v7a。
+- 本机新证书 SHA-256 为 `cb9090da4284bd9bda403cc06ef6a1956f6a2ce071a8daa472dfc622fc1d9f2a`，与旧证书不同。不要尝试覆盖安装旧 0.2.0 或旧 0.3.0。并存包使用独立数据目录，不会继承旧版记录。
+- 新增 5 项测试覆盖首页到视频的横滑跳转、左右双击边界、亮度与音量、双击播放暂停、长按变速恢复、画中画进出和比例、完全进入后台及返回。扩展原控制器用例检查播放、暂停、跳转及拒绝远程改速、循环和替换媒体。画中画测试使用 Robolectric 模拟系统支持和回调。详见[播放器记录](PLAYBACK.md)。
+- 本轮 `adb devices` 无设备，也没有 KVM。未实测安装、升级、共存、系统浮窗、硬件解码、蓝牙耳机、锁屏、跨设备或实际公网播放。未使用真实账号。直播与站内缓存留待独立接力。
+
+## 0.3.0 恢复验证
+
+[恢复提交 1167316](https://github.com/Terryxtl/PiliPlus/commit/1167316613ef51f4b1bcd0a186cf703aebcfd00d) 的父提交为 `a6acb54f4a7c2abc9bf161fba7eff04ee3906a92`，树为 `103ea633746483ff40d0909d4787a446ea030cc9`。恢复补丁 SHA-256 为 `330cd586f83ae20a7a90e82d788597f97e06192426646a3da08d2b884451943f`。仓库 GPLv3 文件与固定上游逐字节一致，保留中英文署名、组件声明。四份合成音视频均经 FFmpeg 完整解码。
+
+构建成功，32 项测试通过，0 失败、0 跳过。Lint 0 错误、22 警告。旧包和本机重建包各 18,211,657 字节，490 个 ZIP 条目逐一解压后内容相同。两包都通过 v2 签名、16 KB ZIP 对齐及双 ARM 检查。旧包 SHA-256 为 `1bca65c2d384943a78ffd0c120fa51c661ed41b41bdb6ad2ac6465d740059e7d`，旧证书 SHA-256 为 `9afbad5f6da6d3488b4ca31a4fe17b535b925c90b3c2d614c3018a83eb77f169`。重建包证书为上述本机新证书，未替换旧包。
 
 ## 0.2.0 结果
 
@@ -42,7 +57,7 @@ Gradle 构建、Robolectric 测试和 Lint 成功。23 项测试全部通过，0
 - EntryTest • `weeklyFailureAndSwipeBackToFeed`, `tabsAndSearchById`, `settingsAndOfflineEntry`, `launcherSearchVideoAndLibrary`
 - SmokeTest • `videoLink`
 
-## 验证边界
+## 0.1.0 与 0.2.0 验证边界
 
 - 入口测试在 Robolectric API 35 的 MainActivity 上运行，使用模拟的游客 HTTP 响应和 AndroidSQLiteDriver 内存库。覆盖应用首页、热搜到视频搜索、详情、评论、添加和移除收藏、返回、切换动态、输入 BV、接口拒绝后显示重试、暗色设置、离线入口和横滑回推荐。播放器在这些用例中收到拒绝响应，没有解码媒体。
 - 数据测试覆盖网页链接与分 P、记录与收藏分离、搜索历史上限、弹幕时间排序及过滤、流清晰度和音视频配对、受保护流拒绝、接口错误传播。
