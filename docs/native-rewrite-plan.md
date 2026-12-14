@@ -24,9 +24,15 @@
 |W2 直播间|宽屏左播放器右近期弹幕与房间信息；直播首页分区|`Live.kt`|完成，CI 编译与单元测试通过，待真机验证（2026-12-14）|
 |W3 列表与设置页|消息中心列表-详情两栏；我的、设置、账号、关注、本机与在线收藏、离线缓存、登录页限宽或两栏|`Messages.kt`、`Personal.kt`、`Online.kt`、`Social.kt`、`Login.kt`、`OfflineShelf.kt`|完成，CI 编译与单元测试通过，待真机验证（2026-12-14）|
 |W4 首页与搜索|首页顶栏在宽屏的排布；搜索页宽屏左历史热搜、右结果|`MainActivity.kt` 的 `Home`/`Hot`、`Discovery.kt`|完成，CI 编译与单元测试通过，待真机验证（2026-12-14）|
-|F 功能补齐|按 PARITY.md 的“待做”逐项移植（专栏、动态详情、评论交互、弹幕屏蔽、设置项等）|按页面新建文件|待做|
+|F1 专栏|article、article_list：原生专栏正文与文集切换，搜索结果和动态里的专栏改走原生页|新建 `Article.kt`、`ArticleApi.kt`；`Bili.kt` 中专栏搜索结果解析|进行中|
+|F2 评论|video/reply_new、reply_reply、main_reply：评论排序、楼中楼、对话展开，可复用到专栏和动态|新建 `Replies.kt`、`ReplyApi.kt`；`Player.kt` 的 `Comments`|进行中|
+|F3 用户空间|member_home、member_profile、member_contribute、member_season_series、member_favorite：个人主页、资料、投稿分类、合集系列、公开收藏|新建 `Space.kt`、`SpaceApi.kt`；从 `Personal.kt` 移出 `Member`|进行中|
+|F4 弹幕屏蔽|danmaku_block：关键词、正则与用户屏蔽，本机保存并作用于播放器弹幕|`Danmaku.kt`，新建 `DanmakuBlock.kt`|进行中|
+|F 其余功能|按 PARITY.md 的“待做”逐项移植，按页面新建文件|按页面新建文件|待做|
 
 更新本表时只改自己模块那一行。
+
+路由统一由整合会话加到 `MainActivity.kt` 的 `App()`：模块会话只交出“路由前缀 + 要调用的 Composable”，不直接改 `App()`。接口函数照 `SeasonApi.kt` 写成 `internal fun Bili.xxx()` 放在各自的 `*Api.kt`，避免多人同时改 `Bili.kt`。原版 Flutter 代码在本 fork 的 `main` 分支，接口和字段以 `lib/http/*.dart`、`lib/pages/**` 为准。
 
 ## 已知风险（2026-12-14 这一轮）
 
