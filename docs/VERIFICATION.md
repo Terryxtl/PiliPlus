@@ -18,6 +18,39 @@ sha256sum "$apk"
 
 默认包名为 `com.example.piliplus.nativeapp`，minSdk 24、targetSdk 35。构建并存包需在 Gradle 命令中增加 `-PsideBySide=true`。调试密钥不入库，不同机器构建的签名和哈希可不同。
 
+## 0.4.0 离线缓存
+
+基线 `5c8bc3b7eb7780cab57a9eef41a6f15c3f47b682`，代码与测试 [6eaf2c8](https://github.com/Terryxtl/PiliPlus/commit/6eaf2c899f574a817eb3747e3d5d2e41b03359ea)。对照固定上游 `lib/pages/video/download_panel`、`lib/pages/download` 和 `lib/services/download`。保留 0.3.1 系统导入与本地播放器。
+
+```sh
+./gradlew -PsideBySide=true :app:testDebugUnitTest --tests '*Offline*'
+./gradlew -PsideBySide=true :app:assembleDebug :app:lintDebug
+./gradlew -PsideBySide=true :app:testDebugUnitTest --rerun
+ffmpeg -v error -xerror -i app/src/test/resources/player/16.mp4 -f null -
+```
+
+用本页上方的 APK 检查命令验证并存包。版本代码 5，包名 `com.example.piliplus.nativeapp.offlinepreview`，启动类 `com.example.piliplus.nativeapp.MainActivity`。证书 SHA-256 `afc66d3f9ab5a0879198f52a78a2e95cc4e66b8ecfca7b5d09f427a1a661989e` 与旧版不同。请独立安装，不能覆盖旧版，数据目录不共用。调试签名私钥未随包或源码分发。
+
+APK 共 18,774,821 字节，SHA-256 为 `f679030123a861e8010c8ce7104370f5132d88ca4393b06dcc1b750b5def6851`。APK v2 签名、16 KB ZIP 对齐、CRC 与 ELF 检查通过。仅 arm64-v8a 和 armeabi-v7a，两者各含 libandroidx.graphics.path.so 与 libsqliteJni.so。FFmpeg 完整解码测试样本通过。
+
+独立预览构建和 Lint 通过，0 错误、26 警告。新增提示涉及提取器 RESULT_CONTINUE 在循环内隐式继续，以及按实际可用空间而非可回收空间估算。测试和 Lint 并行运行时，既有画中画用例等待 READY 曾超过 8 秒。早期一轮按 BV 搜索后检查简介可见性也曾失败。未改这两个用例的断言或超时。单独强制重跑 46 项全部通过，0 错误、0 失败、0 跳过，其中 OfflineEntryTest 3 项、OfflineTest 6 项。随后同一源码合并运行三个 Gradle 任务成功。
+
+### 验收路径与边界
+
+所有新增测试使用 Robolectric API 35、内存拦截的游客接口与 CDN 响应、仓库合成样本，未登录或向公网请求媒体。真实运行队列、文件读写、断点请求构造、Media3 容器提取与本地播放源。播放器使用测试渲染器。
+
+|操作|本轮验证|
+|---|---|
+|首页 → 测试投稿 → 简介 → 缓存|无明确授权显示原因，不创建下载。获准时选 360P、加入当前分 P，检查等待 Wi-Fi、暂停、继续、取消与确认删除。|
+|空间和错误重试|模拟剩余 1 字节，在媒体请求前失败。恢复空间后模拟 HTTP 403，再手动重试完成。默认预留 32 MiB。|
+|我的 → 离线缓存 → 搜索 → 播放|断开模拟网络，按分集检索后打开 file URI，到达 READY、播放、暂停、跳到 2100 毫秒。关闭自动播放后重开验证精确续播，无新下载请求或在线历史。先保留再确认删除，核对缓存目录消失。|
+|排队与重启|重复入队去重。写入 1024 字节后阻塞读取，暂停或中断队列实例，在同一目录重新初始化。检查暂停保留、活动任务恢复、顺序、取消后启动下一项、进度和文件缺失反馈。|
+|网络与续传|模拟 Wi-Fi 丢失时停止，允许其他网络后继续并保留设置。重新请求权限，校验 Range、If-Range、强 ETag、206 的区间与长度。校验失败不拼接，200 全量响应从头覆盖。短读、损坏、授权撤回和 -352 均不能进入已完成。|
+
+仅支持普通游客投稿。详情必须返回数值 `rights.download = 1`，分集、受限标志及画质均需符合，单段地址限定 HTTPS 的 bilivideo.com 子域且须有大小。任务不保存媒体链接和 Cookie，无自动换源或权限回退。仅在进程存活期间执行，下一次启动重新读盘。未做 DASH 分轨、多段合并、独立音质、字幕弹幕下载、合集批量管理、缓存路径设置、后台服务和系统通知。
+
+本次 `adb devices` 无设备且无 KVM。未验证实际公网授权字段与 CDN 可用性、设备真实 Wi-Fi 切换、磁盘耗尽、系统杀进程或重启、真机离线解码、安装共存和双 ARM 同屏对照。下一步需在两种 ARM 设备用明确获准样本走上述路径，下载中强制停止后重新启动，进入飞行模式再验证回放和删除。
+
 ## 0.3.1 播放器
 
 - [应用源码 1e525b1](https://github.com/Terryxtl/PiliPlus/commit/1e525b1878b760ff20e16a69c8af571aae05ee60) 版本代码 4。并存包 `com.example.piliplus.nativeapp.preview`，启动类 `com.example.piliplus.nativeapp.MainActivity`，显示名“PiliPlus 测试”。共 18,211,721 字节，SHA-256 为 `f864fbfc461e3c7b56de5d7da35bc7a250bf40c044651cbba396cc4770e14925`。
@@ -89,5 +122,5 @@ Gradle 构建、Robolectric 测试和 Lint 成功。23 项测试全部通过，0
 
 1. 先在两台目标设备安装，用同一个公开视频核对原版与当前版的首页、搜索、分 P、横竖屏、记录与返回。拍摄对照图，记录每一步触控与网络结果。重点检查 Player.kt 中的音视频合流、分段进度、速度与横屏控制。Danmaku.kt 还需从 XML 普通弹幕补齐分段、高级弹幕、合并、屏蔽和互动。
 2. 在 Session.kt、Login.kt 和 AccountApi.kt 上补系统密钥失效、服务端会话轮换、跨设备确认、真实授权接口契约与网络中断测试。优先补齐在线稍后再看的初始状态和同步失败重查、分组与多账号。Online.kt 的账号数据和游客库分开，禁止自动上传既有本机记录。
-3. 从 Personal.kt 的 ShelfPage 和 Player.kt 的 LocalPlayer 扩展支持明确获准离线的媒体，补齐下载队列、清晰度与选集、暂停、恢复、删除和断网播放。只导入授权文件的现有路径不覆盖站内缓存。
+3. 在 OfflineQueue.kt 和 OfflineSource.kt 上核对明确获准的公网单文件、真机断点和进程恢复。继续对照原版分集管理、独立详情页及可用下载格式。
 4. 按逐屏表继续实现原生直播间、番剧及影视详情、动态互动与发布、消息、专栏、播放器附加工具、投屏、主题及完整设置。网页跳转不算原生验收通过。
