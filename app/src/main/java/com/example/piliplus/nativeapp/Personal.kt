@@ -87,7 +87,7 @@ fun EntryLine(entry: Entry, open: Open, remove: (() -> Unit)? = null) {
 }
 
 @Composable
-fun ShelfPage(shelf: Shelf, open: Open, back: () -> Unit) {
+fun ShelfPage(shelf: Shelf, open: Open, back: () -> Unit, startQueue: Boolean = false) {
     val app = LocalApp.current
     var filter by rememberSaveable { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
@@ -119,21 +119,23 @@ fun ShelfPage(shelf: Shelf, open: Open, back: () -> Unit) {
     Column {
         Heading(shelf.label, back) {
             if (local) TextButton({ launcher.launch(arrayOf("video/*")) }) { Text("导入视频") }
-            TextButton({ clear = true }) { Text("清空") }
+            TextButton({ clear = true }) { Text(if (local) "清空导入" else "清空") }
         }
-        if (local) Text("仅播放已授权的本地文件，移除不会删除原文件。", Modifier.padding(horizontal = 16.dp),
-            style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth().padding(12.dp),
             placeholder = { Text("搜索${shelf.label}") }, singleLine = true)
         Load(revision, { app.library.list(shelf) }) { entries ->
             val result = entries.filter { it.title.contains(filter, true) || it.by.contains(filter, true) }
+            if (local) {
+                OfflineShelf(startQueue, filter, result, open) { remove(it) }
+                return@Load
+            }
             LazyColumn {
                 if (result.isEmpty()) item { Text("暂无内容", Modifier.padding(22.dp)) }
                 items(result, key = { it.id }) { entry -> EntryLine(entry, open) { remove(entry.id) } }
             }
         }
     }
-    if (clear) AlertDialog({ clear = false }, title = { Text("清空本机${shelf.label}？") },
+    if (clear) AlertDialog({ clear = false }, title = { Text(if (local) "清空导入记录？原文件和下载的缓存会保留。" else "清空本机${shelf.label}？") },
         confirmButton = { TextButton({ clear = false; remove(null) }) { Text("确定") } },
         dismissButton = { TextButton({ clear = false }) { Text("取消") } })
 }
@@ -231,7 +233,7 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit) {
             app.prefs.edit().putInt("quality", quality).apply()
         }
         HorizontalDivider(Modifier.padding(16.dp))
-        ListItem({ Text("PiliPlus · 原生 Android 0.3.1") }, supportingContent = {
+        ListItem({ Text("PiliPlus · 原生 Android 0.4.0") }, supportingContent = {
             Text("GPLv3 · bggRGjQaUbCoE/PiliPlus\n基于 guozhigq/pilipala、orz12/PiliPalaX。仅用于学习与测试。")
         })
     }

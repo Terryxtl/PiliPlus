@@ -34,9 +34,15 @@ import java.io.IOException
 open class PiliApp : Application() {
     open val accounts by lazy { Accounts(AccountApi(), EncryptedVault(this)) }
 
+    internal open val offline by lazy {
+        val manager = getSystemService(android.net.ConnectivityManager::class.java)!!
+        OfflineQueue(filesDir.resolve("offline"), manager::allowedNetwork).apply { watch(manager) }
+    }
+
     override fun onCreate() {
         super.onCreate()
         writes.launch { accounts.restore() }
+        writes.launch { offline.changed() }
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -139,6 +145,8 @@ private fun App(app: PiliApp, initial: String?) {
                             screen.startsWith("account:") -> OnlineShelf(Shelf.valueOf(screen.substringAfter(':')), open, back)
                             screen.startsWith("shelf:") -> ShelfPage(Shelf.valueOf(screen.substringAfter(':')), open, back)
                             screen.startsWith("user:") -> Member(screen.substringAfter(':'), open, back)
+                            screen == "downloads" -> ShelfPage(Shelf.LOCAL, open, back, startQueue = true)
+                            screen.startsWith("cache:") -> LocalPlayer(screen, back)
                             screen.startsWith("content:") -> LocalPlayer(screen, back)
                             else -> Video(screen, open, back)
                         }

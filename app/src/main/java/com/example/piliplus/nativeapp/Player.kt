@@ -91,7 +91,8 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                         if (item.mid.isNotBlank()) TextButton({ open("user:" + item.mid) }) { Text(item.by + "  ›") }
                         val active = signedIn()
                         if (active != null) key(active) { RemoteActions(active, detail) }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CacheButton(detail, index, open)
                             Toggle(Shelf.FAVORITE, item, if (active == null) "收藏" else "本机收藏")
                             Toggle(Shelf.LATER, item, if (active == null) "稍后再看" else "本机稍后再看")
                         }
@@ -117,8 +118,14 @@ fun LocalPlayer(uri: String, back: () -> Unit) {
     BackHandler(full) { full = false }
     Column {
         if (!full && !pip) Heading("本地视频", back)
-        Load(uri, { app.resumePosition(Shelf.LOCAL, uri) }) { position ->
-            Playback(Stream(listOf(uri), null, 0, emptyList()), null, position, null, full, { full = !full })
+        val cacheKey = uri.takeIf { it.startsWith("cache:") }?.substringAfter(':')
+        Load(uri, {
+            if (cacheKey == null) uri to app.resumePosition(Shelf.LOCAL, uri)
+            else app.offline.playback(cacheKey)
+        }) { (source, saved) ->
+            val position = if (app.prefs.getBoolean("resume", true) && !app.prefs.getBoolean("private", false)) saved else 0L
+            Playback(Stream(listOf(source), null, 0, emptyList()), null, position, null, full,
+                { full = !full }, cacheKey = cacheKey)
         }
     }
 }
@@ -132,7 +139,8 @@ internal suspend fun PiliApp.resumePosition(shelf: Shelf, id: String): Long {
 @Composable
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, full: Boolean,
-                     fullscreen: () -> Unit, previous: (() -> Unit)? = null, next: (() -> Unit)? = null) {
+                     fullscreen: () -> Unit, previous: (() -> Unit)? = null, next: (() -> Unit)? = null,
+                     cacheKey: String? = null) {
     val app = LocalApp.current
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -196,7 +204,8 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
             val ended = player.playbackState == Player.STATE_ENDED
             val offset = if (ended) 0L else player.currentPosition.coerceAtLeast(0)
             if (item == null) {
-                app.writes.launch { app.library.updateLocalPosition(stream.urls.first(), offset) }
+                if (cacheKey != null) app.offline.position(cacheKey, offset)
+                else app.writes.launch { app.library.updateLocalPosition(stream.urls.first(), offset) }
                 return
             }
             if (owner == null) {
