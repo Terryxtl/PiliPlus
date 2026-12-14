@@ -4,6 +4,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import okhttp3.FormBody
 import okhttp3.Request
+import androidx.compose.ui.semantics.SemanticsActions
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -49,7 +50,8 @@ class SignedEntryTest {
         rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
         return rule.onNodeWithText(text)
     }
-    private fun click(text: String) { shown(text).performClick() }
+    // Semantic click: the 我的 page has grown, so rows can sit below the test window.
+    private fun click(text: String) { shown(text).performSemanticsAction(SemanticsActions.OnClick) }
 
     @Test fun foldersToDetailAndSaveMembershipDiff() {
         click("我的")

@@ -299,7 +299,10 @@ class RelationsGuestTest {
         see("粉丝甲")
         assertTrue(rule.onAllNodesWithText("移除").fetchSemanticsNodes().isEmpty())
         rule.onNodeWithText("加载更多").performSemanticsAction(SemanticsActions.OnClick)
-        rule.waitUntil(UI_WAIT) { app.calls.any { "/relation/fans?" in it && "pn=2" in it } }
+        try { rule.waitUntil(UI_WAIT) { app.calls.any { "/relation/fans?" in it && "pn=2" in it } } }
+        catch (e: ComposeTimeoutException) {
+            throw AssertionError("No second page. Calls: ${app.calls} " + rule.onRoot().printToString(), e)
+        }
     }
 
     @Test fun sharedFollowingsNeedSignIn() {
