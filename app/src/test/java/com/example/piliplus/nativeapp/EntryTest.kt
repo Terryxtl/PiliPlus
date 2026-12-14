@@ -70,4 +70,28 @@ class EntryTest {
         see("视频简介内容")
         see("重试")
     }
+
+    @Test fun settingsAndOfflineEntry() {
+        rule.onNodeWithText("我的").performClick()
+        rule.onNodeWithContentDescription("打开设置").performClick()
+        rule.onNodeWithText("暗色").performClick()
+        rule.onNodeWithText("暗色").assertIsSelected()
+        rule.onNodeWithContentDescription("返回").performClick()
+        rule.onNodeWithText("离线缓存").performClick()
+        see("导入视频")
+        see("暂无内容")
+        rule.onNodeWithContentDescription("返回").performClick()
+        rule.onNodeWithContentDescription("打开设置").performClick()
+        rule.onNodeWithText("暗色").assertIsSelected()
+    }
+
+    @Test fun weeklyFailureAndSwipeBackToFeed() {
+        rule.onNodeWithText("热门").performClick()
+        rule.onNodeWithText("每周必看").performClick()
+        see("重试")
+        rule.onNodeWithText("重试").performClick()
+        see("重试")
+        rule.onRoot().performTouchInput { swipeRight() }
+        see("测试投稿")
+    }
 }

@@ -1,6 +1,6 @@
 # PiliPlus · 原生 Android 移植中
 
-此分支尚未达到原版功能或视觉对等。详见[逐屏验收矩阵](docs/PARITY.md)。仅供学习与测试。
+此分支尚未达到原版功能或视觉对等。详见[逐屏验收矩阵](docs/PARITY.md)和[测试与缺口](docs/VERIFICATION.md)。仅供学习与测试。
 
 2026-12-14 从 [bggRGjQaUbCoE/PiliPlus 的 cc14046](https://github.com/bggRGjQaUbCoE/PiliPlus/tree/cc14046fe1af6a1722e3929fa44e835d1a82ef5e) 开始重写。保留原启动图标、[GPLv3](LICENSE)、[中英文声明与作者致谢](docs/notices/upstream.md)及[上游组件声明](docs/notices)。感谢 guozhigq/pilipala、orz12/PiliPalaX、PiliPlus 作者和所有贡献者。本分支采用 Kotlin、Jetpack Compose、Media3、OkHttp 和 AndroidX SQLite，未包含原账号管理器或着色器。
 
