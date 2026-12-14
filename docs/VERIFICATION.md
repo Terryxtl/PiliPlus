@@ -18,6 +18,51 @@ sha256sum "$apk"
 
 默认包名为 `com.example.piliplus.nativeapp`，minSdk 24、targetSdk 35。构建并存包需在 Gradle 命令中增加 `-PsideBySide=true`。调试密钥不入库，不同机器构建的签名和哈希可不同。
 
+## 0.5.0 直播与剧集
+
+从 `db69ce6d818c957fea0794a92f9e827fcecafccf` 串行接力。应用源码止于 [8774a69](https://github.com/Terryxtl/PiliPlus/commit/8774a690cc6672dc11d6b94741ed5167209956b2)，[57860da](https://github.com/Terryxtl/PiliPlus/commit/57860dae29bf429c5249fb9580917b90b2013358) 仅增强 ELF 检查。对照固定上游的 `lib/pages/live`、`live_area`、`live_area_detail/child`、`live_room`、`pgc`、`video/introduction/pgc`、`fav/pgc` 与 `lib/http/{live,search,video}.dart`。按原生游客路径实现，本轮只对直播和剧集使用游客请求，未修改账号或私信。
+
+```sh
+./gradlew -PsideBySide=true :app:testDebugUnitTest --tests '*LiveEntryTest' --tests '*SeasonEntryTest'
+./gradlew -PsideBySide=true :app:assembleDebug :app:lintDebug
+./gradlew -PsideBySide=true :app:testDebugUnitTest --rerun
+ffmpeg -v error -xerror -i app/src/test/resources/player/live.ts -f null -
+# 可选的游客元数据检查。独立执行，既不获取媒体也不作为单测通过依据。
+./gradlew -PsideBySide=true -I tools/guest-probe.gradle :app:testDebugUnitTest --tests '*ContentProbe'
+```
+
+### 安装与验证
+
+版本代码 6，独立包 `com.example.piliplus.nativeapp.livepreview`，显示名“PiliPlus 直播预览”，启动类 `com.example.piliplus.nativeapp.MainActivity`。本工作区未找到 0.4.0 的原签名密钥。本轮调试证书 SHA-256 为 `62edc4a2f6791cbc20a8dc883da899bf06c3d6b6d43c1660dda7d8962b0e9889`，与 0.4.0 记录的 `afc66d3f…1989e` 不同。不能覆盖 0.4.0 或共享旧记录，无须卸载旧包。只分发 APK 与源码，未导出私钥。
+
+APK 共 18,457,597 字节，SHA-256 为 `1bb85372e11c4a844c1eaa3d29e7d8d0c80c7d89dfc59f024ffc8d9353358b3f`。使用本页顶部命令复核。APK v2 签名及 CRC 检查通过。两个对齐检查各自独立。
+
+- `zipalign -c -P 16 4` 检查 ZIP 内条目偏移。
+- `tools/check_apk.py` 检查 APK 内全部 .so 的 ELF 类别、架构和每个 PT_LOAD 的 p_align 与 p_offset、p_vaddr 同余关系。两个架构各含 libandroidx.graphics.path.so 和 libsqliteJni.so，合计 10 个 PT_LOAD，均为 0x4000。两种架构的 SQLite 库另在内存中将一个段的 p_align 改为 4096，脚本均拒绝。
+
+预览包构建成功，Lint 0 错误、29 警告，包括未验证的外部 App Links、依赖版本、画中画和存储建议。构建工具保留了上游两个 .so 的原始符号。新增 9 项先单独通过，再单独强制运行完整套件，12 个测试类共 55 项通过，0 失败、0 错误、0 跳过。测试清单与媒体均只在测试源集，不随 APK 分发。
+
+基线本机复跑曾有一次 EntryTest 的视频简介不可见，原 46 项的断言和超时均未改动。开发阶段暴露了模拟 403 导致的额外请求、重试时过早检查旧播放器、窄视口的分页项不可见和切季后空态等待超时。显式禁止媒体自动重试与换源，新用例采用 411 × 850 dp 视口，等待替换播放器并检查释放，切季另断言请求和新标题。原有视频简介和新增用例最终均通过，较小视口的布局仍需设备复核。
+
+### 从应用入口验证的范围
+
+Robolectric API 35 从 MainActivity 启动，拦截游客元数据和媒体请求。直播使用 Media3 HLS 解析合成清单及 MPEG-TS，剧集使用本地合成 MP4。播放器使用测试渲染器。样本由 `tools/make-player-fixtures.sh` 生成，直播 TS 通过 FFmpeg 完整解码。
+
+|操作|模拟结果和边界|
+|---|---|
+|首页 → 直播 → 直播分区 → 竞速|选择子分区、核对父子 ID、请求下一页并按房间号去重，进房再返回保留分区。推荐接口 -352、空列表均有提示和手动重试。加载详情中返回会中断测试请求，没有后续播放请求。|
+|房间详情 → 播放、暂停 → 切线路和高清|合成 HLS 达到 READY，检查媒体请求路径、选中项和暂停状态。画质以实际响应为准，切画质恢复该响应的第一条线路。只接受 HTTPS 的指定 bilivideo 子域和 AVC，未实测 FLV 或 fMP4。|
+|直播间 → 弹幕、下播|读取近期文字快照，前台每 15 秒刷新，可关开。手动刷新或前台每 45 秒复查发现下播时释放播放器，移除弹幕和播放选项。另从搜索结果进房，用模拟时钟触发复查。未接实时 WebSocket、发送、礼物、醒目留言或屏蔽。|
+|搜索 → 直播间链接 → CDN 拒绝|HTTP 403 只请求一次，不自动换线。测试服务恢复后点重试，确认旧播放器释放、新播放器就绪。|
+|首页 → 番剧、影视，搜索 → 影视、ep 链接|切季、空分集、返回、倒序、花絮选集、模拟单段播放、切集释放，拒绝状态与分集不匹配检查。受限分集不发播放请求。未提供在线追剧、时间表、自动连播、跳片头尾或受保护内容播放。|
+|剧集详情 → 本机追番追剧 → 我的 → 追番追剧|本机 SQLite 列表添加、重开与取消，和原有收藏分开。无账号写入。|
+
+### 公网与设备边界
+
+正常游客请求中，直播推荐 getUserRecommend 返回 HTTP 200、业务码 -352，未绕过。另用 ContentProbe 经过应用 Bili 的公开接口读取到 12 个直播父分区、番剧与影视索引各 20 条，ss835 正片目录 11 集。该季权限字段含试看标记，未获取其媒体。未验证公网子分区房间列表、房间详情、线路、弹幕、实际直播或剧集播放。
+
+未使用真实账号。没有连接 adb 设备或 KVM。未实测安装、升级或共存、设备解码、断网恢复、长时间直播、后台系统行为、双 ARM 实机布局、旋转及与原版同屏对照。服务拒绝只显示当前限制，不通过其他接口尝试获取同一受限内容。
+
 ## 0.4.0 离线缓存
 
 基线 `5c8bc3b7eb7780cab57a9eef41a6f15c3f47b682`，代码与测试 [6eaf2c8](https://github.com/Terryxtl/PiliPlus/commit/6eaf2c899f574a817eb3747e3d5d2e41b03359ea)。对照固定上游 `lib/pages/video/download_panel`、`lib/pages/download` 和 `lib/services/download`。保留 0.3.1 系统导入与本地播放器。
@@ -123,4 +168,4 @@ Gradle 构建、Robolectric 测试和 Lint 成功。23 项测试全部通过，0
 1. 先在两台目标设备安装，用同一个公开视频核对原版与当前版的首页、搜索、分 P、横竖屏、记录与返回。拍摄对照图，记录每一步触控与网络结果。重点检查 Player.kt 中的音视频合流、分段进度、速度与横屏控制。Danmaku.kt 还需从 XML 普通弹幕补齐分段、高级弹幕、合并、屏蔽和互动。
 2. 在 Session.kt、Login.kt 和 AccountApi.kt 上补系统密钥失效、服务端会话轮换、跨设备确认、真实授权接口契约与网络中断测试。优先补齐在线稍后再看的初始状态和同步失败重查、分组与多账号。Online.kt 的账号数据和游客库分开，禁止自动上传既有本机记录。
 3. 在 OfflineQueue.kt 和 OfflineSource.kt 上核对明确获准的公网单文件、真机断点和进程恢复。继续对照原版分集管理、独立详情页及可用下载格式。
-4. 按逐屏表继续实现原生直播间、番剧及影视详情、动态互动与发布、消息、专栏、播放器附加工具、投屏、主题及完整设置。网页跳转不算原生验收通过。
+4. 按逐屏表核实游客直播间与剧集播放、补齐实时弹幕、在线追剧及时间表。继续对照动态互动与发布、消息、专栏、播放器附加工具、投屏、主题及完整设置。网页跳转不算原生验收通过。

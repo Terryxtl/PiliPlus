@@ -16,13 +16,19 @@ adb shell am start -n com.example.piliplus.nativeapp/.MainActivity
 
 Android 7.0 及以上。单个 APK 限定 arm64-v8a 与 armeabi-v7a。使用独立包名以便与原版并存，不读取原版数据。Debug 签名仅用于开发。
 
-本轮签名不同，不能覆盖安装旧版本。可构建独立的“PiliPlus 缓存预览”，与旧正式包和 0.3.1 测试包的数据隔离。不要卸载旧版或传输签名私钥。
+本轮签名不同，不能覆盖安装旧版本。可构建独立的“PiliPlus 直播预览”，与旧默认包、0.3.1 测试包和 0.4.0 缓存预览包的数据隔离。不要卸载旧版或传输签名私钥。
 
 ```sh
 ./gradlew -PsideBySide=true :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 adb install app/build/outputs/apk/debug/app-debug.apk
-adb shell am start -n com.example.piliplus.nativeapp.offlinepreview/com.example.piliplus.nativeapp.MainActivity
+adb shell am start -n com.example.piliplus.nativeapp.livepreview/com.example.piliplus.nativeapp.MainActivity
 ```
+
+## 0.5.0 直播与剧集预览
+
+首页 → 直播，可选推荐直播或直播分区，按父、子分区看房间。搜索页也可选择直播间或输入完整直播间链接。进房后能手动切换服务返回的 AVC 线路与画质，近期文字弹幕在前台每 15 秒更新。下播后点“刷新房间”复查。游客推荐接口曾返回 -352，错误时保留提示，不自动换源。
+
+从首页或搜索进入番剧、影视，也可输入 ss 号或 ep 号。详情中切换季、分组、选集或倒序。点“本机追番追剧”后，在“我的 → 追番追剧”查看和移除。订阅不上传。仅在明确允许公开播放的分集提供“播放本集”，现阶段只支持单段普通视频。直播和剧集播放均只用合成样本做过入口测试。
 
 ## 0.4.0 离线缓存预览
 
@@ -44,5 +50,5 @@ adb shell am start -n com.example.piliplus.nativeapp.offlinepreview/com.example.
 
 - 登录后，“我的”分别显示在线关注、收藏、历史、稍后再看和本机资料。原本机列表不会自动上传。在线记录没有离线镜像。搜索历史与手动加入的本机条目仍归此设备，退出不会删除它们。
 - 视频简介中点“在线收藏”更改收藏夹，点“在线稍后再看”并确认后提交。在线历史的播放进度上报默认关闭，开关仅在本次会话有效，无痕模式禁止上报。开启后，开始播放、间隔约 30 秒、暂停与离开播放页时按进度变化提交。同步发生错误后开关会关闭。
-- 登录后“动态”显示在线内容，游客模式读取本机关注用户的公开动态。直播、番剧、影视、专栏详情、非视频动态原文及消息中心仍跳转浏览器。0.2.0 的离线页仅支持系统选择器导入的视频。
+- 登录后“动态”显示在线内容，游客模式读取本机关注用户的公开动态。专栏详情、非视频动态原文及消息中心仍跳转浏览器。0.2.0 的离线页仅支持系统选择器导入的视频。
 - [会话设计与验证边界](docs/ACCOUNTS.md)列出测试覆盖、异常处理和剩余风险。APK 不含账号、登录二维码或调试签名私钥。
