@@ -119,42 +119,54 @@ private fun App(app: PiliApp, initial: String?) {
     BackHandler(stack.isNotEmpty() || root != 0, back)
     CompositionLocalProvider(LocalApp provides app) {
         MaterialTheme(colorScheme = colors) {
+            val layout = rememberWindowLayout()
+            val tabs = listOf("首页" to Icons.Default.Home, "动态" to Icons.Default.Refresh, "我的" to Icons.Default.Person)
             Scaffold(bottomBar = {
-                if (screen == null) NavigationBar {
-                    listOf("首页" to Icons.Default.Home, "动态" to Icons.Default.Refresh, "我的" to Icons.Default.Person)
-                        .forEachIndexed { i, (name, icon) ->
-                            NavigationBarItem(selected = root == i, onClick = { root = i },
-                                icon = { Icon(icon, null) }, label = { Text(name) })
-                        }
+                if (screen == null && !layout.rail) NavigationBar {
+                    tabs.forEachIndexed { i, (name, icon) ->
+                        NavigationBarItem(selected = root == i, onClick = { root = i },
+                            icon = { Icon(icon, null) }, label = { Text(name) })
+                    }
                 }
             }) { padding ->
-                Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-                    holder.SaveableStateProvider(stateKey) {
-                        when {
-                            screen == null -> when (root) {
-                                0 -> Home(open)
-                                1 -> Updates(open)
-                                else -> Mine(open)
+                Row(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+                    // Wide windows keep the top-level destinations in a rail beside the content.
+                    if (screen == null && layout.rail) NavigationRail {
+                        Spacer(Modifier.weight(1f))
+                        tabs.forEachIndexed { i, (name, icon) ->
+                            NavigationRailItem(selected = root == i, onClick = { root = i },
+                                icon = { Icon(icon, null) }, label = { Text(name) })
+                        }
+                        Spacer(Modifier.weight(1f))
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight().imePadding()) {
+                        holder.SaveableStateProvider(stateKey) {
+                            when {
+                                screen == null -> when (root) {
+                                    0 -> Home(open)
+                                    1 -> Updates(open)
+                                    else -> Mine(open)
+                                }
+                                screen.startsWith("ss:") || screen.startsWith("ep:") -> SeasonPage(screen, open, back)
+                                screen.startsWith("live:") -> LiveRoom(screen.substringAfter(':').toLong(), open, back)
+                                screen == "search" -> Search(open, back)
+                                screen == "login" -> Login(back)
+                                screen == "accounts" -> ManageAccounts(open, back)
+                                screen == "messages" -> Messages(open, back)
+                                screen == "following" -> Following(open, back)
+                                screen == "profile" -> Column { Heading("个人中心", back); Mine(open) }
+                                screen == "settings" -> Settings(mode, {
+                                    mode = it
+                                    app.prefs.edit().putInt("theme", it).apply()
+                                }, back)
+                                screen.startsWith("account:") -> OnlineShelf(Shelf.valueOf(screen.substringAfter(':')), open, back)
+                                screen.startsWith("shelf:") -> ShelfPage(Shelf.valueOf(screen.substringAfter(':')), open, back)
+                                screen.startsWith("user:") -> Member(screen.substringAfter(':'), open, back)
+                                screen == "downloads" -> ShelfPage(Shelf.LOCAL, open, back, startQueue = true)
+                                screen.startsWith("cache:") -> LocalPlayer(screen, back)
+                                screen.startsWith("content:") -> LocalPlayer(screen, back)
+                                else -> Video(screen, open, back)
                             }
-                            screen.startsWith("ss:") || screen.startsWith("ep:") -> SeasonPage(screen, open, back)
-                            screen.startsWith("live:") -> LiveRoom(screen.substringAfter(':').toLong(), open, back)
-                            screen == "search" -> Search(open, back)
-                            screen == "login" -> Login(back)
-                            screen == "accounts" -> ManageAccounts(open, back)
-                            screen == "messages" -> Messages(open, back)
-                            screen == "following" -> Following(open, back)
-                            screen == "profile" -> Column { Heading("个人中心", back); Mine(open) }
-                            screen == "settings" -> Settings(mode, {
-                                mode = it
-                                app.prefs.edit().putInt("theme", it).apply()
-                            }, back)
-                            screen.startsWith("account:") -> OnlineShelf(Shelf.valueOf(screen.substringAfter(':')), open, back)
-                            screen.startsWith("shelf:") -> ShelfPage(Shelf.valueOf(screen.substringAfter(':')), open, back)
-                            screen.startsWith("user:") -> Member(screen.substringAfter(':'), open, back)
-                            screen == "downloads" -> ShelfPage(Shelf.LOCAL, open, back, startQueue = true)
-                            screen.startsWith("cache:") -> LocalPlayer(screen, back)
-                            screen.startsWith("content:") -> LocalPlayer(screen, back)
-                            else -> Video(screen, open, back)
                         }
                     }
                 }
