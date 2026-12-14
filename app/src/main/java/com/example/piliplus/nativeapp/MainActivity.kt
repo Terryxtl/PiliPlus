@@ -230,13 +230,18 @@ fun <T : Any> Load(id: Any, fetch: suspend () -> T, content: @Composable (T) -> 
 fun Home(open: Open) {
     val api = LocalApp.current.api
     val scope = rememberCoroutineScope()
+    val layout = rememberWindowLayout()
+    val cell = feedCell(layout)
     var zone by rememberSaveable { mutableIntStateOf(0) }
     val names = listOf("直播", "推荐", "热门", "分区", "番剧", "影视")
     val pager = rememberPagerState(initialPage = 1) { names.size }
     val zones = mapOf("全站" to 0, "动画" to 1, "音乐" to 3, "游戏" to 4, "科技" to 188, "生活" to 160, "知识" to 36)
     Column {
         Row(Modifier.padding(start = 14.dp, top = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(onClick = { open("search") }, modifier = Modifier.weight(1f), shape = CircleShape,
+            // On wide windows the pill keeps a phone-like width at the start; the buttons stay at the end.
+            val pill = if (layout.rail) Modifier.weight(1f).wrapContentWidth(Alignment.Start)
+                .widthIn(max = 560.dp).fillMaxWidth() else Modifier.weight(1f)
+            Surface(onClick = { open("search") }, modifier = pill, shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceVariant) {
                 Row(Modifier.padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Search, null)
@@ -246,23 +251,26 @@ fun Home(open: Open) {
             MailButton(open)
             IconButton({ open("profile") }) { Icon(Icons.Default.AccountCircle, "个人中心") }
         }
-        TabRow(pager.currentPage, divider = {}) {
+        val tabs: @Composable () -> Unit = {
             names.forEachIndexed { i, name ->
                 Tab(i == pager.currentPage, { scope.launch { pager.animateScrollToPage(i) } }) {
                     Text(name, Modifier.padding(vertical = 12.dp), maxLines = 1)
                 }
             }
         }
+        // Six short labels spread over a tablet's width read poorly, so wide windows start-align them.
+        if (layout.rail) ScrollableTabRow(pager.currentPage, edgePadding = 14.dp, divider = {}, tabs = tabs)
+        else TabRow(pager.currentPage, divider = {}, tabs = tabs)
         HorizontalPager(pager, Modifier.weight(1f)) { section ->
             Column(Modifier.fillMaxSize()) {
                 if (section == 3) Choices(zones.keys.toList(), zone) { zone = it }
                 val label = names[section]
                 if (label == "直播") LiveHome(open)
                 else if (label == "番剧" || label == "影视") {
-                    Feed(label, open) { page -> api.guest { feed(label, page, 0) } }
+                    Feed(label, open, cell = cell) { page -> api.guest { feed(label, page, 0) } }
                 }
                 else if (label == "热门") Hot(open)
-                else Feed(label to zone, open, section != 3) { page -> api.feed(label, page, zones.values.elementAt(zone)) }
+                else Feed(label to zone, open, section != 3, cell) { page -> api.feed(label, page, zones.values.elementAt(zone)) }
             }
         }
     }
@@ -271,10 +279,11 @@ fun Home(open: Open) {
 @Composable
 private fun Hot(open: Open) {
     val api = LocalApp.current.api
+    val cell = feedCell(rememberWindowLayout())
     var tab by rememberSaveable { mutableIntStateOf(0) }
     Choices(listOf("综合热门", "每周必看", "入站必刷"), tab) { tab = it }
     when (tab) {
-        0 -> Feed("popular", open) { api.feed("热门", it, 0) }
+        0 -> Feed("popular", open, cell = cell) { api.feed("热门", it, 0) }
         1 -> Load("weekly", { api.weekly() }) { weeks ->
             var index by rememberSaveable { mutableIntStateOf(0) }
             val current = weeks.getOrNull(index)
@@ -284,9 +293,9 @@ private fun Hot(open: Open) {
                     items(weeks.size) { i -> FilterChip(index == i, { index = i }, { Text("第${weeks[i].first}期") }) }
                 }
                 Text(current.second, Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.bodySmall)
-                Feed(current.first, open, false) { api.weeklyVideos(current.first) }
+                Feed(current.first, open, false, cell) { api.weeklyVideos(current.first) }
             }
         }
-        else -> Feed("classics", open) { api.classics(it) }
+        else -> Feed("classics", open, cell = cell) { api.classics(it) }
     }
 }

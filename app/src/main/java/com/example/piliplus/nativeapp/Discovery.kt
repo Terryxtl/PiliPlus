@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.*
@@ -63,9 +64,12 @@ fun Cover(entry: Entry, open: Open) {
     }
 }
 
+/** Minimum cover width for feed grids: a little larger on expanded windows, unchanged elsewhere. */
+fun feedCell(layout: WindowLayout): Dp = if (layout.width == WidthClass.EXPANDED) 180.dp else 150.dp
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Feed(id: Any, open: Open, paginate: Boolean = true, fetch: suspend (Int) -> List<Entry>) {
+fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.dp, fetch: suspend (Int) -> List<Entry>) {
     var refresh by remember { mutableIntStateOf(0) }
     key(id, refresh) {
         var entries by remember { mutableStateOf(emptyList<Entry>()) }
@@ -88,7 +92,7 @@ fun Feed(id: Any, open: Open, paginate: Boolean = true, fetch: suspend (Int) -> 
         // Capture the same immutable list for both the grid count and cell lookup.
         val visibleEntries = entries
         PullToRefreshBox(loading && page == 1 && refresh > 0, { refresh++ }, Modifier.fillMaxSize()) {
-            LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(7.dp)) {
+            LazyVerticalGrid(GridCells.Adaptive(cell), Modifier.fillMaxSize(), contentPadding = PaddingValues(7.dp)) {
                 items(visibleEntries, key = { it.id }) { Cover(it, open) }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     when {
@@ -108,6 +112,7 @@ fun Feed(id: Any, open: Open, paginate: Boolean = true, fetch: suspend (Int) -> 
 fun Search(open: Open, back: () -> Unit) {
     val app = LocalApp.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val layout = rememberWindowLayout()
     var input by rememberSaveable { mutableStateOf("") }
     var term by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableIntStateOf(0) }
@@ -121,8 +126,11 @@ fun Search(open: Open, back: () -> Unit) {
         if (text.isEmpty()) return
         keyboard?.hide()
         input = text
+        // The wide layout keeps the history visible beside the results, so reload it after the write.
+        val reload = layout.twoPane
         if (!app.prefs.getBoolean("private", false)) app.writes.launch {
             app.library.put(Shelf.QUERY, Entry(text, text))
+            if (reload) withContext(Dispatchers.Main) { revision++ }
         }
         val id = contentRoute(text)
         if (id != null) open(id) else term = text
@@ -148,14 +156,15 @@ fun Search(open: Open, back: () -> Unit) {
             val text = input.trim()
             hints = withContext(Dispatchers.IO) { runCatching { app.api.suggestions(text) }.getOrDefault(emptyList()) }
         }
-        if (hints.isNotEmpty()) {
-            LazyColumn {
+        val suggestions: @Composable (Modifier) -> Unit = { modifier ->
+            LazyColumn(modifier) {
                 items(hints) { hint ->
                     ListItem({ Text(hint) }, Modifier.clickable { submit(hint) }, leadingContent = { Icon(Icons.Default.Search, null) })
                 }
             }
-        } else if (term.isEmpty()) {
-            LazyColumn(Modifier.padding(horizontal = 16.dp)) {
+        }
+        val discover: @Composable (Modifier) -> Unit = { modifier ->
+            LazyColumn(modifier.padding(horizontal = 16.dp)) {
                 item {
                     Heading("搜索历史") {
                         TextButton({ app.writes.launch {
@@ -179,7 +188,8 @@ fun Search(open: Open, back: () -> Unit) {
                     }
                 }
             }
-        } else {
+        }
+        val results: @Composable () -> Unit = {
             Choices(types.keys.toList(), category) { category = it }
             if (category == 0) {
                 Choices(listOf("综合排序", "最多播放", "最新发布", "最多收藏"), order) { order = it }
@@ -187,10 +197,24 @@ fun Search(open: Open, back: () -> Unit) {
             }
             val type = types.values.elementAt(category)
             val sort = if (category == 0) listOf("", "click", "pubdate", "stow")[order] else ""
-            Feed(listOf(term, category, order, duration), open) {
+            Feed(listOf(term, category, order, duration), open, cell = feedCell(layout)) {
                 val page = it
                 app.api.guest { search(term, type, page, sort, if (category == 0) duration else 0) }
             }
         }
+        if (layout.twoPane) {
+            // History and trending stay on the left (suggestions take their place while typing); results fill the right.
+            TwoPane(layout, primaryWeight = .36f, primary = { modifier ->
+                if (hints.isNotEmpty()) suggestions(modifier) else discover(modifier)
+            }) { modifier ->
+                Column(modifier) {
+                    if (term.isEmpty()) Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text("输入关键词或从左侧选择开始搜索", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else results()
+                }
+            }
+        } else if (hints.isNotEmpty()) suggestions(Modifier)
+        else if (term.isEmpty()) discover(Modifier)
+        else results()
     }
 }

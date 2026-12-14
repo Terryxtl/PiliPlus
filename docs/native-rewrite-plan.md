@@ -23,7 +23,7 @@
 |W1 视频页|宽屏左播放器右简介/评论/相关；本地播放器；剧集详情两栏|`Player.kt`（`Video`、`LocalPlayer`、`Comments`）、`Season.kt`|完成，待编译与真机验证（2026-12-14）|
 |W2 直播间|宽屏左播放器右近期弹幕与房间信息；直播首页分区|`Live.kt`|完成，待编译与真机验证（2026-12-14）|
 |W3 列表与设置页|消息中心列表-详情两栏；我的、设置、账号、关注、本机与在线收藏、离线缓存、登录页限宽或两栏|`Messages.kt`、`Personal.kt`、`Online.kt`、`Social.kt`、`Login.kt`、`OfflineShelf.kt`|完成，待编译与真机验证（2026-12-14）|
-|W4 首页与搜索|首页顶栏在宽屏的排布；搜索页宽屏左历史热搜、右结果|`MainActivity.kt` 的 `Home`/`Hot`、`Discovery.kt`|待做|
+|W4 首页与搜索|首页顶栏在宽屏的排布；搜索页宽屏左历史热搜、右结果|`MainActivity.kt` 的 `Home`/`Hot`、`Discovery.kt`|完成，待编译与真机验证（2026-12-14）|
 |F 功能补齐|按 PARITY.md 的“待做”逐项移植（专栏、动态详情、评论交互、弹幕屏蔽、设置项等）|按页面新建文件|待做|
 
 更新本表时只改自己模块那一行。
@@ -31,7 +31,7 @@
 ## 已知风险（2026-12-14 这一轮）
 
 - W1–W3 是在没有 Android SDK 的环境里写的，尚未编译，也没跑过测试。接手时先跑一遍 `./gradlew :app:assembleDebug :app:testDebugUnitTest`，修掉编译错误再继续。
-- 新增的宽屏测试 `WideVideoTest.kt`、`WideLiveTest.kt`、`WideListsTest.kt` 用 `w1280dp-h800dp-land`，依赖首页“直播”标签、侧边栏“我的”和“消息中心”按钮的文字。
+- 新增的宽屏测试 `WideVideoTest.kt`、`WideLiveTest.kt`、`WideListsTest.kt`、`WideHomeTest.kt` 用 `w1280dp-h800dp-land`，依赖首页“直播”标签、侧边栏“我的”和“消息中心”按钮的文字。
 - 视频页和剧集页用 `movableContentOf` 在两种布局间移动播放器，旋转时不重建 ExoPlayer。真机上若有问题，可退回普通分支（代价是旋转时播放器重建）。
 - 消息中心和在线收藏的选中项用 `remember` 保存，只在 Activity 不重建时保留。
 
