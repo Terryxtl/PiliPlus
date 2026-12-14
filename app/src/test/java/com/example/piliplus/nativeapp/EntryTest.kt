@@ -32,8 +32,14 @@ class EntryTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
 
     private fun see(text: String) {
-        rule.waitUntil(6000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
-        if (text == "视频简介内容") rule.onNodeWithText(text).performScrollTo()
+        // The rejected stream replaces the progress bar above the description.
+        // Wait for that final layout before scrolling the smaller viewport.
+        val description = text == "视频简介内容"
+        rule.waitUntil(6000) {
+            rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() &&
+                (!description || rule.onAllNodesWithText("重试").fetchSemanticsNodes().isNotEmpty())
+        }
+        if (description) rule.onNodeWithText(text).performScrollTo()
         rule.onNodeWithText(text).assertIsDisplayed()
     }
 
