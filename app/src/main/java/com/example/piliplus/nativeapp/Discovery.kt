@@ -1,0 +1,171 @@
+package com.example.piliplus.nativeapp
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.*
+
+@Composable
+fun Cover(entry: Entry, open: Open) {
+    val app = LocalApp.current
+    var menu by remember { mutableStateOf(false) }
+    Column(Modifier.clickable { open(entry.id) }.padding(5.dp)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1.65f).clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)) {
+            AsyncImage(entry.image, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        }
+        Text(entry.title, Modifier.padding(top = 5.dp, start = 2.dp), minLines = 2, maxLines = 2,
+            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(entry.by, Modifier.weight(1f).padding(start = 2.dp), maxLines = 1,
+                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (videoId(entry.id) != null) Box {
+                IconButton({ menu = true }, Modifier.size(32.dp)) { Icon(Icons.Default.MoreVert, "更多操作", Modifier.size(18.dp)) }
+                DropdownMenu(menu, { menu = false }) {
+                    for (shelf in listOf(Shelf.LATER, Shelf.FAVORITE)) {
+                        DropdownMenuItem({ Text(shelf.label) }, {
+                            menu = false
+                            app.writes.launch { app.library.put(shelf, entry) }
+                            app.note("已加入本机${shelf.label}")
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Feed(id: Any, open: Open, paginate: Boolean = true, fetch: (Int) -> List<Entry>) {
+    var refresh by remember { mutableIntStateOf(0) }
+    key(id, refresh) {
+        var entries by remember { mutableStateOf(emptyList<Entry>()) }
+        var end by remember { mutableStateOf(false) }
+        var page by remember { mutableIntStateOf(1) }
+        var attempt by remember { mutableIntStateOf(0) }
+        var loading by remember { mutableStateOf(true) }
+        var error by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(page, attempt) {
+            loading = true
+            error = null
+            val result = withContext(Dispatchers.IO) { runCatching { fetch(page) } }
+            result.onSuccess { batch ->
+                val merged = (entries + batch).distinctBy { it.id }
+                end = !paginate || merged.size == entries.size
+                entries = merged
+            }.onFailure { error = it.readable() }
+            loading = false
+        }
+        PullToRefreshBox(loading && page == 1 && refresh > 0, { refresh++ }, Modifier.fillMaxSize()) {
+            LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(7.dp)) {
+                items(entries, key = { it.id }) { Cover(it, open) }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    when {
+                        error != null -> Failure(error!!) { attempt++ }
+                        loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        entries.isEmpty() -> Failure("暂无内容") { refresh++ }
+                        !end -> TextButton({ page++ }) { Text("加载更多") }
+                        else -> TextButton({ refresh++ }) { Text("刷新") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Search(open: Open, back: () -> Unit) {
+    val app = LocalApp.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var input by rememberSaveable { mutableStateOf("") }
+    var term by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableIntStateOf(0) }
+    var order by rememberSaveable { mutableIntStateOf(0) }
+    var duration by rememberSaveable { mutableIntStateOf(0) }
+    var revision by remember { mutableIntStateOf(0) }
+    val types = mapOf("视频" to "video", "番剧" to "media_bangumi", "影视" to "media_ft",
+        "直播间" to "live_room", "用户" to "bili_user", "专栏" to "article")
+    fun submit(value: String) {
+        val text = value.trim()
+        if (text.isEmpty()) return
+        keyboard?.hide()
+        input = text
+        if (!app.prefs.getBoolean("private", false)) app.writes.launch {
+            app.library.put(Shelf.QUERY, Entry(text, text))
+        }
+        val id = videoId(text)
+        if (id != null) open(id) else term = text
+    }
+    Column {
+        Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(back) { Icon(Icons.Default.ArrowBack, "返回") }
+            OutlinedTextField(input, { input = it.take(200); if (input.isEmpty()) term = "" },
+                Modifier.weight(1f), placeholder = { Text("关键词或 BV 号") }, singleLine = true,
+                shape = RoundedCornerShape(28.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submit(input) }),
+                trailingIcon = { if (input.isNotEmpty()) IconButton({ input = ""; term = ""; revision++ }) {
+                    Icon(Icons.Default.Clear, "清空输入")
+                } })
+            TextButton({ submit(input) }) { Text("搜索") }
+        }
+        if (term.isEmpty()) {
+            LazyColumn(Modifier.padding(horizontal = 16.dp)) {
+                item {
+                    Heading("搜索历史") {
+                        TextButton({ app.writes.launch {
+                            app.library.remove(Shelf.QUERY)
+                            withContext(Dispatchers.Main) { revision++ }
+                        } }) { Text("清空") }
+                    }
+                    Load(revision, { app.library.list(Shelf.QUERY) }) { list ->
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            list.forEach { SuggestionChip({ submit(it.title) }, { Text(it.title) }) }
+                        }
+                    }
+                }
+                item {
+                    Heading("热搜")
+                    Load(Unit, { app.api.trending() }) { list ->
+                        list.forEachIndexed { i, keyword ->
+                            ListItem({ Text(keyword) }, Modifier.clickable { submit(keyword) },
+                                leadingContent = { Text("${i + 1}", color = MaterialTheme.colorScheme.primary) })
+                        }
+                    }
+                }
+            }
+        } else {
+            Choices(types.keys.toList(), category) { category = it }
+            if (category == 0) {
+                Choices(listOf("综合排序", "最多播放", "最新发布", "最多收藏"), order) { order = it }
+                Choices(listOf("全部时长", "10分钟内", "10–30分钟", "30–60分钟", "60分钟以上"), duration) { duration = it }
+            }
+            val type = types.values.elementAt(category)
+            val sort = if (category == 0) listOf("", "click", "pubdate", "stow")[order] else ""
+            Feed(listOf(term, category, order, duration), open) {
+                app.api.search(term, type, it, sort, if (category == 0) duration else 0)
+            }
+        }
+    }
+}

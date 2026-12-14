@@ -1,0 +1,220 @@
+package com.example.piliplus.nativeapp
+
+import android.content.Intent
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.*
+
+@Composable
+private fun Action(label: String, icon: ImageVector, action: () -> Unit) {
+    ListItem({ Text(label) }, Modifier.clickable(onClick = action),
+        leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) })
+}
+
+@Composable
+fun Mine(open: Open) {
+    val app = LocalApp.current
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        Heading("我的") {
+            IconButton({ open("settings") }) { Icon(Icons.Default.Settings, "打开设置") }
+        }
+        ListItem({ Text("游客") }, supportingContent = { Text("记录和收藏仅保存在本机，未登录哔哩哔哩") },
+            leadingContent = { Icon(Icons.Default.AccountCircle, null, Modifier.size(52.dp)) })
+        HorizontalDivider(Modifier.padding(16.dp))
+        Action("离线缓存", Icons.Default.PlayArrow) { open("shelf:LOCAL") }
+        Action("观看记录", Icons.Default.List) { open("shelf:HISTORY") }
+        Action("我的收藏", Icons.Default.Star) { open("shelf:FAVORITE") }
+        Action("稍后再看", Icons.Default.CheckCircle) { open("shelf:LATER") }
+        Action("我的关注", Icons.Default.Person) { open("shelf:FOLLOW") }
+        HorizontalDivider(Modifier.padding(16.dp))
+        Action("设置", Icons.Default.Settings) { open("settings") }
+        Action("消息中心（浏览器）", Icons.Default.Email) { app.external("https://message.bilibili.com/") }
+    }
+}
+
+@Composable
+fun Toggle(shelf: Shelf, entry: Entry, label: String) {
+    val app = LocalApp.current
+    var active by remember(entry.id, shelf) { mutableStateOf<Boolean?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(entry.id, shelf) {
+        active = withContext(Dispatchers.IO) { app.library.progress(shelf, entry.id) != null }
+    }
+    FilterChip(active == true, {
+        val enable = active == false
+        active = null
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                if (enable) app.library.put(shelf, entry) else app.library.remove(shelf, entry.id)
+            }
+            active = enable
+            app.note(if (enable) "已加入本机${shelf.label}" else "已移除")
+        }
+    }, { Text(if (active == true) "✓ $label" else label) }, enabled = active != null)
+}
+
+@Composable
+fun EntryLine(entry: Entry, open: Open, remove: (() -> Unit)? = null) {
+    ListItem({
+        Text(entry.title, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    }, Modifier.clickable { open(entry.id) },
+        supportingContent = { Text(listOf(entry.by, entry.info).filter { it.isNotEmpty() }.joinToString(" · ")) },
+        leadingContent = {
+            if (entry.image.isNotEmpty()) AsyncImage(entry.image, null,
+                Modifier.size(106.dp, 66.dp).clip(RoundedCornerShape(9.dp)), contentScale = ContentScale.Crop)
+        },
+        trailingContent = {
+            if (remove != null) IconButton(remove) { Icon(Icons.Default.Delete, "移除") }
+        })
+}
+
+@Composable
+fun ShelfPage(shelf: Shelf, open: Open, back: () -> Unit) {
+    val app = LocalApp.current
+    var filter by rememberSaveable { mutableStateOf("") }
+    var revision by remember { mutableIntStateOf(0) }
+    var clear by remember { mutableStateOf(false) }
+    val local = shelf == Shelf.LOCAL
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) app.writes.launch {
+            val result = runCatching {
+                val resolver = app.contentResolver
+                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                app.library.put(shelf, Entry(uri.toString(), name ?: "本地视频"))
+            }
+            withContext(Dispatchers.Main) {
+                if (result.isSuccess) revision++ else app.note("无法读取视频，请检查文件授权")
+            }
+        }
+    }
+    fun remove(id: String?) {
+        app.writes.launch {
+            if (local) app.library.list(shelf).filter { id == null || id == it.id }.forEach {
+                runCatching { app.contentResolver.releasePersistableUriPermission(android.net.Uri.parse(it.id), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            }
+            app.library.remove(shelf, id)
+            withContext(Dispatchers.Main) { revision++ }
+        }
+    }
+    Column {
+        Heading(shelf.label, back) {
+            if (local) TextButton({ launcher.launch(arrayOf("video/*")) }) { Text("导入视频") }
+            TextButton({ clear = true }) { Text("清空") }
+        }
+        if (local) Text("仅播放已授权的本地文件，移除不会删除原文件。", Modifier.padding(horizontal = 16.dp),
+            style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth().padding(12.dp),
+            placeholder = { Text("搜索${shelf.label}") }, singleLine = true)
+        Load(revision, { app.library.list(shelf) }) { entries ->
+            val result = entries.filter { it.title.contains(filter, true) || it.by.contains(filter, true) }
+            LazyColumn {
+                if (result.isEmpty()) item { Text("暂无内容", Modifier.padding(22.dp)) }
+                items(result, key = { it.id }) { entry -> EntryLine(entry, open) { remove(entry.id) } }
+            }
+        }
+    }
+    if (clear) AlertDialog({ clear = false }, title = { Text("清空本机${shelf.label}？") },
+        confirmButton = { TextButton({ clear = false; remove(null) }) { Text("确定") } },
+        dismissButton = { TextButton({ clear = false }) { Text("取消") } })
+}
+
+@Composable
+fun Member(mid: String, open: Open, back: () -> Unit) {
+    val app = LocalApp.current
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    Column {
+        Heading("UID $mid", back) {
+            IconButton({ app.external("https://space.bilibili.com/$mid") }) { Icon(Icons.Default.Person, "网页空间") }
+        }
+        Load(mid, { app.api.posts(mid) }) { posts ->
+            val name = posts.firstOrNull()?.by?.ifBlank { null } ?: "UID $mid"
+            ListItem({ Text(name) }, trailingContent = {
+                Toggle(Shelf.FOLLOW, Entry("user:$mid", name, mid = mid), "本机关注")
+            })
+        }
+        Choices(listOf("投稿", "动态"), tab) { tab = it }
+        if (tab == 0) Feed(mid, open) { app.api.submissions(mid, it) }
+        else Posts(mid, open)
+    }
+}
+
+@Composable
+fun Updates(open: Open) {
+    val app = LocalApp.current
+    Column {
+        Heading("动态") { TextButton({ open("shelf:FOLLOW") }) { Text("我的关注") } }
+        Load("following", { app.library.list(Shelf.FOLLOW) }) { people ->
+            var who by rememberSaveable { mutableIntStateOf(0) }
+            if (people.isEmpty()) {
+                Text("还没有本机关注。搜索用户并关注后，可在这里查看公开动态。", Modifier.padding(20.dp))
+                FilledTonalButton({ open("search") }, Modifier.padding(start = 20.dp)) { Text("搜索用户") }
+            } else {
+                val index = who.coerceIn(people.indices)
+                Choices(people.map { it.title }, index) { who = it }
+                Posts(people[index].mid, open)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Posts(mid: String, open: Open) {
+    val api = LocalApp.current.api
+    var revision by remember { mutableIntStateOf(0) }
+    Load(mid to revision, { api.posts(mid) }) {
+        LazyColumn {
+            item { TextButton({ revision++ }) { Text("刷新") } }
+            if (it.isEmpty()) item { Text("暂无公开动态", Modifier.padding(16.dp)) }
+            items(it) { entry -> EntryLine(entry, open) }
+        }
+    }
+}
+
+@Composable
+fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit) {
+    val app = LocalApp.current
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        Heading("设置", back)
+        Text("主题模式", Modifier.padding(16.dp))
+        Choices(listOf("跟随系统", "亮色", "暗色"), mode, theme)
+        for ((key, title) in listOf("auto" to "自动播放", "dm" to "显示弹幕", "resume" to "记忆播放", "private" to "无痕模式（不新增观看和搜索记录）")) {
+            var checked by remember(key) { mutableStateOf(app.prefs.getBoolean(key, key != "private")) }
+            ListItem({ Text(title) }, trailingContent = {
+                Switch(checked, {
+                    checked = it
+                    app.prefs.edit().putBoolean(key, it).apply()
+                })
+            })
+        }
+        Text("默认清晰度", Modifier.padding(16.dp))
+        var quality by remember { mutableIntStateOf(app.prefs.getInt("quality", 32)) }
+        val levels = listOf(16, 32, 64, 80)
+        Choices(levels.map(::qualityLabel), levels.indexOf(quality)) {
+            quality = levels[it]
+            app.prefs.edit().putInt("quality", quality).apply()
+        }
+        HorizontalDivider(Modifier.padding(16.dp))
+        ListItem({ Text("PiliPlus · 原生 Android 0.1.0") }, supportingContent = {
+            Text("GPLv3 · bggRGjQaUbCoE/PiliPlus\n基于 guozhigq/pilipala、orz12/PiliPalaX。仅用于学习与测试。")
+        })
+    }
+}

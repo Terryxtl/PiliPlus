@@ -1,0 +1,200 @@
+package com.example.piliplus.nativeapp
+
+import android.app.Application
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import kotlinx.coroutines.*
+import java.io.IOException
+
+open class PiliApp : Application() {
+    open val api by lazy { Bili() }
+    open val library by lazy {
+        Library(BundledSQLiteDriver().open(filesDir.resolve("library.db").absolutePath))
+    }
+    val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
+    val writes = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    fun note(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+    fun external(url: String) {
+        val uri = Uri.parse(url)
+        if (uri.scheme != "https" || uri.host?.endsWith(".bilibili.com") != true) return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: ActivityNotFoundException) { note("未找到浏览器") }
+    }
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val initial = intent.dataString?.let(::videoId)
+        setContent { App(application as PiliApp, initial) }
+    }
+}
+
+typealias Open = (String) -> Unit
+val LocalApp = staticCompositionLocalOf<PiliApp> { error("No application") }
+
+@Composable
+private fun App(app: PiliApp, initial: String?) {
+    var mode by remember { mutableIntStateOf(app.prefs.getInt("theme", 0)) }
+    val dark = when (mode) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
+    val colors = if (dark) darkColorScheme(primary = Color(0xff80d89e), secondaryContainer = Color(0xff225039),
+        surface = Color(0xff101512), background = Color(0xff101512), surfaceContainer = Color(0xff1c261f))
+    else lightColorScheme(primary = Color(0xff006d40), secondaryContainer = Color(0xffceead6),
+        surface = Color(0xfff8fbf6), background = Color(0xfff8fbf6), surfaceContainer = Color(0xffe7f1e9),
+        surfaceVariant = Color(0xffe5eee6), onSurfaceVariant = Color(0xff526057))
+    var stack by rememberSaveable { mutableStateOf(arrayListOf<String>().apply { initial?.let(::add) }) }
+    var root by rememberSaveable { mutableIntStateOf(0) }
+    val holder = rememberSaveableStateHolder()
+    val screen = stack.lastOrNull()
+    val stateKey = if (screen == null) "root$root" else "${stack.size}:$screen"
+    val open: Open = {
+        if (it.startsWith("https:")) app.external(it)
+        else if (it != screen) stack = ArrayList(stack + it)
+    }
+    val back = {
+        if (stack.isNotEmpty()) {
+            stack = ArrayList(stack.dropLast(1))
+            holder.removeState(stateKey)
+        } else root = 0
+    }
+    BackHandler(stack.isNotEmpty() || root != 0, back)
+    CompositionLocalProvider(LocalApp provides app) {
+        MaterialTheme(colorScheme = colors) {
+            Scaffold(bottomBar = {
+                if (screen == null) NavigationBar {
+                    listOf("首页" to Icons.Default.Home, "动态" to Icons.Default.Refresh, "我的" to Icons.Default.Person)
+                        .forEachIndexed { i, (name, icon) ->
+                            NavigationBarItem(selected = root == i, onClick = { root = i },
+                                icon = { Icon(icon, null) }, label = { Text(name) })
+                        }
+                }
+            }) { padding ->
+                Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+                    holder.SaveableStateProvider(stateKey) {
+                        when {
+                            screen == null -> when (root) {
+                                0 -> Home(open)
+                                1 -> Updates(open)
+                                else -> Mine(open)
+                            }
+                            screen == "search" -> Search(open, back)
+                            screen == "settings" -> Settings(mode, {
+                                mode = it
+                                app.prefs.edit().putInt("theme", it).apply()
+                            }, back)
+                            screen.startsWith("shelf:") -> ShelfPage(Shelf.valueOf(screen.substringAfter(':')), open, back)
+                            screen.startsWith("user:") -> Member(screen.substringAfter(':'), open, back)
+                            screen.startsWith("content:") -> LocalPlayer(screen, back)
+                            else -> Video(screen, open, back)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun Heading(title: String, back: (() -> Unit)? = null, action: @Composable RowScope.() -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (back != null) IconButton(back) { Icon(Icons.Default.ArrowBack, "返回") }
+        Text(title, Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.titleLarge)
+        action()
+    }
+}
+
+@Composable
+fun Choices(options: List<String>, selected: Int, select: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEachIndexed { i, value ->
+            FilterChip(i == selected, { select(i) }, { Text(value) }, shape = CircleShape)
+        }
+    }
+}
+
+fun Throwable.readable() = when (this) {
+    is IOException -> message?.takeIf { it.startsWith("接口") || it.startsWith("服务") } ?: "网络连接失败，请检查网络"
+    else -> "数据格式异常，暂时无法显示"
+}
+
+@Composable
+fun Failure(message: String, retry: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(message, style = MaterialTheme.typography.bodyMedium)
+        TextButton(retry) { Text("重试") }
+    }
+}
+
+@Composable
+fun <T : Any> Load(id: Any, fetch: () -> T, content: @Composable (T) -> Unit) {
+    var attempt by remember { mutableIntStateOf(0) }
+    key(id, attempt) {
+        var result by remember { mutableStateOf<Result<T>?>(null) }
+        LaunchedEffect(Unit) {
+            result = withContext(Dispatchers.IO) { runCatching(fetch) }
+        }
+        val response = result
+        when {
+            response == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            response.isFailure -> Failure(response.exceptionOrNull()!!.readable()) { attempt++ }
+            else -> content(response.getOrThrow())
+        }
+    }
+}
+
+@Composable
+fun Home(open: Open) {
+    val api = LocalApp.current.api
+    var section by rememberSaveable { mutableIntStateOf(1) }
+    var zone by rememberSaveable { mutableIntStateOf(0) }
+    val names = listOf("直播", "推荐", "热门", "分区", "番剧", "影视")
+    val zones = mapOf("全站" to 0, "动画" to 1, "音乐" to 3, "游戏" to 4, "科技" to 188, "生活" to 160, "知识" to 36)
+    Column {
+        Row(Modifier.padding(start = 14.dp, top = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(onClick = { open("search") }, modifier = Modifier.weight(1f), shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceVariant) {
+                Row(Modifier.padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Search, null)
+                    Text("搜索视频、番剧、用户", Modifier.padding(start = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            IconButton({ open("shelf:LATER") }) { Icon(Icons.Default.PlayArrow, "稍后再看") }
+            IconButton({ open("shelf:HISTORY") }) { Icon(Icons.Default.List, "观看记录") }
+        }
+        TabRow(section, divider = {}) {
+            names.forEachIndexed { i, name ->
+                Tab(i == section, { section = i }) {
+                    Text(name, Modifier.padding(vertical = 12.dp), maxLines = 1)
+                }
+            }
+        }
+        if (section == 3) Choices(zones.keys.toList(), zone) { zone = it }
+        val label = names[section]
+        Feed(label to zone, open, section != 3) { page -> api.feed(label, page, zones.values.elementAt(zone)) }
+    }
+}
