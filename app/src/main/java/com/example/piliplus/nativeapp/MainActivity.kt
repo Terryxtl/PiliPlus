@@ -72,7 +72,7 @@ private fun App(app: PiliApp, initial: String?) {
     else lightColorScheme(primary = Color(0xff006d40), secondaryContainer = Color(0xffceead6),
         surface = Color(0xfff8fbf6), background = Color(0xfff8fbf6), surfaceContainer = Color(0xffe7f1e9),
         surfaceVariant = Color(0xffe5eee6), onSurfaceVariant = Color(0xff526057))
-    var stack by rememberSaveable { mutableStateOf(arrayListOf<String>().apply { initial?.let(::add) }) }
+    var stack by rememberSaveable { mutableStateOf<List<String>>(listOfNotNull(initial)) }
     var root by rememberSaveable { mutableIntStateOf(0) }
     val holder = rememberSaveableStateHolder()
     val screen = stack.lastOrNull()
@@ -108,6 +108,7 @@ private fun App(app: PiliApp, initial: String?) {
                                 else -> Mine(open)
                             }
                             screen == "search" -> Search(open, back)
+                            screen == "profile" -> Column { Heading("个人中心", back); Mine(open) }
                             screen == "settings" -> Settings(mode, {
                                 mode = it
                                 app.prefs.edit().putInt("theme", it).apply()
@@ -190,8 +191,8 @@ fun Home(open: Open) {
                     Text("搜索视频、番剧、用户", Modifier.padding(start = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            IconButton({ open("shelf:LATER") }) { Icon(Icons.Default.PlayArrow, "稍后再看") }
-            IconButton({ open("shelf:HISTORY") }) { Icon(Icons.AutoMirrored.Filled.List, "观看记录") }
+            IconButton({ open("https://message.bilibili.com/") }) { Icon(Icons.Default.Email, "消息中心（浏览器）") }
+            IconButton({ open("profile") }) { Icon(Icons.Default.AccountCircle, "个人中心") }
         }
         TabRow(pager.currentPage, divider = {}) {
             names.forEachIndexed { i, name ->

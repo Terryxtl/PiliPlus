@@ -23,6 +23,7 @@ class GuestProbe {
         probe("live") { api.feed("直播",1,0).size }
         probe("rank") { api.feed("分区",1,0).size }
         probe("pgc") { api.feed("番剧",1,0).size }
+        probe("cinema") { api.feed("影视",1,0).size }
         probe("weekly") { api.weekly().size }
         probe("classics") { api.classics(1).size }
     }

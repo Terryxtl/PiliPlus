@@ -146,7 +146,7 @@ fun Member(mid: String, open: Open, back: () -> Unit) {
         Heading("UID $mid", back) {
             IconButton({ app.external("https://space.bilibili.com/$mid") }) { Icon(Icons.Default.Person, "网页空间") }
         }
-        Load(mid, { app.api.posts(mid) }) { posts ->
+        Load(mid, { runCatching { app.api.posts(mid) }.getOrDefault(emptyList()) }) { posts ->
             val name = posts.firstOrNull()?.by?.ifBlank { null } ?: "UID $mid"
             ListItem({ Text(name) }, trailingContent = {
                 Toggle(Shelf.FOLLOW, Entry("user:$mid", name, mid = mid), "本机关注")

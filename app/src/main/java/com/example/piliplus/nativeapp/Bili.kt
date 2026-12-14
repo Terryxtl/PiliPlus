@@ -88,7 +88,7 @@ class Bili(private val get: (String) -> ByteArray = ::request) {
 
     private fun api(path: String, vararg args: Pair<String, Any>): JSONObject {
         val now = System.currentTimeMillis() / 1000
-        val params = if ("/wbi/" in path) signedQuery(mapOf(*args), key(now), now) else query(mapOf(*args))
+        val params = if ("/wbi/" in path || path == "/x/web-interface/ranking/v2") signedQuery(mapOf(*args), key(now), now) else query(mapOf(*args))
         val url = if (path.startsWith("https://")) path else BASE + path
         val response = JSONObject(String(get("$url?$params")))
         val code = response.optInt("code", -1)
@@ -120,8 +120,12 @@ class Bili(private val get: (String) -> ByteArray = ::request) {
                 "page" to page, "page_size" to 30, "platform" to "web").obj("data").list("list").map {
                 Entry("https://live.bilibili.com/" + it.str("roomid"), it.str("title"), it.str("cover").https(), it.str("uname"))
             }
-            else -> return api("/pgc/season/index/result", "season_type" to if (section == "番剧") 1 else 2,
-                "page" to page, "pagesize" to 20, "order" to 2, "sort" to 0).obj("data").list("list").map {
+            else -> return api("/pgc/season/index/result", "st" to 1, "order" to 3,
+                "season_version" to -1, "spoken_language_type" to -1, "area" to -1, "is_finish" to -1,
+                "copyright" to -1, "season_status" to -1, "season_month" to -1, "year" to -1,
+                "style_id" to -1, "sort" to 0, "season_type" to 1, "type" to 1,
+                "page" to page, "pagesize" to 20,
+                *if (section == "影视") arrayOf("index_type" to 102) else emptyArray()).obj("data").list("list").map {
                 Entry(REFERER + "bangumi/play/ss" + it.str("season_id"), it.str("title"), it.str("cover").https(), it.str("index_show"))
             }
         }

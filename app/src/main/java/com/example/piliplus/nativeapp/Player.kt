@@ -4,6 +4,9 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -26,6 +29,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.*
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 
 fun qualityLabel(q: Int) = mapOf(16 to "360P", 32 to "480P", 64 to "720P", 80 to "1080P")[q] ?: "画质 $q"
 
@@ -103,6 +108,7 @@ fun LocalPlayer(uri: String, back: () -> Unit) {
 }
 
 @Composable
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, full: Boolean,
                      fullscreen: () -> Unit, quality: (Int) -> Unit) {
     val app = LocalApp.current
@@ -153,10 +159,47 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
         }
     }
     Column(if (full) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
-        val area = if (full) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+        val limit = LocalConfiguration.current.screenHeightDp.dp * .42f
+        val area = if (full) Modifier.weight(1f).fillMaxWidth()
+            else Modifier.fillMaxWidth().heightIn(max = limit).aspectRatio(16f / 9f, matchHeightConstraintsFirst = false)
         Box(area.background(Color.Black)) {
-            AndroidView({ PlayerView(it).apply { this.player = player; keepScreenOn = true } },
-                Modifier.matchParentSize(), update = { it.player = player })
+            val view = remember(player) { PlayerView(context).apply { this.player = player; keepScreenOn = true } }
+            AndroidView({ view }, Modifier.matchParentSize())
+            // Leave the transport buttons and scrubber to Media3 while they are visible.
+            var controls by remember { mutableStateOf(true) }
+            DisposableEffect(view) {
+                view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener {
+                    controls = it == android.view.View.VISIBLE
+                })
+                onDispose { view.player = null }
+            }
+            if (!controls && !error) {
+                Box(Modifier.matchParentSize().pointerInput(player, speed) {
+                    detectTapGestures(
+                        onTap = { view.showController() },
+                        onDoubleTap = { offset ->
+                            when {
+                                offset.x < size.width / 3f -> player.seekTo((player.currentPosition - 10000).coerceAtLeast(0))
+                                offset.x > size.width * 2f / 3f -> player.seekTo(player.currentPosition + 10000)
+                                player.isPlaying -> player.pause()
+                                else -> player.play()
+                            }
+                        },
+                        onPress = {
+                            coroutineScope {
+                                val hold = launch {
+                                    delay(450)
+                                    if (player.isPlaying) player.setPlaybackSpeed(2f)
+                                }
+                                try { tryAwaitRelease() } finally {
+                                    hold.cancel()
+                                    if (player.playbackParameters.speed != speed) player.setPlaybackSpeed(speed)
+                                }
+                            }
+                        }
+                    )
+                })
+            }
             if (danmaku && cid != null && !error) Overlay(cid, player)
             if (error) Button({ error = false; player.prepare(); player.play() }, Modifier.align(Alignment.Center)) {
                 Text("播放失败，重试")
