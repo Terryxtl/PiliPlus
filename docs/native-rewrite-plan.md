@@ -28,6 +28,11 @@
 |F2 评论|video/reply_new、reply_reply、main_reply：评论排序、楼中楼、对话展开，可复用到专栏和动态|新建 `Replies.kt`、`ReplyApi.kt`；`Player.kt` 的 `Comments`|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
 |F3 用户空间|member_home、member_profile、member_contribute、member_season_series、member_favorite：个人主页、资料、投稿分类、合集系列、公开收藏|新建 `Space.kt`、`SpaceApi.kt`；从 `Personal.kt` 移出 `Member`|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
 |F4 弹幕屏蔽|danmaku_block：关键词、正则与用户屏蔽，本机保存并作用于播放器弹幕|`Danmaku.kt`，新建 `DanmakuBlock.kt`|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
+|G1 动态详情|dynamics_detail、common/dyn/like_list、common/dyn/repost_list、dynamics_topic、dynamics_topic_rcmd：动态正文与图片、评论、转发与点赞列表、话题页|新建 `Dynamic.kt`、`DynamicApi.kt`|进行中|
+|G2 视频附加信息|video/view_point、video/ai_conclusion、sponsor_block：章节、AI 摘要、空降助手跳过片段|新建 `VideoExtras.kt`、`VideoExtrasApi.kt`；`Player.kt` 只加挂接点|进行中|
+|G3 直播搜索与榜单|live_search、live_search/child、live_room/contribution_rank、live_follow：直播搜索、贡献榜、关注的直播|新建 `LiveSearch.kt`、`LiveExtrasApi.kt`；`Live.kt` 只加入口|进行中|
+|G4 番剧索引与剧评|pgc_index、pgc_review、pgc_review/child：条件筛选索引、长短评列表|新建 `PgcIndex.kt`、`PgcReview.kt`、`PgcApi.kt`；`Season.kt` 只加入口|进行中|
+|G5 空间补充分栏|member_article、member_opus、member_coin_arc、member_like_arc、member_pgc、member_search：用户专栏、图文、投币点赞视频、追番、空间搜索|`Space.kt`、`SpaceApi.kt`|进行中|
 |F 其余功能|按 PARITY.md 的“待做”逐项移植，按页面新建文件|按页面新建文件|待做|
 
 更新本表时只改自己模块那一行。
