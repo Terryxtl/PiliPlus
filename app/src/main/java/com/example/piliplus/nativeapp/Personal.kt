@@ -231,7 +231,7 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit) {
             app.prefs.edit().putInt("quality", quality).apply()
         }
         HorizontalDivider(Modifier.padding(16.dp))
-        ListItem({ Text("PiliPlus · 原生 Android 0.3.0") }, supportingContent = {
+        ListItem({ Text("PiliPlus · 原生 Android 0.3.1") }, supportingContent = {
             Text("GPLv3 · bggRGjQaUbCoE/PiliPlus\n基于 guozhigq/pilipala、orz12/PiliPalaX。仅用于学习与测试。")
         })
     }

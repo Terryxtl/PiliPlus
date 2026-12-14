@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
-    <application android:name=".PiliApp" android:label="PiliPlus" android:allowBackup="false"
+    <application android:name=".PiliApp" android:label="${appLabel}" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true"
