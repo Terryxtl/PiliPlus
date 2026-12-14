@@ -154,7 +154,12 @@ class VideoExtrasEntryTest {
     private val app get() = rule.activity.application as ExtrasApp
 
     private fun see(text: String) {
-        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        try { rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() } }
+        catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
+            throw AssertionError("Missing $text\n" + rule.onAllNodes(androidx.compose.ui.test.isRoot())
+                .fetchSemanticsNodes().joinToString("\n") { it.config.toString() } + "\n" +
+                runCatching { rule.onRoot(useUnmergedTree = true).printToString() }.getOrDefault(""), e)
+        }
     }
 
     @Test fun chaptersAndSummarySeekWithoutContactingSponsorBlock() {

@@ -59,7 +59,7 @@ jobs:
                       print("=" * 20, case.get("classname"), case.get("name"))
                       text = (bad.text or bad.get("message") or "").splitlines()
                       keep = [l for l in text if not l.strip().startswith("at ") or "piliplus" in l]
-                      print("\n".join(keep[:120]))
+                      print("\n".join(keep[:400]))
           PY
       - uses: actions/upload-artifact@v4
         if: always()
