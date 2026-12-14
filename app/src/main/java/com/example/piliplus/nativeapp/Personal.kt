@@ -32,7 +32,7 @@ internal fun Action(label: String, icon: ImageVector, action: () -> Unit) {
 @Composable
 fun Mine(open: Open) {
     val roster by LocalApp.current.accounts.roster.collectAsState()
-    Column(Modifier.verticalScroll(rememberScrollState())) {
+    ContentWidth(Modifier.verticalScroll(rememberScrollState())) { Column(Modifier.fillMaxWidth()) {
         Heading("我的") {
             if (roster.ids.isNotEmpty()) TextButton({ open("accounts") }) { Text("账号管理") }
             TextButton({ open("messages") }) { Text("消息中心") }
@@ -49,7 +49,7 @@ fun Mine(open: Open) {
         Action("我的关注", Icons.Default.Person) { open("shelf:FOLLOW") }
         HorizontalDivider(Modifier.padding(16.dp))
         Action("设置", Icons.Default.Settings) { open("settings") }
-    }
+    } }
 }
 
 @Composable
@@ -123,19 +123,21 @@ fun ShelfPage(shelf: Shelf, open: Open, back: () -> Unit, startQueue: Boolean = 
             if (local) TextButton({ launcher.launch(arrayOf("video/*")) }) { Text("导入视频") }
             TextButton({ clear = true }) { Text(if (local) "清空导入" else "清空") }
         }
-        OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth().padding(12.dp),
-            placeholder = { Text("搜索${shelf.label}") }, singleLine = true)
-        Load(revision, { app.library.list(shelf) }) { entries ->
-            val result = entries.filter { it.title.contains(filter, true) || it.by.contains(filter, true) }
-            if (local) {
-                OfflineShelf(startQueue, filter, result, open) { remove(it) }
-                return@Load
+        ContentWidth { Column(Modifier.fillMaxWidth()) {
+            OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth().padding(12.dp),
+                placeholder = { Text("搜索${shelf.label}") }, singleLine = true)
+            Load(revision, { app.library.list(shelf) }) { entries ->
+                val result = entries.filter { it.title.contains(filter, true) || it.by.contains(filter, true) }
+                if (local) {
+                    OfflineShelf(startQueue, filter, result, open) { remove(it) }
+                    return@Load
+                }
+                LazyColumn {
+                    if (result.isEmpty()) item { Text("暂无内容", Modifier.padding(22.dp)) }
+                    items(result, key = { it.id }) { entry -> EntryLine(entry, open) { remove(entry.id) } }
+                }
             }
-            LazyColumn {
-                if (result.isEmpty()) item { Text("暂无内容", Modifier.padding(22.dp)) }
-                items(result, key = { it.id }) { entry -> EntryLine(entry, open) { remove(entry.id) } }
-            }
-        }
+        } }
     }
     if (clear) AlertDialog({ clear = false }, title = { Text(if (local) "清空导入记录？原文件和下载的缓存会保留。" else "清空本机${shelf.label}？") },
         confirmButton = { TextButton({ clear = false; remove(null) }) { Text("确定") } },
@@ -150,16 +152,18 @@ fun Member(mid: String, open: Open, back: () -> Unit) {
         Heading("UID $mid", back) {
             IconButton({ app.external("https://space.bilibili.com/$mid") }) { Icon(Icons.Default.Person, "网页空间") }
         }
-        Load(mid, { runCatching { app.api.posts(mid) }.getOrDefault(emptyList()) }) { posts ->
-            val name = posts.firstOrNull()?.by?.ifBlank { null } ?: "UID $mid"
-            ListItem({ Text(name) }, trailingContent = {
-                Toggle(Shelf.FOLLOW, Entry("user:$mid", name, mid = mid), "本机关注")
-            })
-        }
-        val active = signedIn()
-        val uid = mid.toLongOrNull()
-        if (active != null && uid != null) key(active, uid) { FollowAction(active, uid) }
-        Choices(listOf("投稿", "动态"), tab) { tab = it }
+        ContentWidth { Column(Modifier.fillMaxWidth()) {
+            Load(mid, { runCatching { app.api.posts(mid) }.getOrDefault(emptyList()) }) { posts ->
+                val name = posts.firstOrNull()?.by?.ifBlank { null } ?: "UID $mid"
+                ListItem({ Text(name) }, trailingContent = {
+                    Toggle(Shelf.FOLLOW, Entry("user:$mid", name, mid = mid), "本机关注")
+                })
+            }
+            val active = signedIn()
+            val uid = mid.toLongOrNull()
+            if (active != null && uid != null) key(active, uid) { FollowAction(active, uid) }
+            Choices(listOf("投稿", "动态"), tab) { tab = it }
+        } }
         if (tab == 0) Feed(mid, open) { app.api.submissions(mid, it) }
         else Posts(mid, open)
     }
@@ -168,7 +172,8 @@ fun Member(mid: String, open: Open, back: () -> Unit) {
 @Composable
 fun Updates(open: Open) {
     val app = LocalApp.current
-    Column {
+    // Also caps the signed-in timeline (AccountUpdates), which emits into this column.
+    ContentWidth { Column(Modifier.fillMaxWidth()) {
         val active = signedIn()
         if (active != null) {
             key(active) { AccountUpdates(active, open) }
@@ -186,7 +191,7 @@ fun Updates(open: Open) {
                 Posts(people[index].mid, open)
             }
         }
-    }
+    } }
 }
 
 @Composable
@@ -194,10 +199,12 @@ private fun Posts(mid: String, open: Open) {
     val api = LocalApp.current.api
     var revision by remember { mutableIntStateOf(0) }
     Load(mid to revision, { api.posts(mid) }) {
-        LazyColumn {
-            item { TextButton({ revision++ }) { Text("刷新") } }
-            if (it.isEmpty()) item { Text("暂无公开动态", Modifier.padding(16.dp)) }
-            items(it) { entry -> EntryLine(entry, open) }
+        ContentWidth {
+            LazyColumn {
+                item { TextButton({ revision++ }) { Text("刷新") } }
+                if (it.isEmpty()) item { Text("暂无公开动态", Modifier.padding(16.dp)) }
+                items(it) { entry -> EntryLine(entry, open) }
+            }
         }
     }
 }
@@ -205,8 +212,8 @@ private fun Posts(mid: String, open: Open) {
 @Composable
 fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit) {
     val app = LocalApp.current
-    Column(Modifier.verticalScroll(rememberScrollState())) {
-        Heading("设置", back)
+    val layout = rememberWindowLayout()
+    val general = @Composable {
         Text("主题模式", Modifier.padding(16.dp))
         Choices(listOf("跟随系统", "亮色", "暗色"), mode, theme)
         for ((key, title) in listOf("auto" to "自动播放", "dm" to "显示弹幕", "resume" to "记忆播放", "private" to "无痕模式（不新增观看和搜索记录）")) {
@@ -218,6 +225,8 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit) {
                 })
             })
         }
+    }
+    val playback = @Composable {
         var separate by remember { mutableStateOf(app.prefs.getBoolean("separateTracks", false)) }
         ListItem({ Text("请求分离音视频轨道（DASH）") }, supportingContent = {
             Text("下次打开视频时生效。仅显示公开返回的画质和音轨，部分来源可能无法播放。")
@@ -238,5 +247,15 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit) {
         ListItem({ Text("PiliPlus · 原生 Android 0.5.0") }, supportingContent = {
             Text("GPLv3 · bggRGjQaUbCoE/PiliPlus\n基于 guozhigq/pilipala、orz12/PiliPalaX。仅用于学习与测试。")
         })
+    }
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        Heading("设置", back)
+        // Wide windows put the two setting groups side by side; values live in prefs, so switching keeps them.
+        if (layout.twoPane) ContentWidth(maxWidth = ReadingWidth * 2) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(Modifier.weight(1f)) { general() }
+                Column(Modifier.weight(1f)) { playback() }
+            }
+        } else ContentWidth { Column(Modifier.fillMaxWidth()) { general(); playback() } }
     }
 }

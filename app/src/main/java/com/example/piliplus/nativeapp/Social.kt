@@ -40,19 +40,21 @@ fun Following(open: Open, back: () -> Unit) {
         }
         var sort by remember { mutableIntStateOf(0) }
         var page by remember { mutableIntStateOf(1) }
-        Choices(listOf("最近关注", "最常访问"), sort) { sort = it; page = 1 }
-        Load(Triple(active, sort, page), { app.accounts.scoped(active) { follows(it, page, sort == 1) } }) { result ->
-            LazyColumn {
-                if (result.users.isEmpty()) item { Text("暂无关注", Modifier.padding(16.dp)) }
-                items(result.users) { EntryLine(it, open) }
-                item {
-                    Row {
-                        TextButton({ page-- }, enabled = page > 1) { Text("上一页") }
-                        TextButton({ page++ }, enabled = page * 20 < result.total) { Text("下一页") }
+        ContentWidth { Column(Modifier.fillMaxWidth()) {
+            Choices(listOf("最近关注", "最常访问"), sort) { sort = it; page = 1 }
+            Load(Triple(active, sort, page), { app.accounts.scoped(active) { follows(it, page, sort == 1) } }) { result ->
+                LazyColumn {
+                    if (result.users.isEmpty()) item { Text("暂无关注", Modifier.padding(16.dp)) }
+                    items(result.users) { EntryLine(it, open) }
+                    item {
+                        Row {
+                            TextButton({ page-- }, enabled = page > 1) { Text("上一页") }
+                            TextButton({ page++ }, enabled = page * 20 < result.total) { Text("下一页") }
+                        }
                     }
                 }
             }
-        }
+        } }
     }
 }
 

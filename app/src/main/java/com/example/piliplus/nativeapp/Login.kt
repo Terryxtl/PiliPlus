@@ -92,39 +92,41 @@ fun ManageAccounts(open: Open, back: () -> Unit) {
     val scope = rememberCoroutineScope()
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Heading("账号管理", back)
-        Text("切换前会验证登录状态。切换成功后需重新开启进度同步。", Modifier.padding(16.dp))
-        for (mid in roster.ids) {
-            ListItem({ Text("UID $mid") }, supportingContent = {
-                if (current?.mid == mid) Text("当前账号 · ${current.name}")
-                else if (switching == mid) Text("正在验证")
-            }, trailingContent = {
-                if (current?.mid != mid) Row {
-                    TextButton({
-                        if (switching != null) return@TextButton
-                        switching = mid
-                        error = ""
-                        val token = accounts.ticket()
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) { accounts.switchTo(token, mid) }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                error = e.readable()
-                            } finally {
-                                switching = null
+        ContentWidth { Column(Modifier.fillMaxWidth()) {
+            Text("切换前会验证登录状态。切换成功后需重新开启进度同步。", Modifier.padding(16.dp))
+            for (mid in roster.ids) {
+                ListItem({ Text("UID $mid") }, supportingContent = {
+                    if (current?.mid == mid) Text("当前账号 · ${current.name}")
+                    else if (switching == mid) Text("正在验证")
+                }, trailingContent = {
+                    if (current?.mid != mid) Row {
+                        TextButton({
+                            if (switching != null) return@TextButton
+                            switching = mid
+                            error = ""
+                            val token = accounts.ticket()
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) { accounts.switchTo(token, mid) }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    error = e.readable()
+                                } finally {
+                                    switching = null
+                                }
                             }
-                        }
-                        switchToken = token
-                    }, enabled = switching == null) { Text("切换") }
-                    TextButton({ removing = mid }, enabled = switching == null) { Text("移除") }
-                }
-            })
-        }
-        if (error.isNotEmpty()) Text(error, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
-        OutlinedButton({ open("login") }, Modifier.padding(16.dp), enabled = switching == null) {
-            Text("扫码添加账号")
-        }
+                            switchToken = token
+                        }, enabled = switching == null) { Text("切换") }
+                        TextButton({ removing = mid }, enabled = switching == null) { Text("移除") }
+                    }
+                })
+            }
+            if (error.isNotEmpty()) Text(error, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
+            OutlinedButton({ open("login") }, Modifier.padding(16.dp), enabled = switching == null) {
+                Text("扫码添加账号")
+            }
+        } }
     }
     removing?.let { mid ->
         val expected = roster
@@ -217,12 +219,15 @@ fun Login(back: () -> Unit) {
     }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
         Heading("扫码登录", back)
-        Text("请用哔哩哔哩客户端扫一扫", style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(vertical = 18.dp))
-        if (active) bitmap?.let { Image(it.asImageBitmap(), "登录二维码", Modifier.size(248.dp)) }
-        Text(status, Modifier.padding(16.dp))
-        OutlinedButton({ attempt++ }) { Text("刷新二维码") }
-        Text("仅确认本人发起的登录。二维码请勿转发。登录会话将加密保存在此设备，退出时清除。",
-            Modifier.padding(24.dp), style = MaterialTheme.typography.bodySmall)
+        // The QR code keeps a fixed size; the rest is capped so the notes stay readable on tablets.
+        ContentWidth { Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("请用哔哩哔哩客户端扫一扫", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(vertical = 18.dp))
+            if (active) bitmap?.let { Image(it.asImageBitmap(), "登录二维码", Modifier.size(248.dp)) }
+            Text(status, Modifier.padding(16.dp))
+            OutlinedButton({ attempt++ }) { Text("刷新二维码") }
+            Text("仅确认本人发起的登录。二维码请勿转发。登录会话将加密保存在此设备，退出时清除。",
+                Modifier.padding(24.dp), style = MaterialTheme.typography.bodySmall)
+        } }
     }
 }

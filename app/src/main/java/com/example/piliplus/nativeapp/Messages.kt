@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,95 +86,124 @@ internal fun Messages(open: Open, back: () -> Unit) {
 @Composable
 private fun InboxPage(owner: Active, back: () -> Unit) {
     val accounts = LocalApp.current.accounts
+    val layout = rememberWindowLayout()
     var selectedBox by remember { mutableStateOf(Inbox.REPLIES) }
     val counts = owner.unread
     LaunchedEffect(Unit) { counts.refresh(accounts, owner) }
     val viewed = remember { mutableStateMapOf<Pair<Inbox, Long>, Notice>() }
     val box = selectedBox
     key(box) {
+        // Held above the layout branch so a rotation or resize keeps the open item.
         val list = remember { MailList() }
         var detail by remember { mutableStateOf<Notice?>(null) }
         val selected = detail
-        val leave: () -> Unit = { if (selected != null) detail = null else back() }
-        BackHandler(selected != null, leave)
-        val page = if (selected == null) list else remember(selected) { MailList() }
-        val remote = selected == null || box == Inbox.PRIVATE || box == Inbox.LIKES
-        val scope = key(page) { rememberCoroutineScope() }
-        fun fetch(reset: Boolean) {
-            if (page.busy) return
-            page.busy = true
-            page.error = null
-            page.reset = reset
-            val cursor = if (reset) null else page.next
-            scope.launch {
-                try {
-                    val result = withContext(Dispatchers.IO) { accounts.messages(owner, box, selected?.id, cursor) }
-                    page.accept(result, reset)
-                    if (selected != null) viewed[box to selected.id] = selected
-                    if (reset && page.scroll.canScrollBackward) page.scroll.requestScrollToItem(0)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    page.error = e.readable()
-                } finally {
-                    page.busy = false
+        val opened = if (selected == null) null else remember(selected) { MailList() }
+        val split = layout.twoPane
+        // Side by side, the list stays visible, so back leaves the message centre directly.
+        val leave: () -> Unit = { if (selected != null && !split) detail = null else back() }
+        BackHandler(selected != null && !split, leave)
+        val pick: (Notice) -> Unit = { detail = it }
+        val choose: (Inbox) -> Unit = { selectedBox = it }
+        if (!split) MailPane(owner, box, selected, opened ?: list, viewed, leave, choose, pick)
+        else TwoPane(layout, primaryWeight = .42f, primary = { pane ->
+            MailPane(owner, box, null, list, viewed, back, choose, pick, pane, current = selected)
+        }, secondary = { pane ->
+            if (selected == null || opened == null) Box(pane, contentAlignment = Alignment.Center) {
+                Text("选择一项查看", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else MailPane(owner, box, selected, opened, viewed, null, choose, null, pane)
+        })
+    }
+}
+
+/**
+ * One message list: the inbox of [box] when [selected] is null, otherwise the detail of [selected].
+ * [leave] is the heading's back action; detail panes beside the list have none.
+ */
+@Composable
+private fun MailPane(
+    owner: Active, box: Inbox, selected: Notice?, page: MailList, viewed: MutableMap<Pair<Inbox, Long>, Notice>,
+    leave: (() -> Unit)?, choose: (Inbox) -> Unit, pick: ((Notice) -> Unit)?,
+    modifier: Modifier = Modifier, current: Notice? = null,
+) {
+    val accounts = LocalApp.current.accounts
+    val counts = owner.unread
+    val remote = selected == null || box == Inbox.PRIVATE || box == Inbox.LIKES
+    val scope = key(page) { rememberCoroutineScope() }
+    fun fetch(reset: Boolean) {
+        if (page.busy) return
+        page.busy = true
+        page.error = null
+        page.reset = reset
+        val cursor = if (reset) null else page.next
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { accounts.messages(owner, box, selected?.id, cursor) }
+                page.accept(result, reset)
+                if (selected != null) viewed[box to selected.id] = selected
+                if (reset && page.scroll.canScrollBackward) page.scroll.requestScrollToItem(0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                page.error = e.readable()
+            } finally {
+                page.busy = false
+            }
+        }
+    }
+    // Also keyed on busy: a fetch cancelled by leaving its pane clears busy late, then loads again.
+    LaunchedEffect(page, page.busy) {
+        if (remote && !page.loaded && page.error == null && !page.busy) fetch(true)
+    }
+    Column(modifier) {
+        Heading(when {
+            selected == null -> "消息中心"
+            box == Inbox.PRIVATE -> selected.title
+            box == Inbox.LIKES -> "点赞详情"
+            else -> box.title
+        }, leave) {
+            if (remote) TextButton({
+                if (!page.busy) {
+                    fetch(true)
+                    if (selected == null) scope.launch { counts.refresh(accounts, owner, force = true) }
                 }
-            }
+            }, enabled = !page.busy) { Text("刷新") }
         }
-        LaunchedEffect(page) {
-            if (remote && !page.loaded && page.error == null) fetch(true)
+        if (selected == null) {
+            Choices(Inbox.entries.map { category ->
+                val number = counts.counts[category] ?: 0
+                category.title + if (number > 0) " · $number" else ""
+            }, box.ordinal) { choose(Inbox.entries[it]) }
+            Text("UID ${owner.profile.mid} · 仅查看，未读数以服务端为准",
+                Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
+            if (counts.failed) Text("部分未读数获取失败，可刷新重试", Modifier.padding(horizontal = 16.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
-        Column {
-            Heading(when {
-                selected == null -> "消息中心"
-                box == Inbox.PRIVATE -> selected.title
-                box == Inbox.LIKES -> "点赞详情"
-                else -> box.title
-            }, leave) {
-                if (remote) TextButton({
-                    if (!page.busy) {
-                        fetch(true)
-                        if (selected == null) scope.launch { counts.refresh(accounts, owner, force = true) }
-                    }
-                }, enabled = !page.busy) { Text("刷新") }
+        LazyColumn(state = page.scroll) {
+            if (selected != null && box != Inbox.PRIVATE) item {
+                MessageRow(selected, false, false, null)
+                HorizontalDivider()
             }
-            if (selected == null) {
-                Choices(Inbox.entries.map { category ->
-                    val number = counts.counts[category] ?: 0
-                    category.title + if (number > 0) " · $number" else ""
-                }, box.ordinal) { selectedBox = Inbox.entries[it] }
-                Text("UID ${owner.profile.mid} · 仅查看，未读数以服务端为准",
-                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
-                if (counts.failed) Text("部分未读数获取失败，可刷新重试", Modifier.padding(horizontal = 16.dp),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            if (selected != null && box == Inbox.PRIVATE) item {
+                Text("最新消息在前 · 不发送已读回执", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
             }
-            LazyColumn(state = page.scroll) {
-                if (selected != null && box != Inbox.PRIVATE) item {
-                    MessageRow(selected, false, false, null)
+            if (remote) {
+                items(page.rows, key = { it.id }) { row ->
+                    val seen = viewed[box to row.id]
+                    val read = seen != null && seen.time == row.time && seen.body == row.body
+                    MessageRow(row, selected == null, read, if (selected != null || pick == null || page.busy) null else ({
+                        if (box != Inbox.PRIVATE && box != Inbox.LIKES) viewed[box to row.id] = row
+                        pick(row)
+                    }), current = current?.id == row.id)
                     HorizontalDivider()
                 }
-                if (selected != null && box == Inbox.PRIVATE) item {
-                    Text("最新消息在前 · 不发送已读回执", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
-                }
-                if (remote) {
-                    items(page.rows, key = { it.id }) { row ->
-                        val seen = viewed[box to row.id]
-                        val read = seen != null && seen.time == row.time && seen.body == row.body
-                        MessageRow(row, selected == null, read, if (selected != null || page.busy) null else ({
-                            if (box != Inbox.PRIVATE && box != Inbox.LIKES) viewed[box to row.id] = row
-                            detail = row
-                        }))
-                        HorizontalDivider()
-                    }
-                    item {
-                        val error = page.error
-                        when {
-                            page.busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                            error != null -> Failure(error) { fetch(page.reset) }
-                            page.next != null -> TextButton({ fetch(false) }, Modifier.fillMaxWidth()) { Text("加载更多") }
-                            page.loaded && page.rows.isEmpty() -> Text("暂无消息", Modifier.padding(20.dp))
-                            page.loaded -> Text("已显示全部", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
-                        }
+                item {
+                    val error = page.error
+                    when {
+                        page.busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        error != null -> Failure(error) { fetch(page.reset) }
+                        page.next != null -> TextButton({ fetch(false) }, Modifier.fillMaxWidth()) { Text("加载更多") }
+                        page.loaded && page.rows.isEmpty() -> Text("暂无消息", Modifier.padding(20.dp))
+                        page.loaded -> Text("已显示全部", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -201,9 +231,10 @@ internal class MailList {
 }
 
 @Composable
-private fun MessageRow(row: Notice, preview: Boolean, read: Boolean, click: (() -> Unit)?) {
+private fun MessageRow(row: Notice, preview: Boolean, read: Boolean, click: (() -> Unit)?, current: Boolean = false) {
     val modifier = if (click == null) Modifier else Modifier.clickable(onClick = click)
-    Column(modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    val shade = if (current) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier
+    Column(modifier.fillMaxWidth().then(shade).padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(row.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         Text(row.body, maxLines = if (preview) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         val status = listOfNotNull(row.time.takeIf { it.isNotBlank() },

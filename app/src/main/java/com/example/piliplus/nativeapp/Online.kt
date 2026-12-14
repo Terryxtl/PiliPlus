@@ -40,7 +40,6 @@ fun OnlineLibrary(open: Open, active: Active) {
 
 @Composable
 fun OnlineShelf(shelf: Shelf, open: Open, back: () -> Unit) {
-    val app = LocalApp.current
     val active = signedIn()
     if (active == null) {
         Column {
@@ -51,37 +50,58 @@ fun OnlineShelf(shelf: Shelf, open: Open, back: () -> Unit) {
         return
     }
     key(active, shelf) {
+        val layout = rememberWindowLayout()
         var create by remember { mutableStateOf(false) }
         var folder by remember { mutableStateOf<Folder?>(null) }
         var refresh by remember { mutableIntStateOf(0) }
-        val returnToList: () -> Unit = { if (folder == null) back() else { folder = null; refresh++ } }
-        androidx.activity.compose.BackHandler(folder != null, returnToList)
+        // Wide windows keep the folders beside the videos, so back leaves the page directly.
+        val split = shelf == Shelf.FAVORITE && layout.twoPane
+        val returnToList: () -> Unit = { if (folder == null || split) back() else { folder = null; refresh++ } }
+        androidx.activity.compose.BackHandler(folder != null && !split, returnToList)
         Column {
             val title = when (shelf) {
-                Shelf.FAVORITE -> folder?.title ?: "在线收藏"
+                Shelf.FAVORITE -> if (split) "在线收藏" else folder?.title ?: "在线收藏"
                 Shelf.HISTORY -> "在线历史"
                 else -> "在线稍后再看"
             }
             Heading(title, returnToList) {
-                if (shelf == Shelf.FAVORITE && folder == null) {
+                if (shelf == Shelf.FAVORITE && (folder == null || split)) {
                     IconButton({ create = true }) { Icon(Icons.Default.Add, "新建收藏夹") }
                 }
                 IconButton({ refresh++ }) { Icon(Icons.Default.Refresh, "刷新在线列表") }
             }
-            if (shelf == Shelf.FAVORITE && folder == null) {
-                if (create) CreateFolder(active, { create = false }, { create = false; refresh++ })
-                Load(refresh, { app.accounts.scoped(active) { folders(it) } }) { folders ->
-                    LazyColumn {
-                        if (folders.isEmpty()) item { Text("暂无收藏夹", Modifier.padding(18.dp)) }
-                        items(folders, key = { it.id }) { entry ->
-                            ListItem({ Text(entry.title) }, Modifier.clickable { folder = entry },
-                                leadingContent = { Icon(Icons.Default.Star, null) },
-                                supportingContent = { Text("${entry.count} 个内容") })
-                        }
-                    }
+            if (create) CreateFolder(active, { create = false }, { create = false; refresh++ })
+            val current = folder
+            if (split) TwoPane(layout, primaryWeight = .36f, primary = { pane ->
+                Box(pane) { Folders(active, refresh, current?.id) { folder = it } }
+            }, secondary = { pane ->
+                if (current == null) Box(pane, contentAlignment = Alignment.Center) {
+                    Text("选择收藏夹查看", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else Column(pane) {
+                    Text(current.title, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.titleMedium)
+                    key(current.id, refresh) { OnlineVideos(active, shelf, current.id, open) }
                 }
-            } else key(folder?.id, refresh) {
-                OnlineVideos(active, shelf, folder?.id, open)
+            })
+            else ContentWidth { Column(Modifier.fillMaxWidth()) {
+                if (shelf == Shelf.FAVORITE && current == null) Folders(active, refresh, null) { folder = it }
+                else key(current?.id, refresh) { OnlineVideos(active, shelf, current?.id, open) }
+            } }
+        }
+    }
+}
+
+@Composable
+private fun Folders(active: Active, refresh: Int, current: Long?, pick: (Folder) -> Unit) {
+    val app = LocalApp.current
+    Load(refresh, { app.accounts.scoped(active) { folders(it) } }) { folders ->
+        LazyColumn {
+            if (folders.isEmpty()) item { Text("暂无收藏夹", Modifier.padding(18.dp)) }
+            items(folders, key = { it.id }) { entry ->
+                ListItem({ Text(entry.title) }, Modifier.clickable { pick(entry) },
+                    leadingContent = { Icon(Icons.Default.Star, null) },
+                    supportingContent = { Text("${entry.count} 个内容") },
+                    colors = if (entry.id == current) ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                    else ListItemDefaults.colors())
             }
         }
     }
