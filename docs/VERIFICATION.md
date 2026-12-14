@@ -15,9 +15,24 @@ python3 tools/check_apk.py "$apk"
 sha256sum "$apk"
 ```
 
-本次构建的包名为 `com.example.piliplus.nativeapp`，版本 0.1.0，minSdk 24、targetSdk 35。为了与原版并存，使用独立包名和本地新生成的调试签名。原版的目标 SDK 是 37。调试密钥不入库，不同机器构建的签名和哈希可不同。
+本次构建的包名为 `com.example.piliplus.nativeapp`，版本 0.2.0，minSdk 24、targetSdk 35。为了与原版并存，使用独立包名和本地新生成的调试签名。原版的目标 SDK 是 37。调试密钥不入库，不同机器构建的签名和哈希可不同。
 
-## 本次结果
+## 0.2.0 结果
+
+应用源码 [2d28a53d6](https://github.com/Terryxtl/PiliPlus/commit/2d28a53d660dae595df49fbb1eddb5e3a1d09420)。交付 APK 共 17,752,617 字节，SHA-256 为 `e03a2d0e70a99079bd06bc4b328ee4a234134c9dbbd87227ec1555f5a0d09f9c`。v2 签名校验和 `zipalign -c -P 16 4` 通过。版本代码由 1 递增为 2，包名与调试签名证书同 0.1.0，未在设备上实际验证升级安装。
+
+Gradle 构建、Robolectric 测试和 Lint 成功。23 项测试全部通过，0 失败，0 跳过。另执行 `./gradlew :app:testDebugUnitTest --rerun` 强制复测，结果一致。Lint 0 错误、17 警告，含依赖版本提示、外部 App Links、备份规则、屏幕尺寸读取与 Kotlin 扩展建议。
+
+- DataTest • `timedDanmakuSortedAndUnsupportedModesExcluded`, `streamMatchesAuthorizedQualityAndAudio`, `accessRestrictionIsNotAnEmptyFeed`, `drmFailsClosed`, `localLibraryKeepsShelvesSeparate`
+- EntryTest • `weeklyFailureAndSwipeBackToFeed`, `tabsAndSearchById`, `settingsAndOfflineEntry`, `launcherSearchVideoAndLibrary`
+- OnlineApiTest • `followingAndTimelinePagination`, `privateFolderAndOnlineSearch`, `mutationsAndPostFailureSurface`, `historyCursorResumeAndCompletion`
+- SessionTest • `noCookiesNoLoginAndQrHostPinned`, `qrRoundTripPollAndRestore`, `cancelledAndMismatchedSessionNeverSaved`, `expiredSessionAndStaleActionsRejected`, `challengeDoesNotFollowRedirectOrEraseSession`, `encryptionRoundTripRandomIvTamperAndDelete`
+- SignedEntryTest • `logoutThenQrLoginThroughLauncher`, `onlineHistoryDeleteRequiresConfirmation`, `foldersToDetailAndSaveMembershipDiff`
+- SmokeTest • `videoLink`
+
+本批登录、在线资料与账号写入均使用模拟数据。账号请求没有连接真实服务，播放进度上报只检查请求结构。[账号实现及未测范围](ACCOUNTS.md)列出哪些路径需要真机和受控测试环境继续核实。此前游客探测仅代表 0.1.0 的一次快照。
+
+## 0.1.0 历史结果
 
 应用源码版本 [9c9150863](https://github.com/Terryxtl/PiliPlus/commit/9c9150863ccbb99549a431db99ae20c7ac67792a)。交付 APK 大小 17,058,069 字节，SHA-256 为 `8676e9ef1a8fd186cd6ccdd22a55447c9e23a751cfad8932d6433a3089f1db13`。apksigner v2 和 `zipalign -c -P 16 4` 校验通过。安装入口是 `com.example.piliplus.nativeapp.MainActivity`。
 
@@ -34,7 +49,7 @@ sha256sum "$apk"
 - APK 检查验证 ZIP 完整性、ABI 集合、ELF 文件头与 Flutter 资源缺失。每个架构均含 AndroidX 图形路径和 SQLite 库。arm64-v8a 为 ELF64 / EM_AARCH64 (183)，armeabi-v7a 为 ELF32 / EM_ARM (40)。
 - 云端 `adb devices` 无设备，未开放 KVM。没有在 ARM 真机安装或检查 JNI 加载、硬件解码、音画同步、触控、旋转、系统文件授权、进后台或与原版的视觉差异。模拟测试不能替代这些步骤。
 
-## 游客请求
+## 0.1.0 游客请求
 
 可用下列命令单独观察公开接口。该探测不使用账号，输出数量、响应的清晰度代码或错误。每个请求独立记录结果，任务成功仅表示探测运行完成。请检查标准输出。网络、版本、地区和权限可影响结果。
 
@@ -58,6 +73,6 @@ sha256sum "$apk"
 ## 下一批切入位置
 
 1. 先在两台目标设备安装，用同一个公开视频核对原版与当前版的首页、搜索、分 P、横竖屏、记录与返回。拍摄对照图，记录每一步触控与网络结果。重点检查 Player.kt 中的音视频合流、分段进度、速度与横屏控制。Danmaku.kt 还需从 XML 普通弹幕补齐分段、高级弹幕、合并、屏蔽和互动。
-2. 从 Bili.kt 提取独立的账号与请求层。对照原版 lib/http/login.dart、follow.dart、dynamics.dart 和 fav.dart 实现用户主动授权、退出、账号隔离、分页与冲突处理，使用专用测试账号夹具。Personal.kt 的游客收藏、关注、动态和历史只应保留在本地，不能自动上传为云端修改。
+2. 在 Session.kt、Login.kt 和 AccountApi.kt 上补系统密钥失效、服务端会话轮换、跨设备确认、真实授权接口契约与网络中断测试。优先补齐在线稍后再看的初始状态和同步失败重查、分组与多账号。Online.kt 的账号数据和游客库分开，禁止自动上传既有本机记录。
 3. 从 Personal.kt 的 ShelfPage 和 Player.kt 的 LocalPlayer 扩展支持明确获准离线的媒体，补齐下载队列、清晰度与选集、暂停、恢复、删除和断网播放。只导入授权文件的现有路径不覆盖站内缓存。
 4. 按逐屏表继续实现原生直播间、番剧及影视详情、动态互动与发布、消息、专栏、播放器附加工具、投屏、主题及完整设置。网页跳转不算原生验收通过。
