@@ -25,7 +25,15 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = '17' }
-    testOptions { unitTests.includeAndroidResources = true }
+    testOptions {
+        unitTests.includeAndroidResources = true
+        // Bound shared Robolectric state across the account, inbox and media suites.
+        unitTests.all {
+            maxHeapSize = '1024m'
+            maxParallelForks = 1
+            forkEvery = 4
+        }
+    }
 }
 
 dependencies {
