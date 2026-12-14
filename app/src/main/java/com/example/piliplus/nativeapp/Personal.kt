@@ -36,8 +36,7 @@ fun Mine(open: Open) {
         Heading("我的") {
             IconButton({ open("settings") }) { Icon(Icons.Default.Settings, "打开设置") }
         }
-        ListItem({ Text("游客") }, supportingContent = { Text("记录和收藏仅保存在本机，未登录哔哩哔哩") },
-            leadingContent = { Icon(Icons.Default.AccountCircle, null, Modifier.size(52.dp)) })
+        AccountCard(open)
         HorizontalDivider(Modifier.padding(16.dp))
         Action("离线缓存", Icons.Default.PlayArrow) { open("shelf:LOCAL") }
         Action("观看记录", Icons.AutoMirrored.Filled.List) { open("shelf:HISTORY") }
@@ -214,7 +213,7 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit) {
             app.prefs.edit().putInt("quality", quality).apply()
         }
         HorizontalDivider(Modifier.padding(16.dp))
-        ListItem({ Text("PiliPlus · 原生 Android 0.1.0") }, supportingContent = {
+        ListItem({ Text("PiliPlus · 原生 Android 0.2.0") }, supportingContent = {
             Text("GPLv3 · bggRGjQaUbCoE/PiliPlus\n基于 guozhigq/pilipala、orz12/PiliPalaX。仅用于学习与测试。")
         })
     }

@@ -32,6 +32,13 @@ import kotlinx.coroutines.*
 import java.io.IOException
 
 open class PiliApp : Application() {
+    open val accounts by lazy { Accounts(AccountApi(), EncryptedVault(this)) }
+
+    override fun onCreate() {
+        super.onCreate()
+        writes.launch { accounts.restore() }
+    }
+
     open val api by lazy { Bili() }
     open val library by lazy {
         Library(BundledSQLiteDriver().open(filesDir.resolve("library.db").absolutePath))
@@ -108,6 +115,7 @@ private fun App(app: PiliApp, initial: String?) {
                                 else -> Mine(open)
                             }
                             screen == "search" -> Search(open, back)
+                            screen == "login" -> Login(back)
                             screen == "profile" -> Column { Heading("个人中心", back); Mine(open) }
                             screen == "settings" -> Settings(mode, {
                                 mode = it
@@ -145,6 +153,8 @@ fun Choices(options: List<String>, selected: Int, select: (Int) -> Unit) {
 }
 
 fun Throwable.readable() = when (this) {
+    is Expired -> "登录状态已失效，请重新登录"
+    is AccountFailure -> message ?: "账号请求失败"
     is IOException -> message?.takeIf { it.startsWith("接口") || it.startsWith("服务") } ?: "网络连接失败，请检查网络"
     else -> "数据格式异常，暂时无法显示"
 }

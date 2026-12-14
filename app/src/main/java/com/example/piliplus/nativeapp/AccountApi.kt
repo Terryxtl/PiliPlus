@@ -1,0 +1,190 @@
+package com.example.piliplus.nativeapp
+
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+private const val PASSPORT = "https://passport.bilibili.com"
+private const val API = "https://api.bilibili.com"
+private const val LOGIN = "/x/passport-login/web/qrcode/"
+
+class Challenge(val url: String, internal val key: String)
+sealed interface Scan {
+    data object Waiting : Scan
+    data object Confirm : Scan
+    data object Timeout : Scan
+    class Approved(val session: Session) : Scan
+}
+
+data class Folder(val id: Long, val title: String, val count: Int, val selected: Boolean)
+data class RemoteVideo(val entry: Entry, val aid: Long, val historyKey: String? = null)
+data class Cursor(val max: Long = 0, val viewAt: Long = 0)
+data class Videos(val videos: List<RemoteVideo>, val next: Cursor? = null)
+
+class AccountApi(transport: OkHttpClient = OkHttpClient()) {
+    // Separate from public API, image and media clients. No redirects or implicit mutation retries.
+    private val client = transport.newBuilder().cookieJar(CookieJar.NO_COOKIES)
+        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        .callTimeout(16, TimeUnit.SECONDS).build()
+
+    private fun send(
+        path: String,
+        session: Session? = null,
+        query: Map<String, Any> = emptyMap(),
+        form: Map<String, Any>? = null,
+        onCookies: ((List<Cookie>) -> Unit)? = null
+    ): JSONObject {
+        val host = if (path.startsWith(LOGIN) || path == "/login/exit/v2") PASSPORT else API
+        val url = (host + path).toHttpUrl().newBuilder().apply {
+            query.forEach { (name, value) -> addQueryParameter(name, value.toString()) }
+        }.build()
+        val builder = Request.Builder().url(url).header("Referer", REFERER)
+            .header("User-Agent", AGENT).header("Cache-Control", "no-store")
+        if (session != null) builder.header("Cookie", session.cookie())
+        if (form != null) {
+            requireNotNull(session)
+            builder.post(FormBody.Builder().apply {
+                form.forEach { (name, value) -> add(name, value.toString()) }
+                add(if (host == PASSPORT) "biliCSRF" else "csrf", session.csrf)
+            }.build())
+        }
+        client.newCall(builder.build()).execute().use { response ->
+            if (!response.isSuccessful) throw AccountFailure("服务返回 HTTP ${response.code}")
+            val root = JSONObject(response.body?.string() ?: throw AccountFailure("服务响应为空"))
+            when (val code = root.getInt("code")) {
+                0 -> Unit
+                -101, -111 -> throw Expired()
+                -352, -412, -403 -> throw AccountFailure("服务要求额外验证，请在官方客户端处理后重试")
+                else -> throw AccountFailure("请求未完成（$code）")
+            }
+            onCookies?.invoke(Cookie.parseAll(url, response.headers))
+            return root.obj("data")
+        }
+    }
+
+    fun challenge(): Challenge {
+        val data = send(LOGIN + "generate")
+        val key = data.getString("qrcode_key")
+        val url = data.getString("url").toHttpUrl()
+        if (key.isBlank() || !url.isHttps || url.host != "passport.bilibili.com" || url.port != 443 ||
+            url.username.isNotEmpty() || url.password.isNotEmpty() ||
+            url.encodedPath != "/h5-app/passport/login/scan" || url.queryParameterValues("qrcode_key") != listOf(key))
+            throw AccountFailure("登录二维码来源不匹配")
+        return Challenge(url.toString(), key)
+    }
+
+    fun poll(challenge: Challenge): Scan {
+        var cookies = emptyMap<String, String>()
+        val data = send(LOGIN + "poll", query = mapOf("qrcode_key" to challenge.key)) { headers ->
+            cookies = headers.filter { it.expiresAt > System.currentTimeMillis() }.associate { it.name to it.value }
+        }
+        return when (data.getInt("code")) {
+            86101 -> Scan.Waiting
+            86090 -> Scan.Confirm
+            86038 -> Scan.Timeout
+            0 -> {
+                val mid = cookies["DedeUserID"]?.toLongOrNull() ?: throw AccountFailure("登录未返回完整会话")
+                Scan.Approved(Session(mid, cookies["SESSDATA"].orEmpty(), cookies["bili_jct"].orEmpty(),
+                    cookies["DedeUserID__ckMd5"].orEmpty()))
+            }
+            else -> throw AccountFailure("登录未完成，请在官方客户端检查验证状态")
+        }
+    }
+
+    fun profile(session: Session): Profile {
+        val data = send("/x/web-interface/nav", session)
+        if (!data.optBoolean("isLogin")) throw Expired()
+        return Profile(data.getLong("mid"), data.getString("uname"), data.str("face").https())
+    }
+
+    fun logout(session: Session) {
+        send("/login/exit/v2", session, form = emptyMap())
+    }
+
+    fun folders(session: Session, aid: Long? = null): List<Folder> {
+        val params = mutableMapOf<String, Any>("up_mid" to session.mid)
+        if (aid != null) {
+            params["type"] = 2
+            params["rid"] = aid
+        }
+        return send("/x/v3/fav/folder/created/list-all", session, params).list("list").map {
+            Folder(it.getLong("id"), it.str("title"), it.optInt("media_count"), it.optInt("fav_state") == 1)
+        }
+    }
+
+    fun changeFolders(session: Session, aid: Long, add: Set<Long>, remove: Set<Long>) {
+        require(aid > 0 && add.intersect(remove).isEmpty() && (add + remove).isNotEmpty())
+        send("/x/v3/fav/resource/batch-deal", session, form = mapOf("resources" to "$aid:2",
+            "add_media_ids" to add.joinToString(","), "del_media_ids" to remove.joinToString(",")))
+    }
+
+    fun favorites(session: Session, folder: Long, page: Int, keyword: String, sort: String): Videos {
+        val data = send("/x/v3/fav/resource/list", session, mapOf("media_id" to folder,
+            "pn" to page, "ps" to 20, "keyword" to keyword, "order" to sort,
+            "type" to 0, "tid" to 0, "platform" to "web"))
+        val raw = data.list("medias")
+        val videos = raw.mapNotNull {
+            val bv = videoId(it.str("bvid").ifEmpty { it.str("bv_id") }) ?: return@mapNotNull null
+            if (it.optInt("type", 2) != 2) return@mapNotNull null
+            RemoteVideo(Entry(bv, it.str("title"), it.str("cover").https(), it.obj("upper").str("name")), it.getLong("id"))
+        }
+        return Videos(videos, if (data.optBoolean("has_more", raw.size == 20)) Cursor(page + 1L) else null)
+    }
+
+    fun history(session: Session, cursor: Cursor): Videos {
+        val data = send("/x/web-interface/history/cursor", session, mapOf("type" to "archive",
+            "ps" to 20, "max" to cursor.max, "view_at" to cursor.viewAt))
+        val raw = data.list("list")
+        val videos = raw.mapNotNull {
+            val h = it.obj("history")
+            if (h.str("business") != "archive") return@mapNotNull null
+            val bv = videoId(h.str("bvid")) ?: return@mapNotNull null
+            val seconds = it.optLong("progress")
+            val part = (h.optInt("page", 1) - 1).coerceAtLeast(0)
+            val route = "$bv#$part@${seconds.coerceIn(0, 604800) * 1000}"
+            val label = if (seconds < 0) "已看完" else "已看 ${seconds / 60}分${seconds % 60}秒"
+            val aid = h.getLong("oid")
+            RemoteVideo(Entry(route, it.str("title"), it.str("cover").https(), it.str("author_name"),
+                info = label), aid, "archive_${it.optLong("kid", aid)}")
+        }
+        val last = raw.lastOrNull()
+        val next = last?.let {
+            val c = data.obj("cursor")
+            Cursor(c.optLong("max", it.obj("history").optLong("oid")), c.optLong("view_at", it.optLong("view_at")))
+        }?.takeIf { it != cursor && it.viewAt > 0 && it.max > 0 }
+        return Videos(videos, next)
+    }
+
+    fun deleteHistory(session: Session, kid: String) {
+        require(kid.matches(Regex("archive_[0-9]+")))
+        send("/x/v2/history/delete", session, form = mapOf("kid" to kid, "jsonp" to "jsonp"))
+    }
+
+    fun heartbeat(session: Session, bv: String, cid: Long, seconds: Long) {
+        require(videoId(bv) == bv && cid > 0 && seconds >= -1)
+        send("/x/click-interface/web/heartbeat", session, form = mapOf(
+            "bvid" to bv, "cid" to cid, "type" to 3, "played_time" to seconds))
+    }
+
+    fun later(session: Session, page: Int, keyword: String): Videos {
+        val data = send("/x/v2/history/toview/web", session, mapOf("pn" to page, "ps" to 20,
+            "key" to keyword, "viewed" to 0, "asc" to false, "need_split" to true))
+        val raw = data.list("list")
+        val videos = raw.mapNotNull {
+            val bv = videoId(it.str("bvid")) ?: return@mapNotNull null
+            RemoteVideo(Entry(bv, it.str("title"), it.str("pic").https(), it.obj("owner").str("name")), it.getLong("aid"))
+        }
+        return Videos(videos, if (raw.isNotEmpty() && data.optInt("count") > page * 20) Cursor(page + 1L) else null)
+    }
+
+    fun setLater(session: Session, aid: Long, add: Boolean) {
+        require(aid > 0)
+        if (add) send("/x/v2/history/toview/add", session, form = mapOf("aid" to aid))
+        else send("/x/v2/history/toview/v2/dels", session, form = mapOf("resources" to aid))
+    }
+}
