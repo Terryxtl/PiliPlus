@@ -110,7 +110,7 @@ private fun InboxPage(owner: Active, back: () -> Unit) {
                     val result = withContext(Dispatchers.IO) { accounts.messages(owner, box, selected?.id, cursor) }
                     page.accept(result, reset)
                     if (selected != null) viewed[box to selected.id] = selected
-                    if (reset) page.scroll.scrollToItem(0)
+                    if (reset && page.scroll.canScrollBackward) page.scroll.requestScrollToItem(0)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
