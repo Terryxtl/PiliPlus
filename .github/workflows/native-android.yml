@@ -32,6 +32,13 @@ jobs:
       - name: Unit tests
         if: success()
         run: ./gradlew --no-daemon $GRADLE_ARGS :app:testDebugUnitTest --continue 2>&1 | tee test.log; exit ${PIPESTATUS[0]}
+      - name: Test summary
+        if: always()
+        run: |
+          for f in app/build/test-results/testDebugUnitTest/*.xml; do
+            [ -f "$f" ] || continue
+            grep -o '<testsuite name="[^"]*" tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' "$f" | sed 's/<testsuite //'
+          done | tee -a "$GITHUB_STEP_SUMMARY"
       # Turn Kotlin compiler errors and failed tests into annotations so they show on the commit.
       - name: Report errors
         if: failure()
