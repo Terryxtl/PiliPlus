@@ -6,7 +6,7 @@ import java.io.IOException
 
 /**
  * Native 专栏 (cv) reading. Ported from upstream lib/http/dynamics.dart (articleView, articleList)
- * and lib/pages/article/** (body selection: opus paragraphs, then ops JSON, then HTML).
+ * and lib/pages/article (body selection: opus paragraphs, then ops JSON, then HTML).
  *
  * Bodies are reduced to a few plain blocks. Nothing here runs page code: HTML is tokenised only
  * to find text, headings, quotes, dividers and images, and everything else degrades to text.
