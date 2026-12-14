@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -115,12 +116,12 @@ fun Search(open: Open, back: () -> Unit) {
         if (!app.prefs.getBoolean("private", false)) app.writes.launch {
             app.library.put(Shelf.QUERY, Entry(text, text))
         }
-        val id = videoId(text)
+        val id = videoRoute(text)
         if (id != null) open(id) else term = text
     }
     Column {
         Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(back) { Icon(Icons.Default.ArrowBack, "返回") }
+            IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
             OutlinedTextField(input, { input = it.take(200); if (input.isEmpty()) term = "" },
                 Modifier.weight(1f), placeholder = { Text("关键词或 BV 号") }, singleLine = true,
                 shape = RoundedCornerShape(28.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -130,7 +131,22 @@ fun Search(open: Open, back: () -> Unit) {
                 } })
             TextButton({ submit(input) }) { Text("搜索") }
         }
-        if (term.isEmpty()) {
+        var hints by remember { mutableStateOf(emptyList<String>()) }
+        LaunchedEffect(input, term) {
+            hints = emptyList()
+            if (input.isBlank() || input == term || input.contains("://") || videoId(input) != null ||
+                app.prefs.getBoolean("private", false)) return@LaunchedEffect
+            delay(350)
+            val text = input.trim()
+            hints = withContext(Dispatchers.IO) { runCatching { app.api.suggestions(text) }.getOrDefault(emptyList()) }
+        }
+        if (hints.isNotEmpty()) {
+            LazyColumn {
+                items(hints) { hint ->
+                    ListItem({ Text(hint) }, Modifier.clickable { submit(hint) }, leadingContent = { Icon(Icons.Default.Search, null) })
+                }
+            }
+        } else if (term.isEmpty()) {
             LazyColumn(Modifier.padding(horizontal = 16.dp)) {
                 item {
                     Heading("搜索历史") {

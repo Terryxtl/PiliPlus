@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,7 +40,7 @@ fun Mine(open: Open) {
             leadingContent = { Icon(Icons.Default.AccountCircle, null, Modifier.size(52.dp)) })
         HorizontalDivider(Modifier.padding(16.dp))
         Action("离线缓存", Icons.Default.PlayArrow) { open("shelf:LOCAL") }
-        Action("观看记录", Icons.Default.List) { open("shelf:HISTORY") }
+        Action("观看记录", Icons.AutoMirrored.Filled.List) { open("shelf:HISTORY") }
         Action("我的收藏", Icons.Default.Star) { open("shelf:FAVORITE") }
         Action("稍后再看", Icons.Default.CheckCircle) { open("shelf:LATER") }
         Action("我的关注", Icons.Default.Person) { open("shelf:FOLLOW") }

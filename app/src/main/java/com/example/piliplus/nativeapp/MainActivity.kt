@@ -12,9 +12,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,8 +37,11 @@ open class PiliApp : Application() {
         Library(BundledSQLiteDriver().open(filesDir.resolve("library.db").absolutePath))
     }
     val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
+    @OptIn(ExperimentalCoroutinesApi::class)
     val writes = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
-    fun note(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+    fun note(text: String) {
+        android.os.Handler(mainLooper).post { Toast.makeText(this, text, Toast.LENGTH_SHORT).show() }
+    }
     fun external(url: String) {
         val uri = Uri.parse(url)
         if (uri.scheme != "https" || uri.host?.endsWith(".bilibili.com") != true) return
@@ -49,7 +55,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val initial = intent.dataString?.let(::videoId)
+        val initial = intent.dataString?.let(::videoRoute)
         setContent { App(application as PiliApp, initial) }
     }
 }
@@ -121,7 +127,7 @@ private fun App(app: PiliApp, initial: String?) {
 @Composable
 fun Heading(title: String, back: (() -> Unit)? = null, action: @Composable RowScope.() -> Unit = {}) {
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (back != null) IconButton(back) { Icon(Icons.Default.ArrowBack, "返回") }
+        if (back != null) IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
         Text(title, Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.titleLarge)
         action()
     }
@@ -170,9 +176,10 @@ fun <T : Any> Load(id: Any, fetch: () -> T, content: @Composable (T) -> Unit) {
 @Composable
 fun Home(open: Open) {
     val api = LocalApp.current.api
-    var section by rememberSaveable { mutableIntStateOf(1) }
+    val scope = rememberCoroutineScope()
     var zone by rememberSaveable { mutableIntStateOf(0) }
     val names = listOf("直播", "推荐", "热门", "分区", "番剧", "影视")
+    val pager = rememberPagerState(initialPage = 1) { names.size }
     val zones = mapOf("全站" to 0, "动画" to 1, "音乐" to 3, "游戏" to 4, "科技" to 188, "生活" to 160, "知识" to 36)
     Column {
         Row(Modifier.padding(start = 14.dp, top = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -184,17 +191,45 @@ fun Home(open: Open) {
                 }
             }
             IconButton({ open("shelf:LATER") }) { Icon(Icons.Default.PlayArrow, "稍后再看") }
-            IconButton({ open("shelf:HISTORY") }) { Icon(Icons.Default.List, "观看记录") }
+            IconButton({ open("shelf:HISTORY") }) { Icon(Icons.AutoMirrored.Filled.List, "观看记录") }
         }
-        TabRow(section, divider = {}) {
+        TabRow(pager.currentPage, divider = {}) {
             names.forEachIndexed { i, name ->
-                Tab(i == section, { section = i }) {
+                Tab(i == pager.currentPage, { scope.launch { pager.animateScrollToPage(i) } }) {
                     Text(name, Modifier.padding(vertical = 12.dp), maxLines = 1)
                 }
             }
         }
-        if (section == 3) Choices(zones.keys.toList(), zone) { zone = it }
-        val label = names[section]
-        Feed(label to zone, open, section != 3) { page -> api.feed(label, page, zones.values.elementAt(zone)) }
+        HorizontalPager(pager, Modifier.weight(1f)) { section ->
+            Column(Modifier.fillMaxSize()) {
+                if (section == 3) Choices(zones.keys.toList(), zone) { zone = it }
+                val label = names[section]
+                if (label == "热门") Hot(open)
+                else Feed(label to zone, open, section != 3) { page -> api.feed(label, page, zones.values.elementAt(zone)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Hot(open: Open) {
+    val api = LocalApp.current.api
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    Choices(listOf("综合热门", "每周必看", "入站必刷"), tab) { tab = it }
+    when (tab) {
+        0 -> Feed("popular", open) { api.feed("热门", it, 0) }
+        1 -> Load("weekly", { api.weekly() }) { weeks ->
+            var index by rememberSaveable { mutableIntStateOf(0) }
+            val current = weeks.getOrNull(index)
+            if (current == null) Text("暂无周榜", Modifier.padding(16.dp))
+            else {
+                LazyRow(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(weeks.size) { i -> FilterChip(index == i, { index = i }, { Text("第${weeks[i].first}期") }) }
+                }
+                Text(current.second, Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.bodySmall)
+                Feed(current.first, open, false) { api.weeklyVideos(current.first) }
+            }
+        }
+        else -> Feed("classics", open) { api.classics(it) }
     }
 }

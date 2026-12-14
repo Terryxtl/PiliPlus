@@ -19,6 +19,12 @@ fun videoId(input: String): String? = bv.matchEntire(input)?.value
     ?: Regex("""https://(?:www|m)\.bilibili\.com/video/(BV[a-zA-Z0-9]{10})(?:[/?#].*)?""")
         .matchEntire(input)?.groupValues?.get(1)
 
+fun videoRoute(input: String): String? {
+    val id = videoId(input) ?: return null
+    val number = android.net.Uri.parse(input).takeIf { it.isHierarchical }?.getQueryParameter("p")?.toIntOrNull()
+    return if (number != null && number > 1) "$id#${number - 1}" else id
+}
+
 data class Entry(
     val id: String, val title: String, val image: String = "", val by: String = "",
     val mid: String = "", val info: String = ""
@@ -106,8 +112,8 @@ class Bili(private val get: (String) -> ByteArray = ::request) {
 
     fun feed(section: String, page: Int, zone: Int): List<Entry> {
         val data = when (section) {
-            "推荐" -> api("/x/web-interface/wbi/index/top/feed/rcmd", "fresh_idx" to page,
-                "fresh_idx_1h" to page, "ps" to 20, "feed_version" to "V8").obj("data").list("item")
+            "推荐" -> api("/x/web-interface/wbi/index/top/feed/rcmd", "fresh_idx" to page - 1, "version" to 1, "homepage_ver" to 1,
+                "brush" to page - 1, "fresh_type" to 4, "ps" to 20, "feed_version" to "V8").obj("data").list("item")
             "热门" -> api("/x/web-interface/popular", "pn" to page, "ps" to 20).obj("data").list("list")
             "分区" -> api("/x/web-interface/ranking/v2", "rid" to zone, "type" to "all").obj("data").list("list")
             "直播" -> return api("https://api.live.bilibili.com/xlive/web-interface/v1/second/getUserRecommend",
@@ -121,6 +127,15 @@ class Bili(private val get: (String) -> ByteArray = ::request) {
         }
         return data.mapNotNull { it.video() }
     }
+
+    fun weekly() = api("/x/web-interface/popular/series/list").obj("data").list("list")
+        .map { it.getInt("number") to it.str("subject") }
+    fun weeklyVideos(number: Int) = api("/x/web-interface/popular/series/one", "number" to number)
+        .obj("data").list("list").mapNotNull { it.video() }
+    fun classics(page: Int) = api("/x/web-interface/popular/precious", "page_size" to 100, "page" to page)
+        .obj("data").list("list").mapNotNull { it.video() }
+    fun suggestions(input: String) = api("/x/web-interface/suggest", "term" to input, "highlight" to 0)
+        .obj("data").obj("result").list("tag").map { it.str("term") }.filter { it.isNotBlank() }
 
     fun trending(): List<String> = api("/x/v2/search/trending/ranking", "limit" to 20)
         .obj("data").list("list").map { it.str("keyword") }.filter(String::isNotBlank)
@@ -147,7 +162,7 @@ class Bili(private val get: (String) -> ByteArray = ::request) {
 
     fun detail(id: String): Detail {
         require(videoId(id) == id)
-        val data = api("/x/web-interface/view", "bvid" to id).getJSONObject("data")
+        val data = api("/x/web-interface/wbi/view", "bvid" to id).getJSONObject("data")
         val entry = data.video() ?: throw IOException("无视频详情")
         val parts = data.list("pages").map { Part(it.getLong("cid"), it.str("part")) }
         return Detail(entry, data.getLong("aid"), data.str("desc"),

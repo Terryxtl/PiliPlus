@@ -1,0 +1,10 @@
+// Explicit opt-in with ./gradlew -I tools/guest-probe.gradle :app:testDebugUnitTest --tests '*GuestProbe'
+allprojects {
+    plugins.withId('com.android.application') {
+        android.sourceSets.test.java.srcDir rootProject.file('tools/guest')
+    }
+    tasks.withType(Test).configureEach {
+        testLogging.showStandardStreams = true
+        outputs.upToDateWhen { false }
+    }
+}

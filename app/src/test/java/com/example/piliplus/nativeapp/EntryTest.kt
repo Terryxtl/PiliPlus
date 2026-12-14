@@ -1,0 +1,73 @@
+package com.example.piliplus.nativeapp
+
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.sqlite.driver.AndroidSQLiteDriver
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+const val VIDEO = """{"bvid":"BV17x411w7KC","title":"测试投稿","aid":17,"cid":19,"owner":{"mid":42,"name":"测试作者"},"desc":"视频简介内容","pages":[{"cid":19,"part":"开场"},{"cid":20,"part":"结尾"}]}"""
+
+class TestApp : PiliApp() {
+    override val library by lazy { Library(AndroidSQLiteDriver().open(":memory:")) }
+    override val api = Bili { url ->
+        when {
+            "/nav" in url -> """{"code":-101,"data":{"wbi_img":{"img_url":"https://example.org/0123456789abcdef0123456789abcdef.png","sub_url":"https://example.org/0123456789abcdef0123456789abcdef.png"}}}"""
+            "/feed/rcmd" in url -> """{"code":0,"data":{"item":[$VIDEO]}}"""
+            "/search/type" in url -> """{"code":0,"data":{"result":[$VIDEO]}}"""
+            "/search/trending" in url -> """{"code":0,"data":{"list":[{"keyword":"编程"}]}}"""
+            "/view?" in url -> """{"code":0,"data":$VIDEO}"""
+            "/reply?" in url -> """{"code":0,"data":{"replies":[{"member":{"uname":"小明"},"content":{"message":"评论内容"}}]}}"""
+            else -> """{"code":-352}"""
+        }.toByteArray()
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = TestApp::class)
+class EntryTest {
+    @get:Rule val rule = createAndroidComposeRule<MainActivity>()
+
+    private fun see(text: String) {
+        rule.waitUntil(6000) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        if (text == "视频简介内容") rule.onNodeWithText(text).performScrollTo()
+        rule.onNodeWithText(text).assertIsDisplayed()
+    }
+
+    @Test fun launcherSearchVideoAndLibrary() {
+        see("测试投稿")
+        rule.onNodeWithText("搜索视频、番剧、用户").performClick()
+        see("编程")
+        rule.onNodeWithText("编程").performClick()
+        see("测试投稿")
+        rule.onNodeWithText("测试投稿").performClick()
+        see("视频简介内容")
+        rule.onNodeWithText("收藏").performClick()
+        see("✓ 收藏")
+        rule.onNodeWithText("评论").performClick()
+        see("评论内容")
+        rule.onNodeWithContentDescription("返回").performClick()
+        see("测试投稿")
+        rule.onNodeWithContentDescription("返回").performClick()
+        rule.onNodeWithText("我的").performClick()
+        rule.onNodeWithText("我的收藏").performClick()
+        see("测试投稿")
+        rule.onNodeWithContentDescription("移除").performClick()
+        see("暂无内容")
+    }
+
+    @Test fun tabsAndSearchById() {
+        rule.onNodeWithText("热门").performClick()
+        see("重试")
+        rule.onNodeWithText("动态").performClick()
+        see("搜索用户")
+        rule.onNodeWithText("搜索用户").performClick()
+        rule.onNode(hasSetTextAction()).performTextInput("BV17x411w7KC")
+        rule.onNodeWithText("搜索").performClick()
+        see("视频简介内容")
+        see("重试")
+    }
+}
