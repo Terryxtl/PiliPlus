@@ -30,7 +30,8 @@ data class Entry(
     val mid: String = "", val info: String = ""
 )
 data class Part(val cid: Long, val name: String)
-data class Detail(val video: Entry, val aid: Long, val description: String, val parts: List<Part>)
+data class Detail(val video: Entry, val aid: Long, val description: String, val parts: List<Part>,
+                  val offlineAllowed: Boolean = false)
 data class Comment(val author: String, val message: String, val likes: Int, val replies: List<Comment>)
 fun JSONArray?.objects() = (0 until (this?.length() ?: 0)).mapNotNull { this?.optJSONObject(it) }
 fun JSONObject.obj(key: String) = optJSONObject(key) ?: JSONObject()
@@ -170,7 +171,8 @@ class Bili(private val get: (String) -> ByteArray = ::request) {
         val entry = data.video() ?: throw IOException("无视频详情")
         val parts = data.list("pages").map { Part(it.getLong("cid"), it.str("part")) }
         return Detail(entry, data.getLong("aid"), data.str("desc"),
-            parts.ifEmpty { listOf(Part(data.getLong("cid"), entry.title)) })
+            parts.ifEmpty { listOf(Part(data.getLong("cid"), entry.title)) },
+            entry.id == id && data.permitsOffline())
     }
     fun related(id: String) = api("/x/web-interface/archive/related", "bvid" to id).list("data").mapNotNull { it.video() }
     fun comments(aid: Long, sort: Int, page: Int): List<Comment> {
@@ -208,6 +210,16 @@ class Bili(private val get: (String) -> ByteArray = ::request) {
             "fnval" to 16, "fnver" to 0,
             *if (separateTracks) emptyArray() else arrayOf("platform" to "html5")).getJSONObject("data")
         return data.playable(quality)
+    }
+
+    internal fun offlineSource(task: OfflineItem): OfflineSource {
+        // Always re-read permission and part membership, even for a resumed transfer.
+        val detail = detail(task.bvid)
+        if (!detail.offlineAllowed || detail.parts.none { it.cid == task.cid })
+            throw OfflineError("服务未授权该分集离线缓存")
+        val data = api("/x/player/wbi/playurl", "bvid" to task.bvid, "cid" to task.cid,
+            "qn" to task.quality, "fnval" to 16, "fnver" to 0, "platform" to "html5").getJSONObject("data")
+        return data.offlineSource(task.quality)
     }
 
     fun captions(id: String, cid: Long): List<Caption> =
