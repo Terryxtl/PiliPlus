@@ -79,14 +79,16 @@ fun Feed(id: Any, open: Open, paginate: Boolean = true, fetch: (Int) -> List<Ent
             }.onFailure { error = it.readable() }
             loading = false
         }
+        // Capture the same immutable list for both the grid count and cell lookup.
+        val visibleEntries = entries
         PullToRefreshBox(loading && page == 1 && refresh > 0, { refresh++ }, Modifier.fillMaxSize()) {
             LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(7.dp)) {
-                items(entries, key = { it.id }) { Cover(it, open) }
+                items(visibleEntries, key = { it.id }) { Cover(it, open) }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     when {
                         error != null -> Failure(error!!) { attempt++ }
                         loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                        entries.isEmpty() -> Failure("暂无内容") { refresh++ }
+                        visibleEntries.isEmpty() -> Failure("暂无内容") { refresh++ }
                         !end -> TextButton({ page++ }) { Text("加载更多") }
                         else -> TextButton({ refresh++ }) { Text("刷新") }
                     }

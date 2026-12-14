@@ -24,7 +24,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.*
 
 @Composable
-private fun Action(label: String, icon: ImageVector, action: () -> Unit) {
+internal fun Action(label: String, icon: ImageVector, action: () -> Unit) {
     ListItem({ Text(label) }, Modifier.clickable(onClick = action),
         leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) })
 }
@@ -37,6 +37,7 @@ fun Mine(open: Open) {
             IconButton({ open("settings") }) { Icon(Icons.Default.Settings, "打开设置") }
         }
         AccountCard(open)
+        signedIn()?.let { OnlineLibrary(open, it) }
         HorizontalDivider(Modifier.padding(16.dp))
         Action("离线缓存", Icons.Default.PlayArrow) { open("shelf:LOCAL") }
         Action("观看记录", Icons.AutoMirrored.Filled.List) { open("shelf:HISTORY") }

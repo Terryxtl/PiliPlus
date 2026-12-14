@@ -1,6 +1,6 @@
 package com.example.piliplus.nativeapp
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import android.graphics.Bitmap
 import android.view.WindowManager
 import androidx.compose.foundation.*
@@ -14,7 +14,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -77,7 +76,7 @@ internal fun qrBitmap(url: String): Bitmap {
 @Composable
 fun Login(back: () -> Unit) {
     val app = LocalApp.current
-    val window = (LocalContext.current as Activity).window
+    val window = requireNotNull(LocalActivity.current).window
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state by app.accounts.state.collectAsState()
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }

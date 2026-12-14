@@ -45,6 +45,8 @@ open class PiliApp : Application() {
     }
     val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
     @OptIn(ExperimentalCoroutinesApi::class)
+    val reports = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    @OptIn(ExperimentalCoroutinesApi::class)
     val writes = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     fun note(text: String) {
         android.os.Handler(mainLooper).post { Toast.makeText(this, text, Toast.LENGTH_SHORT).show() }
@@ -121,6 +123,7 @@ private fun App(app: PiliApp, initial: String?) {
                                 mode = it
                                 app.prefs.edit().putInt("theme", it).apply()
                             }, back)
+                            screen.startsWith("account:") -> OnlineShelf(Shelf.valueOf(screen.substringAfter(':')), open, back)
                             screen.startsWith("shelf:") -> ShelfPage(Shelf.valueOf(screen.substringAfter(':')), open, back)
                             screen.startsWith("user:") -> Member(screen.substringAfter(':'), open, back)
                             screen.startsWith("content:") -> LocalPlayer(screen, back)

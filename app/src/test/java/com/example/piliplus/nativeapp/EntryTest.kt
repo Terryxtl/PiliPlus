@@ -11,7 +11,7 @@ import org.robolectric.annotation.Config
 
 const val VIDEO = """{"bvid":"BV17x411w7KC","title":"测试投稿","aid":17,"cid":19,"owner":{"mid":42,"name":"测试作者"},"desc":"视频简介内容","pages":[{"cid":19,"part":"开场"},{"cid":20,"part":"结尾"}]}"""
 
-class TestApp : PiliApp() {
+open class TestApp : PiliApp() {
     override val library by lazy { Library(AndroidSQLiteDriver().open(":memory:")) }
     override val api = Bili { url ->
         when {
@@ -45,6 +45,9 @@ class EntryTest {
         see("测试投稿")
         rule.onNodeWithText("测试投稿").performClick()
         see("视频简介内容")
+        rule.waitUntil(6000) {
+            rule.onAllNodes(hasText("收藏") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
         rule.onNodeWithText("收藏").performClick()
         see("✓ 收藏")
         rule.onNodeWithText("评论").performClick()

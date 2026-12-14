@@ -38,7 +38,9 @@ fun qualityLabel(q: Int) = mapOf(16 to "360P", 32 to "480P", 64 to "720P", 80 to
 fun Video(route: String, open: Open, back: () -> Unit) {
     val app = LocalApp.current
     val id = route.substringBefore('#')
-    var part by rememberSaveable { mutableIntStateOf(route.substringAfter('#', "0").toIntOrNull() ?: 0) }
+    val requestedPart = route.substringAfter('#', "0").substringBefore('@').toIntOrNull() ?: 0
+    val onlineProgress = route.substringAfter('@', "").toLongOrNull()
+    var part by rememberSaveable { mutableIntStateOf(requestedPart) }
     var full by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var quality by rememberSaveable { mutableIntStateOf(app.prefs.getInt("quality", 32)) }
@@ -61,8 +63,12 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                 item.copy(id = "$id#$index", title = "${item.title} · P${index + 1}")
             key(cid, quality) {
                 Load(cid, {
-                    val position = if (app.prefs.getBoolean("resume", true) && !app.prefs.getBoolean("private", false))
-                        app.library.progress(Shelf.HISTORY, history.id) ?: 0L else 0L
+                    val position = when {
+                        !app.prefs.getBoolean("resume", true) || app.prefs.getBoolean("private", false) -> 0L
+                        onlineProgress != null && index == requestedPart -> onlineProgress
+                        app.accounts.state.value is Identity.Signed -> 0L
+                        else -> app.library.progress(Shelf.HISTORY, history.id) ?: 0L
+                    }
                     app.api.stream(id, cid, quality) to position
                 }) { (stream, position) ->
                     Playback(stream, cid, position, history, full, { full = !full }, { quality = it })
@@ -79,9 +85,11 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                         Text(item.title, style = MaterialTheme.typography.titleMedium)
                         Text(item.info, style = MaterialTheme.typography.bodySmall)
                         if (item.mid.isNotBlank()) TextButton({ open("user:" + item.mid) }) { Text(item.by + "  ›") }
+                        val active = signedIn()
+                        if (active != null) key(active) { RemoteActions(active, detail) }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Toggle(Shelf.FAVORITE, item, "收藏")
-                            Toggle(Shelf.LATER, item, "稍后再看")
+                            Toggle(Shelf.FAVORITE, item, if (active == null) "收藏" else "本机收藏")
+                            Toggle(Shelf.LATER, item, if (active == null) "稍后再看" else "本机稍后再看")
                         }
                         if (detail.parts.size > 1) {
                             Text("选集 · ${detail.parts.size} P")
@@ -131,12 +139,30 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
             playWhenReady = app.prefs.getBoolean("auto", true)
         }
     }
+    val owner = remember(player) { (app.accounts.state.value as? Identity.Signed)?.account }
     DisposableEffect(player, lifecycle) {
+        var lastReport = Long.MIN_VALUE
         var started = false
         fun save() {
             if (item == null || !started || app.prefs.getBoolean("private", false)) return
-            val offset = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition
-            app.writes.launch { app.library.put(Shelf.HISTORY, item, offset) }
+            val ended = player.playbackState == Player.STATE_ENDED
+            val offset = if (ended) 0L else player.currentPosition.coerceAtLeast(0)
+            if (owner == null) {
+                if (app.accounts.state.value is Identity.Guest)
+                    app.writes.launch { app.library.put(Shelf.HISTORY, item, offset) }
+                return
+            }
+            val seconds = if (ended) -1 else offset / 1000
+            if (cid == null || lastReport == seconds || !owner.reportHistory.value) return
+            lastReport = seconds
+            app.reports.launch {
+                if (!owner.reportHistory.value || app.prefs.getBoolean("private", false)) return@launch
+                runCatching {
+                    app.accounts.scoped(owner) { heartbeat(it, item.id.substringBefore('#'), cid, seconds) }
+                }.onFailure {
+                    if (owner.reportHistory.compareAndSet(true, false)) app.note("同步失败，已暂停上传播放进度")
+                }
+            }
         }
         val listener = object : Player.Listener {
             override fun onPlayerError(exception: PlaybackException) { error = true }
@@ -151,7 +177,14 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
         lifecycle.addObserver(observer)
         player.addListener(listener)
         player.prepare()
+        val periodic = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+            while (true) {
+                delay(30000)
+                if (player.isPlaying) save()
+            }
+        }
         onDispose {
+            periodic.cancel()
             save()
             lifecycle.removeObserver(observer)
             player.removeListener(listener)
