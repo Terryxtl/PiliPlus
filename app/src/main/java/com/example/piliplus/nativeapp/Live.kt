@@ -1,0 +1,144 @@
+package com.example.piliplus.nativeapp
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.*
+
+internal fun contentRoute(input: String): String? {
+    val room = Regex("""https://live\.bilibili\.com/([1-9]\d*)(?:[/?#].*)?""")
+        .matchEntire(input)?.groupValues?.get(1)?.toLongOrNull()
+    return if (room != null) "live:$room" else videoRoute(input)
+}
+
+@Composable
+internal fun LiveHome(open: Open) {
+    val api = LocalApp.current.api
+    var section by rememberSaveable { mutableIntStateOf(0) }
+    var parent by rememberSaveable { mutableLongStateOf(0) }
+    var child by rememberSaveable { mutableLongStateOf(0) }
+    Choices(listOf("推荐直播", "直播分区"), section) { section = it }
+    if (section == 0) {
+        Feed("live", open) { page -> api.guest { feed("直播", page, 0) } }
+        return
+    }
+    var refresh by remember { mutableIntStateOf(0) }
+    Load(refresh, { api.guest { areas() } }) { groups ->
+        val area = groups.firstOrNull { it.id == parent } ?: groups.firstOrNull()
+        if (area == null) Failure("暂无直播分区") { refresh++ }
+        else {
+            Choices(groups.map { it.name }, groups.indexOf(area)) {
+                parent = groups[it].id
+                child = 0
+            }
+            val selected = area.children.indexOfFirst { it.id == child } + 1
+            val sub = area.children.getOrNull(selected - 1)?.id ?: 0
+            if (area.children.isNotEmpty()) key(area.id) {
+                Choices(listOf("全部") + area.children.map { it.name }, selected) {
+                    child = area.children.getOrNull(it - 1)?.id ?: 0
+                }
+            }
+            Feed(area.id to sub, open) { page -> api.guest { areaRooms(area.id, sub, page) } }
+        }
+    }
+}
+
+private fun statusText(status: Int) = when (status) {
+    0 -> "未开播或已下播"
+    2 -> "当前为轮播，暂不支持"
+    else -> "直播状态未知"
+}
+
+@Composable
+internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
+    val app = LocalApp.current
+    var revision by remember { mutableIntStateOf(0) }
+    var quality by rememberSaveable { mutableIntStateOf(0) }
+    var playing by rememberSaveable { mutableStateOf(app.prefs.getBoolean("auto", true)) }
+    var messages by rememberSaveable { mutableStateOf(app.prefs.getBoolean("dm", true)) }
+    Column {
+        Heading("直播间", back) {
+            TextButton({ revision++ }) { Text("刷新房间") }
+        }
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Load(revision, { app.api.guest { room(id) } }) { room ->
+                Text(room.title, style = MaterialTheme.typography.titleLarge)
+                Text(listOf("房间 #${room.id}", room.area, room.watched).filter(String::isNotBlank)
+                    .joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                if (room.status != null && room.status != 1) Text(statusText(room.status))
+                else Load(quality, { app.api.guest { livePlay(room.id, quality) } }) player@{ play ->
+                    if (play.status != 1) Text(statusText(play.status))
+                    else {
+                        var blocked by remember { mutableStateOf(false) }
+                        var line by remember { mutableIntStateOf(0) }
+                        val source = play.lines[line]
+                        key(source) {
+                            GuestPlayer(source.url, source.format, playing, { playing = it }, { revision++ }) {
+                                blocked = true
+                            }
+                        }
+                        if (blocked) return@player
+                        if (quality > 0 && quality != play.quality)
+                            Text("所选画质不可用，当前为${play.options[play.quality]}")
+                        Choices(play.options.values.toList(), play.options.keys.indexOf(play.quality)) {
+                            quality = play.options.keys.elementAt(it)
+                        }
+                        Choices(play.lines.mapIndexed { i, item -> "线路 ${i + 1} · ${item.format.uppercase()}" }, line) {
+                            line = it
+                        }
+                        FilterChip(messages, { messages = !messages }, { Text(if (messages) "关闭弹幕" else "开启弹幕") })
+                        if (messages) RecentMessages(room.id)
+                    }
+                }
+                if (room.anchor.isNotBlank()) TextButton({ open("user:${room.uid}") }, enabled = room.uid > 0) {
+                    Text("主播 · ${room.anchor}")
+                }
+                if (room.description.isNotBlank()) Text(room.description)
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentMessages(id: Long) {
+    val api = LocalApp.current.api
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var refresh by remember { mutableIntStateOf(0) }
+    var batch by remember { mutableStateOf<List<LiveMessage>?>(null) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(id, refresh, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (failure != null) return@repeatOnLifecycle
+            while (isActive) {
+                try {
+                    batch = api.guest { recentMessages(id) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failure = e.readable()
+                    break
+                }
+                delay(15_000)
+            }
+        }
+    }
+    Text("近期弹幕 · 每 15 秒刷新", style = MaterialTheme.typography.titleSmall)
+    when {
+        failure != null -> Failure(failure!!) { failure = null; batch = null; refresh++ }
+        batch == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+        batch!!.isEmpty() -> Text("暂无弹幕")
+        else -> batch!!.asReversed().forEach {
+            Text(listOf(it.author, it.text).filter(String::isNotBlank).joinToString("  "), style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}

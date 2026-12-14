@@ -52,6 +52,8 @@ open class PiliApp : Application() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     open fun sourceFor(stream: Stream, item: Entry?) = stream.source(this, item)
 
+    internal open val mediaClient by lazy { okhttp3.OkHttpClient() }
+
     open val api by lazy { Bili() }
     open val library by lazy {
         Library(BundledSQLiteDriver().open(filesDir.resolve("library.db").absolutePath))
@@ -82,7 +84,7 @@ class MainActivity : ComponentActivity() {
         inPip = isInPictureInPictureMode
         addOnPictureInPictureModeChangedListener { inPip = it.isInPictureInPictureMode }
         enableEdgeToEdge()
-        val initial = intent.dataString?.let(::videoRoute)
+        val initial = intent.dataString?.let(::contentRoute)
         setContent { App(application as PiliApp, initial) }
     }
 }
@@ -134,6 +136,7 @@ private fun App(app: PiliApp, initial: String?) {
                                 1 -> Updates(open)
                                 else -> Mine(open)
                             }
+                            screen.startsWith("live:") -> LiveRoom(screen.substringAfter(':').toLong(), open, back)
                             screen == "search" -> Search(open, back)
                             screen == "login" -> Login(back)
                             screen == "following" -> Following(open, back)
@@ -239,7 +242,8 @@ fun Home(open: Open) {
             Column(Modifier.fillMaxSize()) {
                 if (section == 3) Choices(zones.keys.toList(), zone) { zone = it }
                 val label = names[section]
-                if (label == "热门") Hot(open)
+                if (label == "直播") LiveHome(open)
+                else if (label == "热门") Hot(open)
                 else Feed(label to zone, open, section != 3) { page -> api.feed(label, page, zones.values.elementAt(zone)) }
             }
         }

@@ -15,6 +15,7 @@ video green 160x90 16
 video red 320x180 32
 audio 440 30216
 audio 880 30280
+ffmpeg -v error -y -i "$out/16.mp4" -c copy -f mpegts "$out/live.ts"
 for file in "$out"/*; do
     ffmpeg -xerror -v error -i "$file" -f null -
     ffprobe -v error -show_entries stream=codec_name,width,duration -of csv "$file"

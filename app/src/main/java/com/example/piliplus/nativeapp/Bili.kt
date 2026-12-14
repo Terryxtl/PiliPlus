@@ -1,6 +1,9 @@
 package com.example.piliplus.nativeapp
 
 import android.text.Html
+import kotlinx.coroutines.*
+import java.util.concurrent.atomic.AtomicReference
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -60,15 +63,33 @@ internal fun signedQuery(params: Map<String, Any>, key: String, seconds: Long): 
 }
 
 private val client = OkHttpClient.Builder().followRedirects(false).callTimeout(18, TimeUnit.SECONDS).build()
-private fun request(url: String): ByteArray {
+private val defaultGet: (String) -> ByteArray = { request(it) }
+private fun request(url: String, started: (Call) -> Unit = {}): ByteArray {
     val request = Request.Builder().url(url).header("Referer", REFERER).header("User-Agent", AGENT).build()
-    client.newCall(request).execute().use {
+    client.newCall(request).also(started).execute().use {
         if (!it.isSuccessful) throw IOException("服务返回 HTTP ${it.code}")
         return it.body?.bytes() ?: throw IOException("响应为空")
     }
 }
 
-class Bili(private val get: (String) -> ByteArray = ::request) {
+class Bili(private val get: (String) -> ByteArray = defaultGet) {
+    // A page can own several sequential requests (navigation keys, then play info).
+    // Cancel the current call even when it is blocked reading the response body.
+    internal suspend fun <T> guest(load: Bili.() -> T): T = withContext(Dispatchers.IO) {
+        if (get !== defaultGet) return@withContext runInterruptible { load() }
+        suspendCancellableCoroutine { continuation ->
+            val current = AtomicReference<Call>()
+            continuation.invokeOnCancellation { current.get()?.cancel() }
+            val scoped = Bili { url ->
+                request(url) { call ->
+                    current.set(call)
+                    if (!continuation.isActive) call.cancel()
+                }
+            }
+            continuation.resumeWith(runCatching { scoped.load() })
+        }
+    }
+
     private var keys = ""
     private var updated = 0L
 
@@ -86,9 +107,10 @@ class Bili(private val get: (String) -> ByteArray = ::request) {
         return keys
     }
 
-    private fun api(path: String, vararg args: Pair<String, Any>): JSONObject {
+    internal fun api(path: String, vararg args: Pair<String, Any>): JSONObject {
         val now = System.currentTimeMillis() / 1000
-        val params = if ("/wbi/" in path || path == "/x/web-interface/ranking/v2") signedQuery(mapOf(*args), key(now), now) else query(mapOf(*args))
+        val params = if ("/wbi/" in path || path == "/x/web-interface/ranking/v2" ||
+            path.endsWith("/getRoomPlayInfo")) signedQuery(mapOf(*args), key(now), now) else query(mapOf(*args))
         val url = if (path.startsWith("https://")) path else BASE + path
         val response = JSONObject(String(get("$url?$params")))
         val code = response.optInt("code", -1)
@@ -117,9 +139,7 @@ class Bili(private val get: (String) -> ByteArray = ::request) {
             "热门" -> api("/x/web-interface/popular", "pn" to page, "ps" to 20).obj("data").list("list")
             "分区" -> api("/x/web-interface/ranking/v2", "rid" to zone, "type" to "all").obj("data").list("list")
             "直播" -> return api("https://api.live.bilibili.com/xlive/web-interface/v1/second/getUserRecommend",
-                "page" to page, "page_size" to 30, "platform" to "web").obj("data").list("list").map {
-                Entry("https://live.bilibili.com/" + it.str("roomid"), it.str("title"), it.str("cover").https(), it.str("uname"))
-            }
+                "page" to page, "page_size" to 30, "platform" to "web").obj("data").list("list").mapNotNull { it.liveEntry() }
             else -> return api("/pgc/season/index/result", "st" to 1, "order" to 3,
                 "season_version" to -1, "spoken_language_type" to -1, "area" to -1, "is_finish" to -1,
                 "copyright" to -1, "season_status" to -1, "season_month" to -1, "year" to -1,
@@ -153,7 +173,7 @@ class Bili(private val get: (String) -> ByteArray = ::request) {
                 "bili_user" -> user(it, "uname", "upic")
                 "media_bangumi", "media_ft" -> Entry(REFERER + "bangumi/play/ss" + it.str("season_id"),
                     title, it.str("cover").https(), it.str("index_show"))
-                "live_room" -> Entry("https://live.bilibili.com/" + it.str("roomid"), title, it.str("user_cover").https(), it.str("uname"))
+                "live_room" -> it.liveEntry()
                 "article" -> Entry(REFERER + "read/cv" + it.str("id"), title,
                     it.optJSONArray("image_urls")?.optString(0).orEmpty().https(), it.str("author"))
                 else -> it.video()

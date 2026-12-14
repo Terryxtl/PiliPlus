@@ -34,6 +34,12 @@ fun Cover(entry: Entry, open: Open) {
         Box(Modifier.fillMaxWidth().aspectRatio(1.65f).clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)) {
             AsyncImage(entry.image, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            if (entry.id.startsWith("live:") && entry.info.isNotBlank()) {
+                Surface(Modifier.align(Alignment.BottomStart).padding(5.dp), shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = .88f)) {
+                    Text(entry.info, Modifier.padding(5.dp, 2.dp), style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
         Text(entry.title, Modifier.padding(top = 5.dp, start = 2.dp), minLines = 2, maxLines = 2,
             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
@@ -59,7 +65,7 @@ fun Cover(entry: Entry, open: Open) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Feed(id: Any, open: Open, paginate: Boolean = true, fetch: (Int) -> List<Entry>) {
+fun Feed(id: Any, open: Open, paginate: Boolean = true, fetch: suspend (Int) -> List<Entry>) {
     var refresh by remember { mutableIntStateOf(0) }
     key(id, refresh) {
         var entries by remember { mutableStateOf(emptyList<Entry>()) }
@@ -118,7 +124,7 @@ fun Search(open: Open, back: () -> Unit) {
         if (!app.prefs.getBoolean("private", false)) app.writes.launch {
             app.library.put(Shelf.QUERY, Entry(text, text))
         }
-        val id = videoRoute(text)
+        val id = contentRoute(text)
         if (id != null) open(id) else term = text
     }
     Column {
@@ -182,7 +188,8 @@ fun Search(open: Open, back: () -> Unit) {
             val type = types.values.elementAt(category)
             val sort = if (category == 0) listOf("", "click", "pubdate", "stow")[order] else ""
             Feed(listOf(term, category, order, duration), open) {
-                app.api.search(term, type, it, sort, if (category == 0) duration else 0)
+                val page = it
+                app.api.guest { search(term, type, page, sort, if (category == 0) duration else 0) }
             }
         }
     }
