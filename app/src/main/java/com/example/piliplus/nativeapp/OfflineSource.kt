@@ -9,6 +9,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import okio.ByteString.Companion.encodeUtf8
 
 internal class OfflineError(message: String) : IOException(message)
 internal data class OfflineSource(val url: HttpUrl, val size: Long)
@@ -19,7 +20,8 @@ private fun JSONObject.clearForOffline(): Boolean {
     return listOf("drm_type", "drm_tech_type", "is_drm", "is_preview", "is_ugc_pay_preview",
         "pay", "ugc_pay", "is_upower_exclusive", "need_vip", "need_login", "is_pay", "only_vip",
         "no_download", "no_cache", "is_locked", "is_chargeable_season", "is_stein_gate",
-        "bp", "movie", "pay_free_watch", "area_limit").all {
+        "bp", "movie", "pay_free_watch", "area_limit", "ugc_pay_preview", "is_paid",
+        "is_course", "is_vip", "need_pay", "forbid_download", "drm_tech", "is_pugv").all {
         !has(it) || opt(it) in listOf(0, false, "0", "false")
     } && listOf("allow_download", "download", "allow_cache").all {
         !has(it) || opt(it) in listOf(1, true)
@@ -113,7 +115,11 @@ internal class OfflineTransfer(
         val file = dir.resolve("media.mp4")
         val validator = dir.resolve("etag")
         val total = source.size
-        val tag = validator.takeIf { it.isFile }?.readText()
+        // Signed queries may change on resume. Never reuse a validator across
+        // different origins, paths or declared sizes, or persist the actual URI.
+        val identity = "${source.url.host}${source.url.encodedPath}:$total".encodeUtf8().sha256().hex()
+        val tag = validator.takeIf { it.isFile }?.readText()?.substringAfter("$identity ", "")
+            ?.takeIf { STRONG_ETAG.matches(it) }
         val start = file.length().takeIf { it in 1 until total && tag != null } ?: 0L
         checkNetwork()
         checkSpace(total - start)
@@ -144,7 +150,7 @@ internal class OfflineTransfer(
             checkSpace(total - bytes)
             if (!append && validator.exists() && !validator.delete()) throw OfflineError("无法更新断点")
             java.io.FileOutputStream(file, append).use { output ->
-                if (!append && etag != null) validator.writeText(etag)
+                if (!append && etag != null) validator.writeText("$identity $etag")
                 progress(bytes, total)
                 val input = body.byteStream()
                 val buffer = ByteArray(64 * 1024)
@@ -167,7 +173,12 @@ internal class OfflineTransfer(
             if (bytes != total || file.length() != total) throw OfflineError("媒体不完整，请重试")
         }
         validator.delete()
-        verifyOfflineVideo(file) { stopped }
+        try {
+            verifyOfflineVideo(file) { stopped }
+        } catch (e: OfflineError) {
+            if (!file.delete()) throw OfflineError("无法清理无效媒体，请删除任务")
+            throw e
+        }
         return total
     }
 

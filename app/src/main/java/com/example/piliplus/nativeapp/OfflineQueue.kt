@@ -160,7 +160,12 @@ internal class OfflineQueue(
 
     suspend fun playback(key: String): Pair<String, Long> {
         initialized.await()
-        val item = current.items.firstOrNull { it.key == key && it.state == OfflineState.READY }
+        // Read behind pending position writes when playback is reopened immediately.
+        val pending = CompletableDeferred<OfflineItem?>()
+        if (events.trySend { pending.complete(current.items.firstOrNull {
+                it.key == key && it.state == OfflineState.READY
+            }) }.isFailure) throw IOException("服务不可用，无法读取缓存队列")
+        val item = pending.await()
         if (item == null || !intact(item)) {
             if (item != null) post {
                 update(key) { it.copy(state = OfflineState.FAILED, error = "缓存文件缺失或大小异常") }
