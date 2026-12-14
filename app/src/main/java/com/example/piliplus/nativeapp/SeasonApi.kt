@@ -5,6 +5,7 @@ import java.io.IOException
 
 internal fun contentRoute(input: String): String? {
     videoRoute(input)?.let { return it }
+    articleRoute(input)?.let { return it }
     val room = Regex("""https://live\.bilibili\.com/([1-9]\d*)(?:[/?#].*)?""")
         .matchEntire(input)?.groupValues?.get(1)?.toLongOrNull()
     if (room != null) return "live:$room"

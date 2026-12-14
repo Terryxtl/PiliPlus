@@ -158,7 +158,9 @@ private fun App(app: PiliApp, initial: String?) {
                                 screen == "settings" -> Settings(mode, {
                                     mode = it
                                     app.prefs.edit().putInt("theme", it).apply()
-                                }, back)
+                                }, back, blockRules = { open("danmakuBlock") })
+                                screen == "danmakuBlock" -> DanmakuBlockPage(back)
+                                screen.startsWith("article:") || screen.startsWith("readlist:") -> ArticlePage(screen, open, back)
                                 screen.startsWith("account:") -> OnlineShelf(Shelf.valueOf(screen.substringAfter(':')), open, back)
                                 screen.startsWith("shelf:") -> ShelfPage(Shelf.valueOf(screen.substringAfter(':')), open, back)
                                 screen.startsWith("user:") -> Member(screen.substringAfter(':'), open, back)

@@ -1,0 +1,271 @@
+package com.example.piliplus.nativeapp
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import coil.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+/**
+ * Read-only comment area for a video (type 1, oid = aid), an article (type 12, oid = cvid) or a
+ * dynamic (type 11 or 17). Hot/new sorting, a pinned comment first, paging, and the replies under
+ * a comment (楼中楼) as a second level: in place on narrow panes, beside the list on wide ones.
+ */
+@Composable
+fun ReplyList(oid: Long, type: Int, open: Open, modifier: Modifier = Modifier) {
+    var sort by rememberSaveable(oid, type) { mutableIntStateOf(0) }
+    var thread by rememberSaveable(oid, type) { mutableStateOf<Long?>(null) }
+    // The tapped comment, shown at the top of the thread until the thread itself has loaded.
+    var tapped by remember(oid, type) { mutableStateOf<Reply?>(null) }
+    BackHandler(thread != null) { thread = null }
+    val layout = rememberWindowLayout()
+    val show: (Reply) -> Unit = { tapped = it; thread = it.id }
+    val order = ReplySort.entries[sort]
+    // Kept here so the list and its scroll position survive opening a thread on narrow panes.
+    val pager = remember(oid, type, order) { ReplyPager(ReplyCursor.START) }
+    val scroll = rememberSaveable(oid, type, order, saver = LazyListState.Saver) { LazyListState() }
+    BoxWithConstraints(modifier) {
+        val sideBySide = layout.twoPane && maxWidth >= 600.dp
+        val root = thread
+        val main = @Composable { pane: Modifier ->
+            ReplyMainPane(oid, type, order, pager, scroll, { sort = it.ordinal }, open, show, root, pane)
+        }
+        when {
+            root == null -> main(Modifier.fillMaxSize())
+            sideBySide -> Row(Modifier.fillMaxSize()) {
+                main(Modifier.weight(.55f).fillMaxHeight())
+                VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                ReplyThreadPane(oid, type, root, tapped?.takeIf { it.id == root }, open, true,
+                    { thread = null }, Modifier.weight(.45f).fillMaxHeight())
+            }
+            else -> ReplyThreadPane(oid, type, root, tapped?.takeIf { it.id == root }, open, false,
+                { thread = null }, Modifier.fillMaxSize())
+        }
+    }
+}
+
+/** One loaded slice of a list; [head] is the thread's root comment. */
+private class ReplyChunk<C>(
+    val replies: List<Reply>, val next: C?, val total: Int,
+    val pinned: List<Reply> = emptyList(), val head: Reply? = null,
+)
+
+/** Appending list state shared by the main list and a thread. */
+@Stable
+private class ReplyPager<C : Any>(start: C) {
+    val items = mutableStateListOf<Reply>()
+    var pinned by mutableStateOf(emptyList<Reply>())
+    var head by mutableStateOf<Reply?>(null)
+    var total by mutableIntStateOf(-1)
+    var next by mutableStateOf<C?>(start)
+    var loading by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var loaded by mutableStateOf(false)
+
+    suspend fun more(fetch: suspend (C) -> ReplyChunk<C>) {
+        val cursor = next ?: return
+        if (loading) return
+        loading = true
+        error = null
+        try {
+            val chunk = fetch(cursor)
+            if (!loaded) {
+                pinned = chunk.pinned
+                head = chunk.head
+            }
+            // Time-sorted pages can shift while reading; keep each comment once.
+            val seen = (pinned + items).mapNotNullTo(HashSet()) { it.id.takeIf { id -> id != 0L } }
+            items.addAll(chunk.replies.filter { it.id == 0L || seen.add(it.id) })
+            if (chunk.total >= 0) total = chunk.total
+            next = chunk.next
+            loaded = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = e.readable()
+        } finally {
+            loading = false
+        }
+    }
+}
+
+@Composable
+private fun ReplyMainPane(oid: Long, type: Int, sort: ReplySort, pager: ReplyPager<ReplyCursor>, scroll: LazyListState,
+                          select: (ReplySort) -> Unit, open: Open, show: (Reply) -> Unit, selected: Long?,
+                          modifier: Modifier) {
+    val api = LocalApp.current.api
+    val scope = rememberCoroutineScope()
+    val fetch: suspend (ReplyCursor) -> ReplyChunk<ReplyCursor> = { cursor ->
+        val page = api.guest { replies(oid, type, sort, cursor) }
+        ReplyChunk(page.replies, page.next, page.total, page.pinned)
+    }
+    val more = { scope.launch { pager.more(fetch) }; Unit }
+    // Coming back from a thread must not fetch the next page by itself.
+    LaunchedEffect(pager) { if (!pager.loaded) pager.more(fetch) }
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                Choices(ReplySort.entries.map { it.label }, sort.ordinal) { select(ReplySort.entries[it]) }
+            }
+            if (pager.total >= 0) Text("${pager.total} 条评论", Modifier.padding(end = 14.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        val error = pager.error
+        when {
+            !pager.loaded && error != null -> Failure(error, more)
+            !pager.loaded -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            else -> LazyColumn(Modifier.fillMaxSize(), scroll) {
+                items(pager.pinned) { ReplyRow(it, open, show, it.id == selected) }
+                items(pager.items) { ReplyRow(it, open, show, it.id == selected) }
+                if (pager.pinned.isEmpty() && pager.items.isEmpty()) {
+                    item { Text("暂无评论", Modifier.padding(16.dp)) }
+                } else {
+                    item { ReplyFooter(pager.loading, error, pager.next != null, more) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, open: Open, beside: Boolean,
+                            close: () -> Unit, modifier: Modifier) {
+    val api = LocalApp.current.api
+    val scope = rememberCoroutineScope()
+    val pager = remember(oid, type, root) { ReplyPager(1) }
+    val fetch: suspend (Int) -> ReplyChunk<Int> = { page ->
+        val thread = api.guest { replyThread(oid, type, root, page) }
+        ReplyChunk(thread.replies, thread.next, thread.total, head = thread.root)
+    }
+    val more = { scope.launch { pager.more(fetch) }; Unit }
+    LaunchedEffect(pager) { if (!pager.loaded) pager.more(fetch) }
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            IconButton(close) {
+                if (beside) Icon(Icons.Default.Close, "关闭回复")
+                else Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回评论列表")
+            }
+            Text(if (pager.total >= 0) "${pager.total} 条回复" else "评论详情",
+                Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleMedium)
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+        val head = pager.head ?: tapped
+        val error = pager.error
+        LazyColumn(Modifier.fillMaxSize()) {
+            if (head != null) {
+                item { ReplyRow(head, open, null) }
+                item { HorizontalDivider(thickness = 6.dp, color = MaterialTheme.colorScheme.surfaceVariant) }
+            }
+            when {
+                !pager.loaded && error != null -> item { Failure(error, more) }
+                !pager.loaded -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                pager.items.isEmpty() -> item { Text("暂无回复", Modifier.padding(16.dp)) }
+                else -> {
+                    items(pager.items) { ReplyRow(it, open, null) }
+                    item { ReplyFooter(pager.loading, error, pager.next != null, more) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplyFooter(loading: Boolean, error: String?, hasMore: Boolean, more: () -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
+        when {
+            loading -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+            error != null -> Failure(error, more)
+            hasMore -> TextButton(more) { Text("加载更多") }
+            else -> Text("没有更多了", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** One comment. [thread] opens its replies; null inside a thread, where previews are not shown. */
+@Composable
+private fun ReplyRow(reply: Reply, open: Open, thread: ((Reply) -> Unit)?, selected: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    val user: (() -> Unit)? = reply.mid.takeIf { it.isNotEmpty() }?.let { mid -> { open("user:$mid") } }
+    var viewing by remember { mutableStateOf<String?>(null) }
+    Row(Modifier.fillMaxWidth()
+        .then(if (selected) Modifier.background(colors.secondaryContainer.copy(alpha = .45f)) else Modifier)
+        .padding(horizontal = 14.dp, vertical = 10.dp)) {
+        val avatar = Modifier.size(36.dp).clip(CircleShape).background(colors.surfaceVariant)
+            .then(if (user != null) Modifier.clickable(onClick = user) else Modifier)
+        if (reply.avatar.isNotEmpty()) AsyncImage(reply.avatar, null, avatar, contentScale = ContentScale.Crop)
+        else Box(avatar)
+        Column(Modifier.padding(start = 10.dp).weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(reply.author, Modifier.weight(1f, fill = false)
+                    .then(if (user != null) Modifier.clickable(onClick = user) else Modifier),
+                    color = colors.primary, style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (reply.pinned) Text("置顶", Modifier.padding(start = 6.dp)
+                    .background(colors.secondaryContainer, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                    color = colors.onSecondaryContainer, style = MaterialTheme.typography.labelSmall)
+            }
+            if (reply.message.isNotEmpty()) Text(reply.message, Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodyMedium)
+            if (reply.pictures.isNotEmpty()) Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                reply.pictures.forEach { url ->
+                    AsyncImage(url, "评论图片", Modifier.size(88.dp).clip(RoundedCornerShape(6.dp))
+                        .background(colors.surfaceVariant).clickable { viewing = url }, contentScale = ContentScale.Crop)
+                }
+            }
+            val meta = listOf(if (reply.likes > 0) "${reply.likes} 赞" else "", reply.time, reply.location)
+                .filter { it.isNotBlank() }.joinToString("  ·  ")
+            if (meta.isNotEmpty()) Text(meta, Modifier.padding(top = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            val canOpen = thread != null && reply.id != 0L && reply.count > 0
+            if (thread != null && (reply.preview.isNotEmpty() || canOpen)) {
+                Surface(onClick = { thread(reply) }, enabled = canOpen, modifier = Modifier.padding(top = 6.dp).fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp), color = colors.surfaceContainer) {
+                    Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        reply.preview.take(3).forEach { sub ->
+                            Text(buildAnnotatedString {
+                                withStyle(SpanStyle(color = colors.primary)) { append(sub.author) }
+                                append("：" + sub.message)
+                            }, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (canOpen) Text("共 ${reply.count} 条回复 ›", Modifier.padding(top = 2.dp),
+                            color = colors.primary, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+    }
+    viewing?.let { url ->
+        Dialog({ viewing = null }) {
+            AsyncImage(url, "评论图片", Modifier.fillMaxWidth().clickable { viewing = null }, contentScale = ContentScale.Fit)
+        }
+    }
+}

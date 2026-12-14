@@ -113,7 +113,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                             }
                             Text(video.description, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium)
                         }
-                        1 -> Comments(video.aid)
+                        1 -> Comments(video.aid, navigate)
                         else -> Feed(id, navigate, false) { app.api.related(id) }
                     }
                 }
@@ -398,30 +398,6 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
 }
 
 @Composable
-private fun Comments(aid: Long) {
-    val api = LocalApp.current.api
-    var sort by rememberSaveable { mutableIntStateOf(0) }
-    var page by rememberSaveable { mutableIntStateOf(1) }
-    Column {
-        Choices(listOf("最热", "最新"), sort) { sort = it; page = 1 }
-        Load(sort to page, { api.comments(aid, if (sort == 0) 2 else 0, page) }) { comments ->
-            LazyColumn {
-                if (comments.isEmpty()) item { Text("暂无评论", Modifier.padding(16.dp)) }
-                items(comments) { comment ->
-                    Column(Modifier.padding(14.dp)) {
-                        Text("${comment.author}  ·  ${comment.likes} 赞", color = MaterialTheme.colorScheme.primary)
-                        Text(comment.message)
-                        for (reply in comment.replies) Text("${reply.author}：${reply.message}",
-                            Modifier.padding(start = 14.dp, top = 5.dp), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                item {
-                    Row {
-                        TextButton({ page-- }, enabled = page > 1) { Text("上一页") }
-                        TextButton({ page++ }, enabled = comments.isNotEmpty()) { Text("下一页") }
-                    }
-                }
-            }
-        }
-    }
+private fun Comments(aid: Long, open: Open) {
+    ReplyList(aid, 1, open, Modifier.fillMaxSize())
 }

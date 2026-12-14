@@ -15,7 +15,8 @@ import java.io.IOException
 import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
 
-data class Bullet(val ms: Long, val mode: Int, val color: Int, val message: String)
+/** [user] is the sender hash from the XML `p` attribute (CRC32 of the UID in hex), empty when absent. */
+data class Bullet(val ms: Long, val mode: Int, val color: Int, val message: String, val user: String = "")
 
 internal fun parseDanmaku(bytes: ByteArray): List<Bullet> {
     val input = ByteArrayInputStream(bytes)
@@ -32,7 +33,8 @@ internal fun parseDanmaku(bytes: ByteArray): List<Bullet> {
             val mode = args[1].toIntOrNull() ?: continue
             if (mode !in 1..5 || ms < 0) continue
             val color = args[3].toIntOrNull() ?: 0xffffff
-            bullets.add(Bullet(ms, mode, color or (0xff shl 24), parser.nextText().take(120)))
+            val user = args.getOrNull(6)?.trim()?.take(16).orEmpty()
+            bullets.add(Bullet(ms, mode, color or (0xff shl 24), parser.nextText().take(120), user))
         }
         bullets.sortedBy(Bullet::ms)
     }
@@ -43,6 +45,13 @@ fun Overlay(cid: Long, player: Player) {
     val app = LocalApp.current
     var comments by remember(cid) { mutableStateOf(emptyList<Bullet>()) }
     var clock by remember { mutableLongStateOf(0L) }
+    val block by remember(app) { app.danmakuBlock }.state.collectAsState()
+    val filter = block.filter
+    // Filtering runs off the main thread once per load or rule change, never per frame.
+    val filtered by produceState(emptyList<Bullet>(), comments, filter) {
+        value = emptyList()
+        if (filter != null) value = withContext(Dispatchers.Default) { comments.filterNot(filter::blocked) }
+    }
     LaunchedEffect(cid) {
         val result = withContext(Dispatchers.IO) { runCatching { app.api.danmaku(cid) } }
         result.onSuccess { comments = it }.onFailure { app.note("弹幕加载失败") }
@@ -56,13 +65,15 @@ fun Overlay(cid: Long, player: Player) {
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { setShadowLayer(4f, 1f, 1f, android.graphics.Color.BLACK) } }
     Canvas(Modifier.fillMaxSize()) {
         val now = clock
-        val slice = comments.binarySearchBy(now - 6000) { it.ms }
+        // Without rules the loaded list is drawn as before.
+        val visible = if (filter == null) comments else filtered
+        val slice = visible.binarySearchBy(now - 6000) { it.ms }
         val start = if (slice < 0) slice.inv() else slice
         paint.textSize = 16f * density
         val lane = 22f * density
         val rows = (size.height * .62f / lane).toInt().coerceAtLeast(1)
-        for (i in start until minOf(comments.size, start + 80)) {
-            val bullet = comments[i]
+        for (i in start until minOf(visible.size, start + 80)) {
+            val bullet = visible[i]
             if (bullet.ms > now) break
             val length = paint.measureText(bullet.message)
             val x = if (bullet.mode in 4..5) (size.width - length) / 2 else

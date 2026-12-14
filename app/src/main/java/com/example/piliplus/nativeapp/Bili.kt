@@ -110,7 +110,7 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
     internal fun api(path: String, vararg args: Pair<String, Any>): JSONObject {
         val now = System.currentTimeMillis() / 1000
         val params = if ("/wbi/" in path || path == "/x/web-interface/ranking/v2" ||
-            path.endsWith("/getRoomPlayInfo")) signedQuery(mapOf(*args), key(now), now) else query(mapOf(*args))
+            path.endsWith("/getRoomPlayInfo") || path in ARTICLE_SIGNED_PATHS) signedQuery(mapOf(*args), key(now), now) else query(mapOf(*args))
         val url = if (path.startsWith("https://")) path else BASE + path
         val response = JSONObject(String(get("$url?$params")))
         val code = response.optInt("code", -1)
@@ -171,8 +171,8 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
                 "bili_user" -> user(it, "uname", "upic")
                 "media_bangumi", "media_ft" -> it.seasonEntry()
                 "live_room" -> it.liveEntry()
-                "article" -> Entry(REFERER + "read/cv" + it.str("id"), title,
-                    it.optJSONArray("image_urls")?.optString(0).orEmpty().https(), it.str("author"))
+                "article" -> it.optLong("id").takeIf { cv -> cv > 0 }?.let { cv -> Entry("article:$cv", title,
+                    it.optJSONArray("image_urls")?.optString(0).orEmpty().https(), it.str("author")) }
                 else -> it.video()
             }
         }
@@ -210,6 +210,7 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
                 val major = dynamic.obj("major")
                 val archive = major.obj("archive")
                 val video = videoId(archive.str("bvid"))
+                    ?: major.obj("article").optLong("id").takeIf { it > 0 }?.let { "article:$it" }
                 val text = dynamic.obj("desc").str("text").ifEmpty { archive.str("title") }
                 if (text.isBlank()) null else Entry(video ?: "https://t.bilibili.com/" + item.str("id_str"),
                     text, archive.str("cover").ifBlank {
