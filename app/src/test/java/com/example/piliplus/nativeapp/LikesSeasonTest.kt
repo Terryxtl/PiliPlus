@@ -1,6 +1,5 @@
 package com.example.piliplus.nativeapp
 
-import android.os.Looper
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -17,10 +16,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.TimeUnit
 
 // Batch 6: 点赞 / 三连 / 合集 / 选集面板 (video), 评论点赞点踩, 专栏点赞收藏, 音频排序 / 定时关闭 / 收藏.
 
@@ -440,13 +437,12 @@ class AudioToolsEntryTest {
     private val app get() = RuntimeEnvironment.getApplication() as AudioTestApp
     private val opened = CopyOnWriteArrayList<String>()
 
+    // Nothing here waits on playback, so lookups do not advance the main looper's clock, as in
+    // AudioEntryTest's own lookups on the same page. Advancing it on every poll let Media3 and its
+    // session keep posting work while Espresso waited for the page to go idle.
     private fun shown(text: String): SemanticsNodeInteraction {
-        try {
-            rule.waitUntil(UI_WAIT) {
-                shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.MILLISECONDS)
-                rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
-            }
-        } catch (e: ComposeTimeoutException) { throw AssertionError("Missing $text " + rule.onRoot().printToString(), e) }
+        try { rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() } }
+        catch (e: ComposeTimeoutException) { throw AssertionError("Missing $text " + rule.onRoot().printToString(), e) }
         return rule.onAllNodesWithText(text).onFirst()
     }
 

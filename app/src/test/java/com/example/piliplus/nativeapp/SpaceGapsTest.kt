@@ -184,7 +184,12 @@ class SpaceGapsEntryTest {
         tap("外部商品")
         assertEquals(webRouteFor("https://shop.example.com/item/77"), opened.last())
         tap("加载更多")
-        rule.waitUntil(UI_WAIT) { posts.count { it.url.encodedPath.endsWith("/feed/tab/item") } == 2 }
+        // The semantics click only writes the next cursor; idle each round so Compose applies it,
+        // recomposes and starts the second request (nothing else in this wait would).
+        rule.waitUntil(UI_WAIT) {
+            rule.waitForIdle()
+            posts.count { it.url.encodedPath.endsWith("/feed/tab/item") } == 2
+        }
         assertEquals(8, posts.last().gapJson().getInt("searchAfter"))
     }
 }

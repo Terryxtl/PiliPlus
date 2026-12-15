@@ -354,7 +354,7 @@ private fun WhisperBubble(row: WhisperMessage, peer: String, recall: () -> Unit,
             row.recalled -> Text(if (row.mine) "你撤回了一条消息" else "对方撤回了一条消息",
                 Modifier.padding(vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = colors.outline)
             image != null -> AsyncImage(image.url, "图片消息",
-                press.widthIn(max = 220.dp).heightIn(max = 300.dp).background(colors.surfaceVariant),
+                press.then(whisperImageSize(image)).background(colors.surfaceVariant),
                 contentScale = ContentScale.Fit)
             tip -> Text(row.text, Modifier.padding(4.dp), style = MaterialTheme.typography.bodySmall, color = colors.outline)
             else -> Text(row.text, press.widthIn(max = 520.dp)
@@ -364,6 +364,16 @@ private fun WhisperBubble(row: WhisperMessage, peer: String, recall: () -> Unit,
         }
         if (row.time.isNotBlank()) Text(row.time, style = MaterialTheme.typography.labelSmall, color = colors.outline)
     }
+}
+
+/**
+ * The bubble size of a picture message from the size the message states, capped at 220 × 300. Without
+ * it the picture fills the whole cap while it loads (or when it fails to), pushing older messages away.
+ */
+private fun whisperImageSize(image: WhisperImage): Modifier {
+    if (image.width <= 0 || image.height <= 0) return Modifier.widthIn(max = 220.dp).heightIn(max = 300.dp)
+    val scale = minOf(1f, 220f / image.width, 300f / image.height)
+    return Modifier.size((image.width * scale).dp, (image.height * scale).dp)
 }
 
 /** A picture message at full size; a tap anywhere closes it. */

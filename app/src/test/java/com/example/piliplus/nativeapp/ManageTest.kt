@@ -295,6 +295,10 @@ class ManageUiTest {
 
     @Test fun cleanInvalidOnlyAfterConfirmation() {
         show { open, back -> FavFolderPage("favDetail:7", open, back) }
+        shown("已失效视频")
+        // The third row sits below the fold on the small test screen (header, search and sort take most
+        // of it), and a lazy list composes only the rows that fit: scroll it in before checking it.
+        rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("一首歌"))
         shown("一首歌")
         rule.onNodeWithContentDescription("收藏夹操作").performSemanticsAction(SemanticsActions.OnClick)
         click("清除失效内容")

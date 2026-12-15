@@ -2,6 +2,7 @@ package com.example.piliplus.nativeapp
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import org.json.JSONArray
@@ -45,8 +46,27 @@ class ArticleTest {
     @get:Rule val rule = createComposeRule()
 
     private fun see(text: String) {
-        try { rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() } }
-        catch (e: ComposeTimeoutException) { throw AssertionError("Missing $text " + rule.onRoot().printToString(), e) }
+        try {
+            rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() || scrollTo(text) }
+        } catch (e: ComposeTimeoutException) { throw AssertionError("Missing $text " + rule.onRoot().printToString(), e) }
+    }
+
+    // A lazy list composes only the rows that fit. The article page's bottom bar (收藏 / 点赞) leaves the
+    // body little room on the small test screen, so rows below (or, after scrolling, above) the fold are
+    // brought in by scrolling the page's one list.
+    private fun scrollTo(text: String): Boolean {
+        if (rule.onAllNodes(hasScrollToIndexAction()).fetchSemanticsNodes().size != 1) return false
+        return try {
+            rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(text))
+            rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        } catch (_: AssertionError) {
+            false
+        }
+    }
+
+    private fun tap(text: String) {
+        see(text)
+        rule.onNodeWithText(text).performSemanticsAction(SemanticsActions.OnClick)
     }
 
     private fun show(route: String, opened: MutableList<String>) {
@@ -66,13 +86,13 @@ class ArticleTest {
         see("小节标题")
         see("引用内容")
         see("文集 · 合成文集")
-        rule.onNodeWithText("作者甲").performClick()
+        tap("作者甲")
         assertEquals("user:42", opened.last())
         see("下一篇 · 第二篇")
         see("上一篇 · 第一篇")
-        rule.onNodeWithText("下一篇 · 第二篇").performClick()
+        tap("下一篇 · 第二篇")
         assertEquals("article:8", opened.last())
-        rule.onNodeWithText("文集 · 合成文集").performClick()
+        tap("文集 · 合成文集")
         assertEquals("readlist:5", opened.last())
         val app = RuntimeEnvironment.getApplication() as ArticleApp
         assertTrue(app.calls.any { "/x/article/view?" in it && "id=7" in it })

@@ -61,6 +61,15 @@ class FeedFiltersTest {
         catch (e: ComposeTimeoutException) { throw AssertionError("Missing $text " + rule.onRoot().printToString(), e) }
     }
 
+    // A semantics click only writes state; nothing else here makes Compose apply that write and recompose
+    // (a touch click or a node lookup does). Idle each round so the new filter reaches the request.
+    private fun waitCall(match: (String) -> Boolean) {
+        rule.waitUntil(UI_WAIT) {
+            rule.waitForIdle()
+            app.calls.any(match)
+        }
+    }
+
     private fun show(content: @androidx.compose.runtime.Composable () -> Unit) {
         rule.setContent { CompositionLocalProvider(LocalApp provides app) { MaterialTheme { content() } } }
     }
@@ -254,18 +263,18 @@ class FeedFiltersTest {
         rule.onNodeWithText("视频").performClick()
         see("视频结果")
         rule.onNodeWithText("播放多").performSemanticsAction(SemanticsActions.OnClick)
-        rule.waitUntil(UI_WAIT) { app.calls.any { "search_type=video" in it && "order=click" in it } }
+        waitCall { "search_type=video" in it && "order=click" in it }
         rule.onNodeWithText("筛选").performClick()
         see("内容分区")
         rule.onNodeWithText("科技").performSemanticsAction(SemanticsActions.OnClick)
-        rule.waitUntil(UI_WAIT) { app.calls.any { "search_type=video" in it && "tids=188" in it && "order=click" in it } }
+        waitCall { "search_type=video" in it && "tids=188" in it && "order=click" in it }
         rule.onNodeWithText("筛选").performClick()
         see("最近一周")
         rule.onNodeWithText("最近一周").performSemanticsAction(SemanticsActions.OnClick)
-        rule.waitUntil(UI_WAIT) { app.calls.any { "search_type=video" in it && "pubtime_begin_s=" in it && "tids=188" in it } }
+        waitCall { "search_type=video" in it && "pubtime_begin_s=" in it && "tids=188" in it }
         // The 综合 tab keeps zone and time but never sends a duration.
         rule.onNodeWithText("综合").performClick()
-        rule.waitUntil(UI_WAIT) { app.calls.any { "/search/all/v2" in it && "tids=188" in it && "pubtime_end_s=" in it } }
+        waitCall { "/search/all/v2" in it && "tids=188" in it && "pubtime_end_s=" in it }
         assertTrue(app.calls.filter { "/search/all/v2" in it }.none { "duration=" in it })
     }
 
