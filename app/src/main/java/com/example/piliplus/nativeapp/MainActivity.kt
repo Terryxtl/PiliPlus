@@ -108,9 +108,14 @@ private fun App(app: PiliApp, initial: String?) {
     val liveAreas = remember { LiveAreaState() }
     val screen = stack.lastOrNull()
     val stateKey = if (screen == null) "root$root" else "${stack.size}:$screen"
-    val open: Open = {
-        if (it.startsWith("https:")) app.external(it)
-        else if (it != screen) stack = ArrayList(stack + it)
+    val open: Open = { target ->
+        // Links with a native page open it; other bilibili.com pages go to the system browser (which keeps the
+        // user's sign-in), and pages on other sites open in the in-app browser, which never gets account cookies.
+        val next = if (!target.startsWith("https:")) target else contentRoute(target)
+            ?: if (Uri.parse(target).host.let { it == "bilibili.com" || it?.endsWith(".bilibili.com") == true }) null
+            else webRouteFor(target)
+        if (next == null) app.external(target)
+        else if (next != screen) stack = ArrayList(stack + next)
     }
     val back = {
         if (stack.isNotEmpty()) {

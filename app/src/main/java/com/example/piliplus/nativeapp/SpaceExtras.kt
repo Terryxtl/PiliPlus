@@ -111,7 +111,7 @@ private fun rememberSpaceName(mid: Long): String? {
     return name
 }
 
-/** 音频: rows that open the audio page in the browser (there is no native audio player yet). */
+/** 音频: rows that open the native audio page. */
 @Composable
 internal fun SpaceAudioTab(mid: Long, open: Open) {
     val api = LocalApp.current.api

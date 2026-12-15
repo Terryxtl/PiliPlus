@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 import java.util.concurrent.atomic.AtomicReference
 
 // Upstream: lib/pages/video/reply_new (ReplyPage, the comment composer with 表情 and @) and the send in
-// VideoHttp.replyAdd. Pictures, 转到动态, 插入内容 and the @ user picker are not ported; @ is typed as plain text.
+// VideoHttp.replyAdd. Pictures, 转到动态 and the @ user picker are not ported (插入内容 is the ReplySearch picker); @ is typed as plain text.
 
 /** [value] with [piece] replacing the selection, the cursor after it; unchanged when it would pass [limit]. */
 internal fun insertAt(value: TextFieldValue, piece: String, limit: Int = REPLY_LIMIT): TextFieldValue {

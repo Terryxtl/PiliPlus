@@ -1,5 +1,10 @@
 package com.example.piliplus.nativeapp
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,7 +60,9 @@ fun ReplyList(oid: Long, type: Int, open: Open, modifier: Modifier = Modifier) {
     // Signed out, the list keeps its full height and rows offer no 回复 action.
     val signed = signedIn() != null
     val answer: ((Reply) -> Unit)? = if (signed) { r -> replying = r.asTarget() } else null
-    Column(modifier) {
+    // Long-pressing a comment saves it as a picture, as upstream's 保存评论 does.
+    var saving by remember(oid, type) { mutableStateOf<Reply?>(null) }
+    CompositionLocalProvider(LocalReplySave provides { saving = it }) { Column(modifier) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val sideBySide = layout.twoPane && maxWidth >= 600.dp
             val root = thread
@@ -82,11 +89,14 @@ fun ReplyList(oid: Long, type: Int, open: Open, modifier: Modifier = Modifier) {
                 scope.launch { scroll.scrollToItem(pager.pinned.size) }
             }
         }, open = open)
-    }
+    } }
+    saving?.let { r -> SavePanelDialog(replySaveCard(r, oid, type)) { saving = null } }
     replying?.let { target ->
         ReplySheet(oid, type, target, { sent -> if (sent != null) sentInThreads.add(0, sent) }, { replying = null }, open)
     }
 }
+
+private val LocalReplySave = staticCompositionLocalOf<((Reply) -> Unit)?> { null }
 
 /** One loaded slice of a list; [head] is the thread's root comment. */
 private class ReplyChunk<C>(
@@ -234,10 +244,14 @@ private fun ReplyFooter(loading: Boolean, error: String?, hasMore: Boolean, more
 private fun ReplyRow(reply: Reply, open: Open, thread: ((Reply) -> Unit)?, selected: Boolean = false,
                      answer: ((Reply) -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
+    val save = LocalReplySave.current.takeIf { reply.id > 0 }
     val user: (() -> Unit)? = reply.mid.takeIf { it.isNotEmpty() }?.let { mid -> { open("user:$mid") } }
     var viewing by remember { mutableStateOf<String?>(null) }
     Row(Modifier.fillMaxWidth()
         .then(if (selected) Modifier.background(colors.secondaryContainer.copy(alpha = .45f)) else Modifier)
+        .then(if (save != null) Modifier.pointerInput(reply.id) { detectTapGestures(onLongPress = { save(reply) }) }
+            .semantics { customActions = listOf(CustomAccessibilityAction("保存为图片") { save(reply); true }) }
+        else Modifier)
         .padding(horizontal = 14.dp, vertical = 10.dp)) {
         val avatar = Modifier.size(36.dp).clip(CircleShape).background(colors.surfaceVariant)
             .then(if (user != null) Modifier.clickable(onClick = user) else Modifier)

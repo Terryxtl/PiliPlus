@@ -194,7 +194,7 @@ fun MyRepliesPage(open: Open, back: () -> Unit) {
                 val format = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA) }
                 LazyColumn {
                     if (replies.isEmpty()) item {
-                        Text("暂无评论记录。这里只保存本机发出的评论，当前版本还不能发表评论。", Modifier.padding(18.dp))
+                        Text("暂无评论记录。这里只保存在本机发出的评论。", Modifier.padding(18.dp))
                     }
                     items(replies, key = { it.rpid }) { reply ->
                         val target = reply.route

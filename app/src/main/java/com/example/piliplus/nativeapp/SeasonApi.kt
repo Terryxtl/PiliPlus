@@ -9,6 +9,10 @@ internal fun contentRoute(input: String): String? {
     articleRoute(input)?.let { return it }
     dynamicRoute(input)?.let { return it }
     topicRoute(input)?.let { return it }
+    Regex("""https://(?:www|m)\.bilibili\.com/audio/au([1-9]\d{0,17})(?:[/?#].*)?""").matchEntire(input)
+        ?.let { return "audio:" + it.groupValues[1] }
+    Regex("""https://music\.bilibili\.com/(?:pc/|h5/)?(?:h5-)?music-detail\?(?:.*&)?music_id=(MA[A-Za-z0-9_]{1,62})(?:[&#].*)?""")
+        .matchEntire(input)?.let { return "music:" + it.groupValues[1] }
     val room = Regex("""https://live\.bilibili\.com/([1-9]\d*)(?:[/?#].*)?""")
         .matchEntire(input)?.groupValues?.get(1)?.toLongOrNull()
     if (room != null) return "live:$room"

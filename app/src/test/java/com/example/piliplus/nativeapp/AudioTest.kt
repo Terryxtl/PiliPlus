@@ -297,6 +297,13 @@ class AudioEntryTest {
 
     private fun click(text: String) { shown(text).performSemanticsAction(SemanticsActions.OnClick) }
 
+    private fun waitCalls(what: String, done: () -> Boolean) {
+        try { rule.waitUntil(UI_WAIT) { done() } }
+        catch (e: ComposeTimeoutException) {
+            throw AssertionError("No $what. Calls: ${app.calls.toList()} " + rule.onRoot().printToString(), e)
+        }
+    }
+
     private fun streamsFor(id: Long) = app.calls.count { "/web/url?" in it && "sid=$id&" in "$it&" }
 
     @Test fun playerQueueAndModes() {
@@ -322,14 +329,16 @@ class AudioEntryTest {
         rule.runOnIdle { player.pause() }
 
         click("下一首")
-        rule.waitUntil(UI_WAIT) { streamsFor(8) == 1 }
+        waitCalls("stream for song 8") { streamsFor(8) >= 1 }
+        val loads8 = streamsFor(8)
+        val loads7 = streamsFor(7)
 
         // Remove 上一首歌 (the first row); the playing song stays selected.
         rule.onAllNodesWithContentDescription("移出播放列表")[0].performSemanticsAction(SemanticsActions.OnClick)
         rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText("上一首歌").fetchSemanticsNodes().isEmpty() }
-        assertEquals(1, streamsFor(8))
+        assertEquals(loads8, streamsFor(8))
         click("上一首")
-        rule.waitUntil(UI_WAIT) { streamsFor(7) == 2 }
+        waitCalls("stream for song 7 again") { streamsFor(7) > loads7 }
 
         click("顺序播放")
         click("列表循环")

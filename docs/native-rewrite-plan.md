@@ -28,12 +28,27 @@
 |F2 评论|video/reply_new、reply_reply、main_reply：评论排序、楼中楼、对话展开，可复用到专栏和动态|新建 `Replies.kt`、`ReplyApi.kt`；`Player.kt` 的 `Comments`|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
 |F3 用户空间|member_home、member_profile、member_contribute、member_season_series、member_favorite：个人主页、资料、投稿分类、合集系列、公开收藏|新建 `Space.kt`、`SpaceApi.kt`；从 `Personal.kt` 移出 `Member`|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
 |F4 弹幕屏蔽|danmaku_block：关键词、正则与用户屏蔽，本机保存并作用于播放器弹幕|`Danmaku.kt`，新建 `DanmakuBlock.kt`|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
-|G1 动态详情|dynamics_detail、common/dyn/like_list、common/dyn/repost_list、dynamics_topic、dynamics_topic_rcmd：动态正文与图片、评论、转发与点赞列表、话题页|新建 `Dynamic.kt`、`DynamicApi.kt`|已接入，待 CI（2026-12-14）|
-|G2 视频附加信息|video/view_point、video/ai_conclusion、sponsor_block：章节、AI 摘要、空降助手跳过片段|新建 `VideoExtras.kt`、`VideoExtrasApi.kt`；`Player.kt` 只加挂接点|已接入，待 CI（2026-12-14）|
-|G3 直播搜索与榜单|live_search、live_search/child、live_room/contribution_rank、live_follow：直播搜索、贡献榜、关注的直播|新建 `LiveSearch.kt`、`LiveExtrasApi.kt`；`Live.kt` 只加入口|已接入，待 CI（2026-12-14）|
-|G4 番剧索引与剧评|pgc_index、pgc_review、pgc_review/child：条件筛选索引、长短评列表|新建 `PgcIndex.kt`、`PgcReview.kt`、`PgcApi.kt`；`Season.kt` 只加入口|已接入，待 CI（2026-12-14）|
-|G5 空间补充分栏|member_article、member_opus、member_coin_arc、member_like_arc、member_pgc、member_search：用户专栏、图文、投币点赞视频、追番、空间搜索|`Space.kt`、`SpaceApi.kt`|已接入，待 CI（2026-12-14）|
-|F 其余功能|按 PARITY.md 的“待做”逐项移植，按页面新建文件|按页面新建文件|待做|
+|G1 动态详情|dynamics_detail、common/dyn/like_list、common/dyn/repost_list、dynamics_topic、dynamics_topic_rcmd：动态正文与图片、评论、转发与点赞列表、话题页|新建 `Dynamic.kt`、`DynamicApi.kt`|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
+|G2 视频附加信息|video/view_point、video/ai_conclusion、sponsor_block：章节、AI 摘要、空降助手跳过片段|新建 `VideoExtras.kt`、`VideoExtrasApi.kt`；`Player.kt` 只加挂接点|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
+|G3 直播搜索与榜单|live_search、live_search/child、live_room/contribution_rank、live_follow：直播搜索、贡献榜、关注的直播|新建 `LiveSearch.kt`、`LiveExtrasApi.kt`；`Live.kt` 只加入口|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
+|G4 番剧索引与剧评|pgc_index、pgc_review、pgc_review/child：条件筛选索引、长短评列表|新建 `PgcIndex.kt`、`PgcReview.kt`、`PgcApi.kt`；`Season.kt` 只加入口|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
+|G5 空间补充分栏|member_article、member_opus、member_coin_arc、member_like_arc、member_pgc、member_search：用户专栏、图文、投币点赞视频、追番、空间搜索|`Space.kt`、`SpaceApi.kt`|完成，CI 编译与单元测试通过，待真机与线上接口验证（2026-12-14）|
+|H1 关注关系|fan、follow_type（共同关注、对方关注）、blacklist、group_panel、follow_tag_sort|新建 `Relations.kt`、`RelationsApi.kt`|完成，CI 通过（2026-12-14）|
+|H2 收藏补充|fav/article、fav/cheese、fav/note、fav/topic、fav_folder_sort、fav_sort|新建 `FavExtras.kt`、`FavExtrasApi.kt`|完成，CI 通过（2026-12-14）|
+|H3 账号工具|login_devices、log_table、my_reply、subscription、subscription_detail、fans_medal、space_setting|新建 `AccountTools.kt`、`AccountToolsApi.kt`|完成，CI 通过（2026-12-14）|
+|H4 私信设置|whisper_settings、whisper_link_setting、whisper_secondary|新建 `WhisperExtras.kt`、`WhisperExtrasApi.kt`|完成，CI 通过（2026-12-14）|
+|H5 空间补充二|member_audio、member_cheese、member_comic、member_guard、member_upower_rank、member_video_web|新建 `SpaceExtras.kt`、`SpaceExtrasApi.kt`|完成，CI 通过（2026-12-14）|
+|I1 发弹幕|video/send_danmaku：字号、位置、颜色，确认后发送并即时显示|新建 `DanmakuSend.kt`、`DanmakuSendApi.kt`|完成，CI 通过（2026-12-14）|
+|I2 直播发言|live_room/send_danmaku、live_emote、live_dm_block|新建 `LiveChat.kt`、`LiveChatApi.kt`|完成，CI 通过（2026-12-14）|
+|I3 发评论|video/reply_new、emote：评论框、楼中楼回复、表情面板|新建 `ReplyPost.kt`、`ReplyPostApi.kt`、`Emote.kt`|完成，CI 通过（2026-12-14）|
+|I4 视频操作|video/pay_coins、video/note、pgc_review/post|新建 `VideoActions.kt`、`VideoActionsApi.kt`|完成，CI 通过（2026-12-14）|
+|I5 发动态|dynamics_create、_reserve、_vote、_mention、_repost、_select_topic|新建 `DynamicCreate.kt`、`DynamicCreateApi.kt`|完成，CI 通过（2026-12-14）|
+|J1 音频与音乐|audio、music、music/video；后台播放服务|新建 `Audio.kt`、`AudioApi.kt`、`Music.kt`|已接入（2026-12-15）|
+|J2 网页与分享|webview、save_panel、contact、share、bubble|新建 `WebPage.kt`、`SavePanel.kt`、`Contact.kt`、`ContactApi.kt`、`Bubble.kt`、`BubbleApi.kt`|已接入（2026-12-15）|
+|J3 设置搜索与综合搜索|settings_search、search_panel/all|新建 `SettingsSearch.kt`、`SearchAll.kt`、`SearchAllApi.kt`|已接入（2026-12-15）|
+|J4 备份与投屏|webdav、dlna|新建 `WebDav.kt`、`WebDavApi.kt`、`Dlna.kt`、`DlnaApi.kt`|已接入（2026-12-15）|
+|J5 插入内容、赛事、片段提交|video/reply_search_item、match_info、video/post_panel|新建 `ReplySearch.kt`、`ReplySearchApi.kt`、`MatchInfo.kt`、`MatchInfoApi.kt`、`SponsorSubmit.kt`|已接入（2026-12-15）|
+|F 其余功能|按 PARITY.md 剩下的“待做”：whisper_block（只有 App gRPC 接口）、member_shop（需签名商城接口）|按页面新建文件|待做|
 
 更新本表时只改自己模块那一行。
 
@@ -56,6 +71,20 @@
 - 弹幕屏蔽：按 UID 屏蔽假定弹幕里的发送者字段是 UID 的 CRC32 十六进制；有规则时弹幕行位按过滤后的列表排，规则变化瞬间弹幕会空一下。
 - `SignedEntryTest.logoutThenQrLoginThroughLauncher` 在 CI 上偶发超时（扫码轮询时序），重跑通过，与本批改动无关。
 - `Bili.kt` 里旧的 `comments()`、`submissions()` 已无调用，可在下次改 `Bili.kt` 时删掉。
+
+## 第二至第五批的决定与风险（2026-12-14 至 12-15）
+
+- **写操作**：所有发评论、发弹幕、投币、关注、发动态、私信分享等都先弹 `ConfirmWrite`，确认后只发一次，失败不自动重试。评论框和“回复”只在登录后出现，未登录时评论列表保持原高度。
+- **接口**：原版走 App gRPC 的功能（音频、私信发送、评论插入内容搜索、消息屏蔽词）一律改用网页接口；做不到的（whisper_block）留待做。所有新接口只用合成 JSON 测过。
+- **报错文案**：`AccountApi` 失败统一显示“请求未完成（错误码）”，没有透传服务端提示，多个模块的测试依赖这个前缀。以后要透传时保留前缀。
+- **空降助手**：默认关闭，提交片段只发给 bsbsb.top 并在确认框里写明；提交者 ID 只在本机生成和使用，不进 WebDAV 备份。
+- **WebDAV**：只允许 https，密码只存本机 prefs；备份不含账号、Cookie、Token、WebDAV 自身配置。格式与原版不同，不能互通。
+- **投屏**：只和私有 IPv4 地址通信，游客取电视端地址，未在真机和电视上验证；清单新增 `CHANGE_WIFI_MULTICAST_STATE`。
+- **音频后台播放**：清单注册了 `AudioPlaybackService`（mediaPlayback 前台服务）。Media3 服务的回调写法和后台播放都需要真机确认。
+- **链接打开方式**：`App()` 的 `open` 对 https 链接先找原生页（含新加的音频、音乐、赛事链接）；其余 bilibili.com 页面交给系统浏览器（保留用户在浏览器里的登录），其他网站进内置浏览器。内置浏览器不注入账号 Cookie、无 JS 桥，所以需要登录的 B 站网页（课程、充电、商城）仍走系统浏览器，这一点与原版不同。
+- **评论存图**：长按评论保存为图片（原版的“保存评论”），动态在“更多”菜单里。
+- **CI**：单元测试失败会自动重跑一次，并把首轮失败写进日志；几项 UI 测试（扫码登录、宽屏搜索、画中画、话题页、私信二维码、笔记阅读）在共享机器上偶发超时，重跑通过。
+- **仍待做**：whisper_block、member_shop；视频标签（含 BGM 进音乐页）、音乐页目前只能从链接进入；全部页面的平板、折叠屏和横屏真机对照。
 
 ## 验证
 
