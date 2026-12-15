@@ -28,6 +28,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -57,10 +60,82 @@ internal fun ArticlePage(route: String, open: Open, back: () -> Unit) {
         if (cvid == null) Text("无效的专栏编号", Modifier.padding(20.dp))
         else Load(cvid, { app.api.guest { article(cvid) } }) { article ->
             LaunchedEffect(article) { title = article.title }
-            ArticleContent(article, open)
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxWidth()) { ArticleContent(article, open) }
+                ArticleActions(article, open)
+            }
         }
     }
 }
+
+/**
+ * Upstream's bottom bar: 收藏 and 点赞 with their counts. Signed in, the account's state is read when
+ * the article opens; a tap on 点赞 sends at once (it can be taken back), 收藏 asks first. Signed out
+ * both say 请先登录. Upstream has no 投币 for articles.
+ */
+@Composable
+private fun ArticleActions(article: Article, open: Open) {
+    val app = LocalApp.current
+    val active = signedIn()
+    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+    if (active == null) {
+        var login by remember(article.id) { mutableStateOf<String?>(null) }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+            LikeChip(articleCount("收藏", article.favorites), false, true, { login = "收藏" })
+            LikeChip(articleCount("点赞", article.likes), false, true, { login = "点赞" })
+        }
+        login?.let { LoginNeeded(it, { login = null }, open) }
+        return
+    }
+    key(active, article.id) {
+        val scope = rememberCoroutineScope()
+        var state by remember { mutableStateOf<ArticleState?>(null) }
+        var busy by remember { mutableStateOf(false) }
+        var confirmFav by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            state = try {
+                withContext(Dispatchers.IO) { app.accounts.scoped(active) { articleState(it, article.id, active.profile.webKey) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ArticleState(liked = false, favorite = false, likes = article.likes, favorites = article.favorites)
+            }
+        }
+        val now = state
+        val likes = now?.likes?.takeIf { it >= 0 } ?: article.likes
+        val favorites = now?.favorites?.takeIf { it >= 0 } ?: article.favorites
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+            LikeChip(articleCount(if (now?.favorite == true) "已收藏" else "收藏", favorites), now?.favorite == true,
+                now != null && !busy, { confirmFav = true })
+            LikeChip(articleCount(if (now?.liked == true) "已点赞" else "点赞", likes), now?.liked == true, now != null && !busy, {
+                val current = state ?: return@LikeChip
+                val target = !current.liked
+                busy = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { app.accounts.scoped(active) { likeArticle(it, article.id, article.dynId, target) } }
+                    }
+                    busy = false
+                    result.onSuccess {
+                        state = state?.let { s -> s.copy(liked = target, likes = (likes + if (target) 1 else -1).coerceAtLeast(0)) }
+                        app.note(if (target) "点赞成功" else "取消赞")
+                    }.onFailure { app.note(it.readable()) }
+                }
+            })
+        }
+        val fav = now?.favorite == true
+        if (confirmFav && now != null) ConfirmWrite(if (fav) "取消收藏这篇专栏？" else "收藏这篇专栏？", article.title,
+            "确定", { confirmFav = false }, {
+                app.accounts.scoped(active) { favArticle(it, article.id, !fav) }
+            }, {
+                confirmFav = false
+                state = state?.let { s -> s.copy(favorite = !fav, favorites = (favorites + if (fav) -1 else 1).coerceAtLeast(0)) }
+                app.note(if (fav) "取消收藏成功" else "收藏成功")
+            })
+    }
+}
+
+private fun articleCount(label: String, count: Long) = if (count > 0) "$label ${countText(count)}" else label
 
 @Composable
 internal fun ArticleListPage(route: String, open: Open, back: () -> Unit) {

@@ -47,7 +47,7 @@ fun FavExtrasRow(open: Open) {
 
 // ---- shared paging ----
 
-private class FavFeed<T>(private val key: (T) -> Any) {
+internal class FavFeed<T>(private val key: (T) -> Any) {
     var items by mutableStateOf(emptyList<T>())
     var more by mutableStateOf(true)
     var loading by mutableStateOf(true)
@@ -75,7 +75,7 @@ private class FavFeed<T>(private val key: (T) -> Any) {
 }
 
 @Composable
-private fun <T> rememberFavFeed(
+internal fun <T> rememberFavFeed(
     active: Active, refresh: Int, key: (T) -> Any,
     fetch: AccountApi.(Session, Int) -> FavPage<T>,
 ): FavFeed<T> {
@@ -92,7 +92,7 @@ private fun <T> rememberFavFeed(
     return feed
 }
 
-private fun <T> LazyListScope.favFooter(feed: FavFeed<T>, empty: String) {
+internal fun <T> LazyListScope.favFooter(feed: FavFeed<T>, empty: String) {
     item(key = "fav-footer") {
         val error = feed.error
         when {
@@ -129,10 +129,16 @@ private fun FavSigned(
 
 @Composable
 internal fun FavArticlesPage(open: Open, back: () -> Unit) = FavSigned("收藏的专栏", open, back) { active, refresh ->
+    FavArticlesBody(active, refresh, open, Modifier.weight(1f))
+}
+
+/** The 专栏 list without a page frame, for FavArticlesPage and the 专栏 tab of 在线收藏. */
+@Composable
+internal fun FavArticlesBody(active: Active, refresh: Int, open: Open, modifier: Modifier) {
     val app = LocalApp.current
     val feed = rememberFavFeed(active, refresh, FavArticle::opusId) { session, page -> favArticles(session, page) }
     var remove by remember { mutableStateOf<FavArticle?>(null) }
-    ContentWidth(Modifier.weight(1f)) {
+    ContentWidth(modifier) {
         LazyColumn(Modifier.fillMaxSize()) {
             items(feed.items, key = { it.opusId }) { item -> EntryLine(item.entry, open) { remove = item } }
             favFooter(feed, "暂无收藏的专栏")
@@ -149,10 +155,16 @@ internal fun FavArticlesPage(open: Open, back: () -> Unit) = FavSigned("收藏�
 
 @Composable
 internal fun FavCoursesPage(open: Open, back: () -> Unit) = FavSigned("收藏的课程", open, back) { active, refresh ->
+    FavCoursesBody(active, refresh, open, Modifier.weight(1f))
+}
+
+/** The 课程 list without a page frame, also the 课堂 tab of 在线收藏. */
+@Composable
+internal fun FavCoursesBody(active: Active, refresh: Int, open: Open, modifier: Modifier) {
     val app = LocalApp.current
     val feed = rememberFavFeed(active, refresh, FavCourse::seasonId) { session, page -> favCourses(session, page) }
     var remove by remember { mutableStateOf<FavCourse?>(null) }
-    ContentWidth(Modifier.weight(1f)) {
+    ContentWidth(modifier) {
         LazyColumn(Modifier.fillMaxSize()) {
             item(key = "fav-course-hint") {
                 Text("课程在浏览器中打开", Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -173,10 +185,16 @@ internal fun FavCoursesPage(open: Open, back: () -> Unit) = FavSigned("收藏的
 
 @Composable
 internal fun FavTopicsPage(open: Open, back: () -> Unit) = FavSigned("收藏的话题", open, back) { active, refresh ->
+    FavTopicsBody(active, refresh, open, Modifier.weight(1f))
+}
+
+/** The 话题 list without a page frame, also the 话题 tab of 在线收藏. */
+@Composable
+internal fun FavTopicsBody(active: Active, refresh: Int, open: Open, modifier: Modifier) {
     val app = LocalApp.current
     val feed = rememberFavFeed(active, refresh, FavTopic::id) { session, page -> favTopics(session, page) }
     var remove by remember { mutableStateOf<FavTopic?>(null) }
-    ContentWidth(Modifier.weight(1f)) {
+    ContentWidth(modifier) {
         LazyColumn(Modifier.fillMaxSize()) {
             items(feed.items, key = { it.id }) { topic ->
                 EntryLine(Entry("topic:${topic.id}", "# ${topic.name}"), open) { remove = topic }
@@ -195,14 +213,20 @@ internal fun FavTopicsPage(open: Open, back: () -> Unit) = FavSigned("收藏的�
 
 @Composable
 internal fun FavNotesPage(open: Open, back: () -> Unit) = FavSigned("我的笔记", open, back) { active, refresh ->
+    FavNotesBody(active, refresh, open, Modifier.weight(1f))
+}
+
+/** 未发布/公开笔记 with the reader, without a page frame; also the 笔记 tab of 在线收藏. */
+@Composable
+internal fun FavNotesBody(active: Active, refresh: Int, open: Open, modifier: Modifier) = Column(modifier) {
     val layout = rememberWindowLayout()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val drafts = rememberFavFeed(active, refresh, FavNote::key) { session, page -> favNotes(session, page, false) }
     val published = rememberFavFeed(active, refresh, FavNote::key) { session, page -> favNotes(session, page, true) }
     var selected by remember(refresh) { mutableStateOf<FavNote?>(null) }
     val feed = if (tab == 0) drafts else published
-    val list: @Composable (Modifier) -> Unit = { modifier ->
-        Column(modifier) {
+    val list: @Composable (Modifier) -> Unit = { box ->
+        Column(box) {
             Choices(listOf("未发布笔记", "公开笔记"), tab) { tab = it; selected = null }
             LazyColumn(Modifier.fillMaxSize()) {
                 items(feed.items, key = { it.key }) { note -> NoteLine(note, note.key == selected?.key) { selected = note } }
@@ -274,18 +298,26 @@ internal fun FavFolderSortPage(open: Open, back: () -> Unit) =
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton({ ask = true }, enabled = changed) { Text("保存排序") }
             }
+            // Long-press a handle to drag; the default folder (first) neither moves nor is passed.
+            val reorder = rememberReorderState(
+                canMove = { from, to -> order.firstOrNull()?.id.let { first -> from != first && to != first } },
+                move = { from, to -> reorderByKey(order, from, to) { it.id }?.let { order = it } })
             ContentWidth {
-                LazyColumn(Modifier.fillMaxSize()) {
+                LazyColumn(Modifier.fillMaxSize(), state = reorder.list) {
                     if (order.isEmpty()) item { Text("暂无收藏夹", Modifier.padding(18.dp)) }
                     itemsIndexed(order, key = { _, folder -> folder.id }) { index, folder ->
                         ListItem({ Text(folder.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                            Modifier.reorderRow(reorder, folder.id),
                             supportingContent = {
                                 Text(if (index == 0) "默认收藏夹 · ${folder.count} 个内容" else "${folder.count} 个内容")
                             },
                             trailingContent = {
-                                if (index > 0) MoveButtons(folder.title, index > 1, index < order.lastIndex,
-                                    { moveFolder(order, index, index - 1)?.let { order = it } },
-                                    { moveFolder(order, index, index + 1)?.let { order = it } })
+                                if (index > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+                                    MoveButtons(folder.title, index > 1, index < order.lastIndex,
+                                        { moveFolder(order, index, index - 1)?.let { order = it } },
+                                        { moveFolder(order, index, index + 1)?.let { order = it } })
+                                    DragHandle(reorder, folder.id, "拖动排序 ${folder.title}")
+                                }
                             })
                     }
                 }
@@ -323,31 +355,49 @@ private fun FavSortList(active: Active, refresh: Int, folder: Long, back: () -> 
         var order by remember { mutableStateOf(emptyList<FavSortItem>()) }
         var moves by remember { mutableStateOf(emptyList<String>()) }
         var ask by remember { mutableStateOf(false) }
+        // The order after the last finished move, to tell whether a drag changed anything.
+        var settled by remember { mutableStateOf(emptyList<FavSortItem>()) }
         LaunchedEffect(feed.items) {
             val known = order.map { it.token }.toSet()
             order = order + feed.items.filter { it.token !in known }
+            settled = order
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (moves.isEmpty()) "用上移、下移调整顺序" else "已调整 ${moves.size} 次",
+            Text(if (moves.isEmpty()) "长按拖动或用上移、下移调整顺序" else "已调整 ${moves.size} 次",
                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton({ ask = true }, enabled = moves.isNotEmpty()) { Text("保存排序") }
         }
         fun move(from: Int, to: Int) {
-            moveFavItem(order, from, to)?.let { (next, token) -> order = next; moves = moves + token }
+            moveFavItem(order, from, to)?.let { (next, token) -> order = next; settled = next; moves = moves + token }
         }
+        // A drag moves the row locally and records one upstream move token when it is dropped.
+        val reorder = rememberReorderState(
+            canMove = { _, _ -> true },
+            move = { from, to -> reorderByKey(order, from, to) { it.token }?.let { order = it } },
+            finished = { key ->
+                val index = order.indexOfFirst { it.token == key }
+                if (index >= 0 && settled.indexOfFirst { it.token == key } != index) {
+                    favMoveToken(order, index)?.let { moves = moves + it }
+                }
+                settled = order
+            })
         ContentWidth(Modifier.weight(1f)) {
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(), state = reorder.list) {
                 itemsIndexed(order, key = { _, item -> item.token }) { index, item ->
                     ListItem({ Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        Modifier.reorderRow(reorder, item.token),
                         supportingContent = { if (item.by.isNotEmpty()) Text(item.by, maxLines = 1) },
                         leadingContent = {
                             if (item.cover.isNotEmpty()) AsyncImage(item.cover, null,
                                 Modifier.size(96.dp, 60.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
                         },
                         trailingContent = {
-                            MoveButtons(item.title, index > 0, index < order.lastIndex,
-                                { move(index, index - 1) }, { move(index, index + 1) })
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                MoveButtons(item.title, index > 0, index < order.lastIndex,
+                                    { move(index, index - 1) }, { move(index, index + 1) })
+                                DragHandle(reorder, item.token, "拖动排序 ${item.title}")
+                            }
                         })
                 }
                 favFooter(feed, "收藏夹为空")

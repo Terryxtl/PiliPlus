@@ -47,7 +47,7 @@ internal fun WhisperFoldedEntries(open: Open) {
 }
 
 @Composable
-private fun WhisperSignIn(open: Open) {
+internal fun WhisperSignIn(open: Open) {
     Column(Modifier.padding(16.dp)) {
         Text("请先登录")
         TextButton({ open("login") }) { Text("扫码登录") }
@@ -56,7 +56,7 @@ private fun WhisperSignIn(open: Open) {
 
 /** Keeps private messages out of screenshots and the recents preview, as the message centre does. */
 @Composable
-private fun WhisperSecureWindow() {
+internal fun WhisperSecureWindow() {
     val window = LocalActivity.current?.window ?: return
     DisposableEffect(window) {
         val secure = WindowManager.LayoutParams.FLAG_SECURE
@@ -85,7 +85,7 @@ private fun WhisperLink(title: String, subtitle: String, click: (() -> Unit)?) {
 }
 
 @Composable
-private fun WhisperAvatar(url: String) {
+internal fun WhisperAvatar(url: String) {
     if (url.isNotEmpty()) AsyncImage(url, null, Modifier.size(42.dp).clip(CircleShape), contentScale = ContentScale.Crop)
     else Icon(Icons.Default.Person, null, Modifier.size(42.dp))
 }
@@ -153,7 +153,7 @@ internal fun WhisperLinkSettingsPage(route: String, open: Open, back: () -> Unit
     }
 }
 
-private fun WhisperLinkChange.question(): Pair<String, String> = when (this) {
+internal fun WhisperLinkChange.question(): Pair<String, String> = when (this) {
     is WhisperLinkChange.Push -> if (on) "开启消息推送？" to "将重新接收该账号的图文消息与稿件推送"
         else "确认关闭内容推送吗？" to "若关闭此开关，你将不再收到该账号的图文消息与稿件推送，但通知类消息不受影响"
     is WhisperLinkChange.Pin -> if (on) "置顶聊天？" to "该会话将在私信列表中置顶显示"
@@ -188,6 +188,9 @@ private fun WhisperLinkSettings(active: Active, mid: Long, refresh: Int, open: O
             state.pinned.let { pinned -> WhisperSwitch("置顶聊天", pinned) { if (pinned != null) pending = WhisperLinkChange.Pin(!pinned) } }
             state.muted.let { muted -> WhisperSwitch("消息免打扰", muted) { if (muted != null) pending = WhisperLinkChange.Mute(!muted) } }
             WhisperSwitch("加入黑名单", ss?.blocked) { if (ss != null) pending = WhisperLinkChange.Block(!ss.blocked) }
+            var reporting by remember { mutableStateOf(false) }
+            WhisperLink("举报", "举报该用户的头像、昵称或签名") { reporting = true }
+            if (reporting) WhisperReportDialog(active, mid, user?.name?.ifBlank { null } ?: "UID $mid") { reporting = false }
             if (state.failed > 0) Text("部分设置读取失败，可点右上角刷新重试", Modifier.padding(16.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             val change = pending
@@ -203,7 +206,7 @@ private fun WhisperLinkSettings(active: Active, mid: Long, refresh: Int, open: O
 
 // ---- whisper_secondary: 折叠的会话 ----
 
-private class WhisperPage<T, C> {
+internal class WhisperPage<T, C> {
     val scroll = LazyListState()
     var rows by mutableStateOf(emptyList<T>())
     var next by mutableStateOf<C?>(null)
@@ -214,7 +217,7 @@ private class WhisperPage<T, C> {
 }
 
 /** Loads [page] through [load]; rows are de-duplicated by [id] and a repeated cursor ends paging. */
-private fun <T, C> CoroutineScope.whisperFetch(
+internal fun <T, C> CoroutineScope.whisperFetch(
     page: WhisperPage<T, C>, reset: Boolean, id: (T) -> Any, load: (C?) -> Pair<List<T>, C?>,
 ) {
     if (page.busy) return
@@ -240,7 +243,7 @@ private fun <T, C> CoroutineScope.whisperFetch(
 }
 
 @Composable
-private fun <T, C> WhisperFooter(page: WhisperPage<T, C>, empty: String, fetch: (Boolean) -> Unit) {
+internal fun <T, C> WhisperFooter(page: WhisperPage<T, C>, empty: String, fetch: (Boolean) -> Unit) {
     val error = page.error
     when {
         page.busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -286,13 +289,13 @@ private fun WhisperFolded(active: Active, kind: WhisperFoldedKind, open: Open, b
     val pick: (WhisperThread) -> Unit = { chosen = it }
     if (!split) {
         if (current == null) ContentWidth { WhisperThreadList(kind, page, ::fetch, pick, null, back) }
-        else key(current.talker) { WhisperChat(active, current, open, leave) }
+        else key(current.talker) { WhisperConversation(active, current.talker, current.name, open, leave) }
     } else TwoPane(layout, primaryWeight = .42f, primary = { pane ->
         WhisperThreadList(kind, page, ::fetch, pick, current?.talker, back, pane)
     }, secondary = { pane ->
         if (current == null) Box(pane, contentAlignment = Alignment.Center) {
             Text("选择一个会话查看", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else key(current.talker) { WhisperChat(active, current, open, null, pane) }
+        } else key(current.talker) { WhisperConversation(active, current.talker, current.name, open, null, pane) }
     })
 }
 
@@ -330,35 +333,57 @@ private fun WhisperThreadList(
     }
 }
 
-/** Read-only conversation through the message centre's own private-message loader. */
+
+// ---- whisper_link_setting: 举报 (upstream showMemberReportDialog) ----
+
+/** Upstream's member report: 举报内容 (at least one) and an optional 举报理由, then a confirmation before sending. */
 @Composable
-private fun WhisperChat(active: Active, thread: WhisperThread, open: Open, leave: (() -> Unit)?, modifier: Modifier = Modifier) {
-    val accounts = LocalApp.current.accounts
-    val scope = rememberCoroutineScope()
-    val page = remember { WhisperPage<Notice, MailCursor>() }
-    fun fetch(reset: Boolean) = scope.whisperFetch(page, reset, { it.id }) { cursor ->
-        val result = accounts.messages(active, Inbox.PRIVATE, thread.talker, cursor)
-        result.rows to result.next
-    }
-    LaunchedEffect(page) { if (!page.loaded && !page.busy) fetch(true) }
-    Column(modifier.fillMaxWidth()) {
-        Heading(thread.name, leave) {
-            TextButton({ fetch(true) }, enabled = !page.busy) { Text("刷新") }
-            WhisperChatSettingsButton(thread.talker, open)
+private fun WhisperReportDialog(active: Active, mid: Long, name: String, dismiss: () -> Unit) {
+    val app = LocalApp.current
+    var reasons by remember { mutableStateOf(emptySet<Int>()) }
+    var reasonV2 by remember { mutableStateOf<Int?>(null) }
+    var confirming by remember { mutableStateOf(false) }
+    var hint by remember { mutableStateOf<String?>(null) }
+    if (!confirming) AlertDialog(dismiss, title = {
+        Column {
+            Text("举报: $name")
+            Text("uid: $mid", style = MaterialTheme.typography.bodySmall)
         }
-        Text("最新消息在前 · 只读，不发送已读回执", Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            style = MaterialTheme.typography.bodySmall)
-        LazyColumn(state = page.scroll) {
-            items(page.rows, key = { it.id }) { row ->
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(if (row.title == "我") "我" else thread.name, style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary)
-                    Text(row.body)
-                    if (row.time.isNotBlank()) Text(row.time, style = MaterialTheme.typography.bodySmall)
+    }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("举报内容（必选，可多选）", style = MaterialTheme.typography.labelLarge)
+            WHISPER_REPORT_REASONS.forEachIndexed { index, label ->
+                val value = index + 1
+                Row(Modifier.fillMaxWidth().clickable {
+                    reasons = if (value in reasons) reasons - value else reasons + value
+                    hint = null
+                }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(value in reasons, { reasons = if (it) reasons + value else reasons - value; hint = null })
+                    Text(label)
                 }
-                HorizontalDivider()
             }
-            item { WhisperFooter(page, "暂无消息", ::fetch) }
+            Text("举报理由（单选，非必选）", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge)
+            WHISPER_REPORT_REASONS_V2.forEachIndexed { index, label ->
+                val value = index + 1
+                Row(Modifier.fillMaxWidth().clickable { reasonV2 = if (reasonV2 == value) null else value },
+                    verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(reasonV2 == value, { reasonV2 = if (reasonV2 == value) null else value })
+                    Text(label)
+                }
+            }
+            hint?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         }
+    }, dismissButton = { TextButton(dismiss) { Text("取消") } }, confirmButton = {
+        TextButton({ if (reasons.isEmpty()) hint = "至少选择一项作为举报内容" else confirming = true }) { Text("确定") }
+    })
+    else {
+        val summary = reasons.sorted().joinToString("、") { WHISPER_REPORT_REASONS[it - 1] } +
+            (reasonV2?.let { "；理由：" + WHISPER_REPORT_REASONS_V2[it - 1] } ?: "")
+        ConfirmWrite("确认举报 $name？", summary, "举报", { confirming = false }, {
+            app.accounts.scoped(active) { reportWhisperUser(it, mid, reasons, reasonV2) }
+        }, {
+            app.note("举报成功")
+            dismiss()
+        })
     }
 }

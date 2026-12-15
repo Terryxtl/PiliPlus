@@ -71,49 +71,5 @@ fun AccountUpdates(active: Active, open: Open) {
         TextButton({ open("following") }) { Text("在线关注") }
     }
     Choices(types.keys.toList(), category) { category = it }
-    key(active, category, refresh) {
-        val type = types.values.elementAt(category)
-        var entries by remember { mutableStateOf(emptyList<Post>()) }
-        var offset by remember { mutableStateOf<String?>("") }
-        var error by remember { mutableStateOf<String?>(null) }
-        var loading by remember { mutableStateOf(true) }
-        var count by remember { mutableIntStateOf(0) }
-        LaunchedEffect(count) {
-            val next = offset ?: return@LaunchedEffect
-            val result = withContext(Dispatchers.IO) {
-                runCatching { accounts.scoped(active) { timeline(it, type, next) } }
-            }
-            result.onSuccess {
-                entries = (entries + it.posts).distinctBy(Post::id)
-                offset = it.next
-            }.onFailure { error = it.readable() }
-            loading = false
-        }
-        val snapshot = entries
-        LazyColumn {
-            items(snapshot, key = { it.id }) { post ->
-                val entry = post.entry
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                    TextButton({ open("user:" + entry.mid) }, enabled = entry.mid.toLongOrNull() != null) { Text(entry.by) }
-                    Text(entry.info, Modifier.padding(vertical = 14.dp), style = MaterialTheme.typography.bodySmall)
-                }
-                Column(Modifier.fillMaxWidth().clickable { open(entry.id) }.padding(horizontal = 16.dp)) {
-                    Text(entry.title)
-                    if (entry.image.isNotEmpty())
-                        coil.compose.AsyncImage(entry.image, null, Modifier.fillMaxWidth().heightIn(max = 240.dp))
-                    Text(when { entry.id.startsWith("BV") -> "播放视频"; entry.id.startsWith("article:") -> "阅读专栏"; entry.id.startsWith("dynamic:") -> "查看动态"; else -> "浏览器查看原文" },
-                        Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.primary)
-                }
-                HorizontalDivider()
-            }
-            item {
-                when {
-                    loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                    error != null -> Failure(error!!) { loading = true; error = null; count++ }
-                    offset != null -> TextButton({ loading = true; count++ }, Modifier.fillMaxWidth()) { Text("加载更多") }
-                    entries.isEmpty() -> Text("暂无动态", Modifier.padding(18.dp))
-                }
-            }
-        }
-    }
+    DynamicTimeline(active, types.values.elementAt(category), refresh, open)
 }

@@ -34,7 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Read-only comment area for a video (type 1, oid = aid), an article (type 12, oid = cvid) or a
@@ -51,18 +53,27 @@ fun ReplyList(oid: Long, type: Int, open: Open, modifier: Modifier = Modifier) {
     val layout = rememberWindowLayout()
     val show: (Reply) -> Unit = { tapped = it; thread = it.id }
     val order = ReplySort.entries[sort]
+    val app = LocalApp.current
+    val active = signedIn()
+    // Signed in, lists are read with the account so each comment shows its own 赞 / 踩 state.
+    val votes = remember(oid, type, active) { ReplyVotes() }
     // Kept here so the list and its scroll position survive opening a thread on narrow panes.
-    val pager = remember(oid, type, order) { ReplyPager(ReplyCursor.START) }
+    val pager = remember(oid, type, order, active) { ReplyPager(ReplyCursor.START) }
     val scroll = rememberSaveable(oid, type, order, saver = LazyListState.Saver) { LazyListState() }
     val scope = rememberCoroutineScope()
     val sentInThreads = remember(oid, type) { mutableStateListOf<Reply>() }
     var replying by remember(oid, type) { mutableStateOf<ReplyTarget?>(null) }
     // Signed out, the list keeps its full height and rows offer no 回复 action.
-    val signed = signedIn() != null
+    val signed = active != null
+    val voting = remember(votes, active) {
+        active?.let { account ->
+            ReplyVoting(votes) { reply, like -> scope.launch { votes.send(app, account, oid, type, reply, like) } }
+        }
+    }
     val answer: ((Reply) -> Unit)? = if (signed) { r -> replying = r.asTarget() } else null
     // Long-pressing a comment saves it as a picture, as upstream's 保存评论 does.
     var saving by remember(oid, type) { mutableStateOf<Reply?>(null) }
-    CompositionLocalProvider(LocalReplySave provides { saving = it }) { Column(modifier) {
+    CompositionLocalProvider(LocalReplySave provides { saving = it }, LocalReplyVoting provides voting) { Column(modifier) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val sideBySide = layout.twoPane && maxWidth >= 600.dp
             val root = thread
@@ -97,6 +108,73 @@ fun ReplyList(oid: Long, type: Int, open: Open, modifier: Modifier = Modifier) {
 }
 
 private val LocalReplySave = staticCompositionLocalOf<((Reply) -> Unit)?> { null }
+
+/** The account's 赞 / 踩 on each comment, by rpid, and the like counts changed here. */
+@Stable
+private class ReplyVotes {
+    val actions = mutableStateMapOf<Long, Int>()
+    val deltas = mutableStateMapOf<Long, Int>()
+    private val sending = HashSet<Long>()
+
+    fun action(id: Long) = actions[id] ?: 0
+    fun likes(reply: Reply) = (reply.likes + (deltas[reply.id] ?: 0)).coerceAtLeast(0)
+
+    fun record(loaded: Map<Long, Int>) {
+        loaded.forEach { (id, action) -> if (id !in actions) actions[id] = action }
+    }
+
+    /**
+     * 点赞 ([like]) or 点踩, each a toggle as upstream: sent once per tap, never retried, and the
+     * state changes only after the service accepted it.
+     */
+    suspend fun send(app: PiliApp, active: Active, oid: Long, type: Int, reply: Reply, like: Boolean) {
+        val id = reply.id
+        if (id <= 0 || !sending.add(id)) return
+        val now = action(id)
+        try {
+            if (like) {
+                val target = now != 1
+                withContext(Dispatchers.IO) { app.accounts.scoped(active) { likeReply(it, oid, type, id, target) } }
+                actions[id] = if (target) 1 else 0
+                deltas[id] = (deltas[id] ?: 0) + if (target) 1 else -1
+                app.note(if (target) "点赞成功" else "取消赞")
+            } else {
+                val target = now != 2
+                withContext(Dispatchers.IO) { app.accounts.scoped(active) { hateReply(it, oid, type, id, target) } }
+                if (target && now == 1) deltas[id] = (deltas[id] ?: 0) - 1
+                actions[id] = if (target) 2 else 0
+                app.note(if (target) "点踩成功" else "取消踩")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            app.note(e.readable())
+        } finally {
+            sending.remove(id)
+        }
+    }
+}
+
+private class ReplyVoting(val votes: ReplyVotes, val vote: (Reply, Boolean) -> Unit)
+
+private val LocalReplyVoting = staticCompositionLocalOf<ReplyVoting?> { null }
+
+/** Signed in: the account's read with its votes, falling back to the public read; signed out: the public read. */
+private suspend fun <T> votedRead(app: PiliApp, active: Active?, votes: ReplyVotes?,
+                                  accountRead: AccountApi.(Session) -> Voted<T>, publicRead: Bili.() -> T): T {
+    if (active != null && votes != null) {
+        try {
+            val voted = withContext(Dispatchers.IO) { app.accounts.scoped(active) { session -> accountRead(this, session) } }
+            votes.record(voted.actions)
+            return voted.value
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The public list still reads; it only lacks the account's votes.
+        }
+    }
+    return app.api.guest(publicRead)
+}
 
 /** One loaded slice of a list; [head] is the thread's root comment. */
 private class ReplyChunk<C>(
@@ -147,10 +225,14 @@ private class ReplyPager<C : Any>(start: C) {
 private fun ReplyMainPane(oid: Long, type: Int, sort: ReplySort, pager: ReplyPager<ReplyCursor>, scroll: LazyListState,
                           select: (ReplySort) -> Unit, open: Open, show: (Reply) -> Unit, selected: Long?,
                           answer: ((Reply) -> Unit)?, modifier: Modifier) {
-    val api = LocalApp.current.api
+    val app = LocalApp.current
+    val active = signedIn()
+    val votes = LocalReplyVoting.current?.votes
     val scope = rememberCoroutineScope()
     val fetch: suspend (ReplyCursor) -> ReplyChunk<ReplyCursor> = { cursor ->
-        val page = api.guest { replies(oid, type, sort, cursor) }
+        val page = votedRead(app, active, votes, { signedReplies(it, oid, type, sort, cursor) }) {
+            replies(oid, type, sort, cursor)
+        }
         ReplyChunk(page.replies, page.next, page.total, page.pinned)
     }
     val more = { scope.launch { pager.more(fetch) }; Unit }
@@ -184,11 +266,15 @@ private fun ReplyMainPane(oid: Long, type: Int, sort: ReplySort, pager: ReplyPag
 @Composable
 private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, open: Open, beside: Boolean,
                             close: () -> Unit, answer: ((Reply) -> Unit)?, sent: List<Reply>, modifier: Modifier) {
-    val api = LocalApp.current.api
+    val app = LocalApp.current
+    val active = signedIn()
+    val votes = LocalReplyVoting.current?.votes
     val scope = rememberCoroutineScope()
-    val pager = remember(oid, type, root) { ReplyPager(1) }
+    val pager = remember(oid, type, root, active) { ReplyPager(1) }
     val fetch: suspend (Int) -> ReplyChunk<Int> = { page ->
-        val thread = api.guest { replyThread(oid, type, root, page) }
+        val thread = votedRead(app, active, votes, { signedReplyThread(it, oid, type, root, page) }) {
+            replyThread(oid, type, root, page)
+        }
         ReplyChunk(thread.replies, thread.next, thread.total, head = thread.root)
     }
     val more = { scope.launch { pager.more(fetch) }; Unit }
@@ -277,11 +363,22 @@ private fun ReplyRow(reply: Reply, open: Open, thread: ((Reply) -> Unit)?, selec
                         .background(colors.surfaceVariant).clickable { viewing = url }, contentScale = ContentScale.Crop)
                 }
             }
-            val meta = listOf(if (reply.likes > 0) "${reply.likes} 赞" else "", reply.time, reply.location)
+            val voting = LocalReplyVoting.current?.takeIf { reply.id > 0 }
+            val meta = listOf(if (voting == null && reply.likes > 0) "${reply.likes} 赞" else "", reply.time, reply.location)
                 .filter { it.isNotBlank() }.joinToString("  ·  ")
-            if (meta.isNotEmpty() || answer != null) Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (meta.isNotEmpty() || answer != null || voting != null) Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (meta.isNotEmpty()) Text(meta, Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                if (voting != null) {
+                    val action = voting.votes.action(reply.id)
+                    val likes = voting.votes.likes(reply)
+                    Text(replyLikeLabel(action == 1, likes), Modifier.padding(start = 12.dp)
+                        .clickable { voting.vote(reply, true) }.padding(horizontal = 4.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.bodySmall, color = if (action == 1) colors.primary else colors.onSurfaceVariant)
+                    Text(if (action == 2) "已踩" else "踩", Modifier.padding(start = 8.dp)
+                        .clickable { voting.vote(reply, false) }.padding(horizontal = 4.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.bodySmall, color = if (action == 2) colors.primary else colors.onSurfaceVariant)
+                }
                 if (answer != null && reply.id > 0) Text("回复", Modifier.padding(start = 12.dp)
                     .clickable { answer(reply) }.padding(horizontal = 4.dp, vertical = 2.dp),
                     style = MaterialTheme.typography.bodySmall, color = colors.primary)
@@ -310,3 +407,7 @@ private fun ReplyRow(reply: Reply, open: Open, thread: ((Reply) -> Unit)?, selec
         }
     }
 }
+
+/** 赞 / 已赞 with the count when there is one. */
+internal fun replyLikeLabel(liked: Boolean, likes: Int): String =
+    (if (liked) "已赞" else "赞") + if (likes > 0) " " + countText(likes.toLong()) else ""

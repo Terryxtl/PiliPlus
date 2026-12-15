@@ -412,3 +412,56 @@ internal fun Bili.spaceSearchDynamics(mid: String, keyword: String, page: Int, o
         "page" to page, "offset" to offset, "keyword" to term,
         "features" to "itemOpusStyle,listOnlyfans,onlyfansQaCard", "web_location" to "333.1387").obj("data"), mid)
 }
+
+// ---- 主页 (upstream member_home): the App space summary, read without App signing as upstream does ----
+
+/**
+ * One block of the 主页 tab. [key] names the list it previews ("videos", "favorites", "coins", "likes",
+ * "opus", "audio", "comic", "seasons"); [count] is the list's total as the service reports it.
+ */
+data class SpaceHomeSection(val key: String, val title: String, val count: Int, val items: List<Entry>)
+
+/** The 主页 blocks that have items, in upstream order. */
+data class SpaceHome(val sections: List<SpaceHomeSection>)
+
+private fun JSONObject.homeBlock(key: String) = optJSONObject(key) ?: JSONObject()
+
+internal fun parseSpaceHome(data: JSONObject, mid: String): SpaceHome {
+    fun section(key: String, title: String, block: JSONObject, parse: (JSONObject) -> Entry?): SpaceHomeSection? {
+        val items = block.list("item").mapNotNull(parse).distinctBy { it.id }
+        if (items.isEmpty()) return null
+        return SpaceHomeSection(key, title, block.optInt("count", items.size).coerceAtLeast(items.size), items)
+    }
+    val folder: (JSONObject) -> Entry? = { item ->
+        val id = item.number("media_id").takeIf { it > 0 } ?: item.number("id").takeIf { it > 0 }
+        id?.let {
+            Entry("folder:$it", item.str("title").clean().ifBlank { "收藏夹" }, item.str("cover").https(),
+                info = item.number("media_count").takeIf { count -> count >= 0 }?.let { count -> "$count 个内容" }.orEmpty())
+        }
+    }
+    val season: (JSONObject) -> Entry? = { item ->
+        (item.str("param").toLongOrNull() ?: item.optLong("season_id")).takeIf { it > 0 }?.let {
+            Entry("ss:$it", item.str("title").clean().ifBlank { "剧集 $it" }, item.str("cover").https())
+        }
+    }
+    val video: (JSONObject) -> Entry? = { it.spaceArc()?.let { entry -> if (entry.mid.isEmpty()) entry.copy(mid = mid) else entry } }
+    return SpaceHome(listOfNotNull(
+        section("videos", "视频", data.homeBlock("archive"), video),
+        section("favorites", "收藏", data.homeBlock("favourite2"), folder),
+        section("coins", "最近投币的视频", data.homeBlock("coin_archive")) { it.spaceArc() },
+        section("likes", "最近点赞的视频", data.homeBlock("like_archive")) { it.spaceArc() },
+        section("opus", "图文", data.homeBlock("article")) { it.spaceArticle() },
+        section("audio", "音频", data.homeBlock("audios")) { it.spaceAudio() },
+        section("comic", "漫画", data.homeBlock("comic")) { it.spaceComic() },
+        section("seasons", "追番", data.homeBlock("season"), season),
+    ))
+}
+
+/** 主页: app.bilibili.com/x/v2/space, which upstream reads without App signing. */
+internal fun Bili.spaceHome(mid: String): SpaceHome {
+    validMid(mid)
+    return parseSpaceHome(api("https://app.bilibili.com/x/v2/space", "build" to 8430300, "version" to "8.43.0",
+        "c_locale" to "zh_CN", "channel" to "master", "mobi_app" to "android", "platform" to "android",
+        "s_locale" to "zh_CN", "statistics" to """{"appId":1,"platform":3,"version":"8.43.0","abtest":""}""",
+        "vmid" to mid).obj("data"), mid)
+}

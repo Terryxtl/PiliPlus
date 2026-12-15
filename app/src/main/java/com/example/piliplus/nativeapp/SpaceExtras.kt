@@ -73,7 +73,9 @@ fun SpaceExtraPage(screen: String, open: Open, back: () -> Unit) {
             SpaceExtraContent(route.kind, route.mid, open)
         }
         is SpaceExtraRoute.Collection -> Column {
-            var title by rememberSaveable(screen) { mutableStateOf(if (route.series) "系列" else "合集") }
+            var title by rememberSaveable(screen) {
+                mutableStateOf(route.name.ifBlank { if (route.series) "系列" else "合集" })
+            }
             Heading(title, back) {
                 IconButton({ open("user:${route.mid}") }) { Icon(Icons.Default.Person, "进入空间") }
             }
@@ -202,18 +204,93 @@ private suspend fun loadUpower(app: PiliApp, active: Active?, mid: Long, type: I
 }
 
 /**
- * 商品橱窗: upstream reads it with an App-signed JSON POST to mall.bilibili.com, which the guest and
- * signed-in gateways here cannot send, so the tab only explains and links out.
+ * 商品橱窗, as upstream member_shop: the up's shop items from mall.bilibili.com (an App-signed JSON POST that
+ * needs an account here). Read-only; an item opens its card page (bilibili hosts in the system browser,
+ * others in the in-app browser).
  */
 @Composable
 internal fun SpaceShopTab(mid: Long, open: Open) {
-    ContentWidth {
-        Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("商品橱窗暂不支持在这里显示", style = MaterialTheme.typography.bodyLarge)
-            Text("该列表只在官方客户端提供，可在官方客户端或浏览器中查看。", Modifier.padding(top = 8.dp),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center)
-            TextButton({ open("https://space.bilibili.com/$mid") }, Modifier.padding(top = 8.dp)) { Text("在浏览器打开空间") }
+    val app = LocalApp.current
+    val active = signedIn()
+    if (active == null) {
+        ContentWidth {
+            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("请先登录", style = MaterialTheme.typography.bodyLarge)
+                Text("商品橱窗需要登录后查看，也可以在浏览器中查看空间。", Modifier.padding(top = 8.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center)
+                TextButton({ open("https://space.bilibili.com/$mid") }, Modifier.padding(top = 8.dp)) { Text("在浏览器打开空间") }
+            }
+        }
+        return
+    }
+    var refresh by remember { mutableIntStateOf(0) }
+    key(mid, active, refresh) {
+        var items by remember { mutableStateOf(emptyList<ShopItem>()) }
+        var cursor by remember { mutableLongStateOf(0L) }
+        var next by remember { mutableStateOf<Long?>(null) }
+        var more by remember { mutableStateOf("" to "") }
+        var attempt by remember { mutableIntStateOf(0) }
+        var loading by remember { mutableStateOf(true) }
+        var error by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(cursor, attempt) {
+            loading = true
+            error = null
+            try {
+                val page = withContext(Dispatchers.IO) { app.accounts.scoped(active) { spaceShop(it, mid, cursor) } }
+                val merged = (items + page.items).distinctBy { it.id }
+                next = page.next.takeIf { merged.size > items.size }
+                items = merged
+                if (page.moreText.isNotEmpty()) more = page.moreText to page.moreRoute
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.readable()
+            }
+            loading = false
+        }
+        val snapshot = items
+        ContentWidth {
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(snapshot, key = { it.id }) { item -> ShopRow(item, open) }
+                item(key = "footer") {
+                    val failure = error
+                    val following = next
+                    when {
+                        failure != null -> Failure(failure) { attempt++ }
+                        loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        snapshot.isEmpty() -> Failure("暂无商品") { refresh++ }
+                        following != null -> TextButton({ cursor = following }, Modifier.fillMaxWidth()) { Text("加载更多") }
+                        more.first.isNotEmpty() -> FilledTonalButton({ open(more.second) },
+                            Modifier.fillMaxWidth().padding(16.dp)) { Text(more.first) }
+                        else -> TextButton({ refresh++ }, Modifier.fillMaxWidth()) { Text("刷新") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShopRow(item: ShopItem, open: Open) {
+    val tap = if (item.route.isEmpty()) Modifier else Modifier.clickable { open(item.route) }
+    Row(tap.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(88.dp).clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceVariant)) {
+            if (item.cover.isNotEmpty()) AsyncImage(item.cover, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        }
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+            Text(item.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            if (item.labels.isNotEmpty()) Text(item.labels, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (item.price.isNotEmpty()) Text(item.price, style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary)
+                if (item.benefit.isNotEmpty()) Text(item.benefit, Modifier.padding(start = 8.dp), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error)
+            }
+            if (item.source.isNotEmpty()) Text(item.source, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

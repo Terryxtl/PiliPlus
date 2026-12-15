@@ -49,6 +49,9 @@ class MailApp : TestApp() {
         "query_notify_list" -> """{"code":0,"data":[{"id":7,"title":"合成系统通知","content":"{\"web\":\"通知正文\"}"}]}"""
         "get_sessions" -> THREADS
         "fetch_session_msgs" -> CHAT
+        "user_infos" -> """{"code":0,"data":[{"mid":77,"name":"私信甲","face":""}]}"""
+        "get_msg_dnd" -> """{"code":0,"data":{"uid_settings":[{"id":77,"setting":0}]}}"""
+        "update_ack" -> """{"code":0}"""
         else -> error("unexpected test endpoint")
     }
 }
@@ -135,7 +138,7 @@ class MailEntryTest {
         assertEquals(count, app.portal.calls.size)
     }
 
-    @Test fun mineLikesSystemAndPrivateConversationReadOnly() {
+    @Test fun mineLikesSystemAndPrivateConversationAck() {
         rule.onNodeWithText("我的").performClick()
         tap("消息中心")
         tap("收到的赞")
@@ -147,14 +150,21 @@ class MailEntryTest {
         shown("通知正文").assertIsDisplayed()
         back()
         tap("私信 · 2")
+        shown("私信甲").assertExists()
         shown("未读 2").assertExists()
         tap("你好")
         shown("［图片］").assertExists()
         rule.onAllNodesWithText("你好").assertCountEquals(1)
+        rule.waitUntil(UI_WAIT) { app.portal.calls.any { it.url.encodedPath.endsWith("/update_ack") } }
         back()
-        shown("未读 2 · 本次已查看").assertExists()
+        shown("私信甲").assertExists()
+        rule.onNodeWithText("未读 2").assertDoesNotExist()
         val calls = app.portal.calls
+        // Reading and the read ack are GETs; nothing is sent without a button press.
         assertTrue(calls.all { it.method == "GET" && it.url.isHttps })
+        val ack = calls.single { it.url.encodedPath.endsWith("/update_ack") }
+        assertEquals("300", ack.url.queryParameter("ack_seqno"))
+        assertEquals("77", ack.url.queryParameter("talker_id"))
         assertTrue(calls.all { it.header("Cookie") == app.portal.vault.stored!!.cookie() })
         assertEquals("10", calls.single { it.url.encodedPath.endsWith("/like_detail") }.url.queryParameter("card_id"))
         assertEquals("message.bilibili.com", calls.single { it.url.encodedPath.endsWith("query_notify_list") }.url.host)

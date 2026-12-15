@@ -138,7 +138,7 @@ private fun App(app: PiliApp, initial: String?) {
             }) { padding ->
                 Row(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     // Wide windows keep the top-level destinations in a rail beside the content.
-                    if (screen == null && layout.rail) NavigationRail {
+                    if (screen == null && layout.rail) NavigationRail(header = { RailHeader(open) }) {
                         Spacer(Modifier.weight(1f))
                         tabs.forEachIndexed { i, (name, icon) ->
                             NavigationRailItem(selected = root == i, onClick = { root = i },
@@ -150,7 +150,7 @@ private fun App(app: PiliApp, initial: String?) {
                         holder.SaveableStateProvider(stateKey) {
                             when {
                                 screen == null -> when (root) {
-                                    0 -> Home(open, liveAreas)
+                                    0 -> Home(open, liveAreas, topBar = !layout.rail)
                                     1 -> Updates(open)
                                     else -> Mine(open)
                                 }
@@ -166,7 +166,8 @@ private fun App(app: PiliApp, initial: String?) {
                                     mode = it
                                     app.prefs.edit().putInt("theme", it).apply()
                                 }, back, blockRules = { open("danmakuBlock") }, sponsorBlock = { open("sponsorBlock") },
-                                    webDav = { open("webdav") }, focus = settingsFocus(screen), search = { open("settingsSearch") })
+                                    webDav = { open("webdav") }, focus = settingsFocus(screen), search = { open("settingsSearch") },
+                                    feedFilters = { open("feedSettings") })
                                 screen == "settingsSearch" -> SettingsSearchPage(open, back)
                                 screen == "webdav" -> WebDavPage(back)
                                 screen.startsWith("dlna:") -> DlnaPage(screen, back)
@@ -203,6 +204,10 @@ private fun App(app: PiliApp, initial: String?) {
                                     DynamicCreatePage(screen, open, back) { insert -> EmotePanel(insert) }
                                 screen.startsWith("account:") -> OnlineShelf(Shelf.valueOf(screen.substringAfter(':')), open, back)
                                 screen.startsWith("shelf:") -> ShelfPage(Shelf.valueOf(screen.substringAfter(':')), open, back)
+                                screen == "editProfile" -> EditProfilePage(open, back)
+                                screen == "feedSettings" -> FeedSettingsPage(open, back)
+                                screen.startsWith("favDetail:") || screen.startsWith("favSearch:") -> FavFolderPage(screen, open, back)
+                                screen == "followSearch" || screen.startsWith("followSearch:") -> FollowSearchPage(screen, open, back)
                                 screen.startsWith("user:") -> Member(screen.substringAfter(':'), open, back)
                                 screen == "downloads" -> ShelfPage(Shelf.LOCAL, open, back, startQueue = true)
                                 screen.startsWith("cache:") -> LocalPlayer(screen, back)
@@ -276,10 +281,17 @@ fun <T : Any> Load(id: Any, fetch: suspend () -> T, content: @Composable (T) -> 
     }
 }
 
+/**
+ * Home tabs. [topBar] shows the search pill, message and profile buttons; a wide window whose
+ * navigation rail carries [RailHeader] passes false, as upstream hides the bar beside its side bar.
+ */
 @Composable
-internal fun Home(open: Open, liveAreas: LiveAreaState) {
-    val api = LocalApp.current.api
+internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true) {
+    val app = LocalApp.current
+    val api = app.api
     val scope = rememberCoroutineScope()
+    val rcmdActions = remember(app) { recommendActions(app) }
+    SearchDefaultWordEffect()
     val layout = rememberWindowLayout()
     val cell = feedCell(layout)
     var zone by rememberSaveable { mutableIntStateOf(0) }
@@ -287,7 +299,7 @@ internal fun Home(open: Open, liveAreas: LiveAreaState) {
     val pager = rememberPagerState(initialPage = 1) { names.size }
     val zones = mapOf("全站" to 0, "动画" to 1, "音乐" to 3, "游戏" to 4, "科技" to 188, "生活" to 160, "知识" to 36)
     Column {
-        Row(Modifier.padding(start = 14.dp, top = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (topBar) Row(Modifier.padding(start = 14.dp, top = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             // On wide windows the pill keeps a phone-like width at the start; the buttons stay at the end.
             val pill = if (layout.rail) Modifier.weight(1f).wrapContentWidth(Alignment.Start)
                 .widthIn(max = 560.dp).fillMaxWidth() else Modifier.weight(1f)
@@ -295,10 +307,13 @@ internal fun Home(open: Open, liveAreas: LiveAreaState) {
                 color = MaterialTheme.colorScheme.surfaceVariant) {
                 Row(Modifier.padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Search, null)
-                    Text("搜索视频、番剧、用户", Modifier.padding(start = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // The 搜索默认词 (when enabled in the filter settings) replaces the placeholder.
+                    Text(SearchDefaultWord.value.ifBlank { "搜索视频、番剧、用户" }, Modifier.padding(start = 10.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
-            MailButton(open)
+            HomeMailButton(open)
             IconButton({ open("profile") }) { Icon(Icons.Default.AccountCircle, "个人中心") }
         }
         val tabs: @Composable () -> Unit = {
@@ -322,7 +337,10 @@ internal fun Home(open: Open, liveAreas: LiveAreaState) {
                     Feed(label, open, cell = cell) { page -> api.guest { feed(label, page, 0) } }
                 }
                 else if (label == "热门") Hot(open)
-                else Feed(label to zone, open, section != 3, cell) { page -> api.feed(label, page, zones.values.elementAt(zone)) }
+                else if (label == "推荐") Feed(label to zone, open, cell = cell, actions = rcmdActions) { page ->
+                    filteredRecommend(app, page)
+                }
+                else Feed(label to zone, open, false, cell) { page -> api.feed(label, page, zones.values.elementAt(zone)) }
             }
         }
     }

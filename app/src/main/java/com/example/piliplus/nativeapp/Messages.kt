@@ -7,17 +7,30 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import coil.compose.AsyncImage
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/** How often an open message centre reads the unread counts again (upstream "推送": in-app only). */
+internal const val UNREAD_POLL_MS = 60_000L
 
 // Owned by one Active instance. Returning to Home does not poll the server again immediately.
 internal class Unread {
@@ -87,11 +100,34 @@ internal fun Messages(open: Open, back: () -> Unit) {
 private fun InboxPage(owner: Active, open: Open, back: () -> Unit) {
     val accounts = LocalApp.current.accounts
     val layout = rememberWindowLayout()
+    val scope = rememberCoroutineScope()
     var selectedBox by remember { mutableStateOf(Inbox.REPLIES) }
     val counts = owner.unread
     LaunchedEffect(Unit) { counts.refresh(accounts, owner) }
+    // While the message centre is on screen the counts are read again every minute; a new private
+    // message also reloads the conversation list. No background service: nothing runs once it is closed.
+    var newPrivate by remember { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(owner, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                delay(UNREAD_POLL_MS)
+                val before = counts.counts[Inbox.PRIVATE] ?: 0
+                counts.refresh(accounts, owner)
+                if ((counts.counts[Inbox.PRIVATE] ?: 0) > before) newPrivate++
+            }
+        }
+    }
     val viewed = remember { mutableStateMapOf<Pair<Inbox, Long>, Notice>() }
     val box = selectedBox
+    val choose: (Inbox) -> Unit = { selectedBox = it }
+    if (box == Inbox.PRIVATE) {
+        key(box) {
+            PrivateInbox(owner, open, back, { scope.launch { counts.refresh(accounts, owner, force = true) } },
+                newPrivate) { InboxTabs(owner, box, choose) }
+        }
+        return
+    }
     key(box) {
         // Held above the layout branch so a rotation or resize keeps the open item.
         val list = remember { MailList() }
@@ -103,16 +139,43 @@ private fun InboxPage(owner: Active, open: Open, back: () -> Unit) {
         val leave: () -> Unit = { if (selected != null && !split) detail = null else back() }
         BackHandler(selected != null && !split, leave)
         val pick: (Notice) -> Unit = { detail = it }
-        val choose: (Inbox) -> Unit = { selectedBox = it }
-        if (!split) MailPane(owner, box, selected, opened ?: list, viewed, leave, choose, pick, open = open)
+        // A deleted notice also closes its detail.
+        val removed: (Long) -> Unit = { id -> if (detail?.id == id) detail = null }
+        if (!split) MailPane(owner, box, selected, opened ?: list, viewed, leave, choose, pick, open = open,
+            removed = removed)
         else TwoPane(layout, primaryWeight = .42f, primary = { pane ->
-            MailPane(owner, box, null, list, viewed, back, choose, pick, pane, current = selected, open = open)
+            MailPane(owner, box, null, list, viewed, back, choose, pick, pane, current = selected, open = open,
+                removed = removed)
         }, secondary = { pane ->
             if (selected == null || opened == null) Box(pane, contentAlignment = Alignment.Center) {
                 Text("选择一项查看", color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else MailPane(owner, box, selected, opened, viewed, null, choose, null, pane, open = open)
         })
     }
+}
+
+/** The category chips and the account line under the message centre's heading. */
+@Composable
+private fun InboxTabs(owner: Active, box: Inbox, choose: (Inbox) -> Unit) {
+    val counts = owner.unread
+    Choices(Inbox.entries.map { category ->
+        val number = counts.counts[category] ?: 0
+        category.title + if (number > 0) " · $number" else ""
+    }, box.ordinal) { choose(Inbox.entries[it]) }
+    Text("UID ${owner.profile.mid} · 未读数以服务端为准，每分钟刷新",
+        Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
+    if (counts.failed) Text("部分未读数获取失败，可刷新重试", Modifier.padding(horizontal = 16.dp),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+}
+
+/** Writes on one notice, each confirmed first (upstream delMsgfeed and msgSetNotice). */
+internal enum class FeedAction { DELETE, MUTE, UNMUTE }
+
+private fun FeedAction.question(box: Inbox): Pair<String, String> = when (this) {
+    FeedAction.DELETE -> if (box == Inbox.LIKES) "删除" to "该条通知删除后，当有新点赞时会重新出现在列表，是否继续？"
+        else "确定删除该通知?" to "删除后该通知不再显示在列表中"
+    FeedAction.MUTE -> "不再通知" to "这条内容的点赞将不再通知，但仍可在列表内查看，是否继续？"
+    FeedAction.UNMUTE -> "接收通知" to "这条内容的新点赞将重新通知，是否继续？"
 }
 
 /**
@@ -123,12 +186,13 @@ private fun InboxPage(owner: Active, open: Open, back: () -> Unit) {
 private fun MailPane(
     owner: Active, box: Inbox, selected: Notice?, page: MailList, viewed: MutableMap<Pair<Inbox, Long>, Notice>,
     leave: (() -> Unit)?, choose: (Inbox) -> Unit, pick: ((Notice) -> Unit)?,
-    modifier: Modifier = Modifier, current: Notice? = null, open: Open? = null,
+    modifier: Modifier = Modifier, current: Notice? = null, open: Open? = null, removed: (Long) -> Unit = {},
 ) {
     val accounts = LocalApp.current.accounts
     val counts = owner.unread
-    val remote = selected == null || box == Inbox.PRIVATE || box == Inbox.LIKES
+    val remote = selected == null || box == Inbox.LIKES
     val scope = key(page) { rememberCoroutineScope() }
+    var asking by remember { mutableStateOf<Pair<Notice, FeedAction>?>(null) }
     fun fetch(reset: Boolean) {
         if (page.busy) return
         page.busy = true
@@ -157,7 +221,6 @@ private fun MailPane(
     Column(modifier) {
         Heading(when {
             selected == null -> "消息中心"
-            box == Inbox.PRIVATE -> selected.title
             box == Inbox.LIKES -> "点赞详情"
             else -> box.title
         }, leave) {
@@ -167,38 +230,41 @@ private fun MailPane(
                     if (selected == null) scope.launch { counts.refresh(accounts, owner, force = true) }
                 }
             }, enabled = !page.busy) { Text("刷新") }
-            if (open != null) {
-                if (selected == null) WhisperSettingsButton(open)
-                else if (box == Inbox.PRIVATE) WhisperChatSettingsButton(selected.id, open)
-            }
+            if (open != null && selected == null) WhisperSettingsButton(open)
         }
-        if (selected == null) {
-            Choices(Inbox.entries.map { category ->
-                val number = counts.counts[category] ?: 0
-                category.title + if (number > 0) " · $number" else ""
-            }, box.ordinal) { choose(Inbox.entries[it]) }
-            Text("UID ${owner.profile.mid} · 仅查看，未读数以服务端为准",
-                Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
-            if (counts.failed) Text("部分未读数获取失败，可刷新重试", Modifier.padding(horizontal = 16.dp),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        }
+        if (selected == null) InboxTabs(owner, box, choose)
         LazyColumn(state = page.scroll) {
-            if (selected == null && box == Inbox.PRIVATE && open != null) item { WhisperFoldedEntries(open) }
-            if (selected != null && box != Inbox.PRIVATE) item {
-                MessageRow(selected, false, false, null)
+            if (selected != null) item {
+                MessageRow(selected, false, false, null, open = open)
+                val route = feedRoute(selected.link)
+                if (route != null && open != null) TextButton({ open(route) }, Modifier.padding(horizontal = 8.dp)) {
+                    Text("查看原文")
+                }
                 HorizontalDivider()
             }
-            if (selected != null && box == Inbox.PRIVATE) item {
-                Text("最新消息在前 · 不发送已读回执", Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
-            }
+            val reply = selected?.reply
+            if (box == Inbox.REPLIES && reply != null && open != null) item(key = "locate") { ReplyLocate(reply, open) }
             if (remote) {
                 items(page.rows, key = { it.id }) { row ->
                     val seen = viewed[box to row.id]
                     val read = seen != null && seen.time == row.time && seen.body == row.body
-                    MessageRow(row, selected == null, read, if (selected != null || pick == null || page.busy) null else ({
-                        if (box != Inbox.PRIVATE && box != Inbox.LIKES) viewed[box to row.id] = row
-                        pick(row)
-                    }), current = current?.id == row.id)
+                    val click = when {
+                        // 点赞详情: a liker opens their space (upstream like_detail).
+                        selected != null -> if (row.user > 0 && open != null) ({ open("user:${row.user}") }) else null
+                        pick == null || page.busy -> null
+                        else -> ({
+                            if (box != Inbox.LIKES) viewed[box to row.id] = row
+                            pick(row)
+                        })
+                    }
+                    val actions = if (selected != null || box.feedTp() == null) emptyList()
+                        else listOfNotNull(FeedAction.DELETE, when (row.muted) {
+                            true -> FeedAction.UNMUTE
+                            false -> FeedAction.MUTE
+                            null -> null
+                        })
+                    MessageRow(row, selected == null, read, click, current = current?.id == row.id,
+                        open = if (selected == null) open else null, actions = actions) { asking = row to it }
                     HorizontalDivider()
                 }
                 item {
@@ -213,6 +279,28 @@ private fun MailPane(
                 }
             }
         }
+    }
+    val request = asking
+    if (request != null) {
+        val (row, action) = request
+        val (title, text) = action.question(box)
+        ConfirmWrite(title, text, "确定", { asking = null }, {
+            accounts.scoped(owner) {
+                when (action) {
+                    FeedAction.DELETE -> deleteFeedNotice(it, box, row.id)
+                    FeedAction.MUTE -> setLikeNotice(it, row.id, true)
+                    FeedAction.UNMUTE -> setLikeNotice(it, row.id, false)
+                }
+            }
+        }, {
+            page.rows = when (action) {
+                FeedAction.DELETE -> page.rows.filterNot { it.id == row.id }
+                FeedAction.MUTE -> page.rows.map { if (it.id == row.id) it.withMuted(true) else it }
+                FeedAction.UNMUTE -> page.rows.map { if (it.id == row.id) it.withMuted(false) else it }
+            }
+            if (action == FeedAction.DELETE) removed(row.id)
+            asking = null
+        })
     }
 }
 
@@ -236,14 +324,117 @@ internal class MailList {
 }
 
 @Composable
-private fun MessageRow(row: Notice, preview: Boolean, read: Boolean, click: (() -> Unit)?, current: Boolean = false) {
+private fun MessageRow(
+    row: Notice, preview: Boolean, read: Boolean, click: (() -> Unit)?, current: Boolean = false,
+    open: Open? = null, actions: List<FeedAction> = emptyList(), act: (FeedAction) -> Unit = {},
+) {
     val modifier = if (click == null) Modifier else Modifier.clickable(onClick = click)
     val shade = if (current) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier
-    Column(modifier.fillMaxWidth().then(shade).padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(row.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-        Text(row.body, maxLines = if (preview) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
-        val status = listOfNotNull(row.time.takeIf { it.isNotBlank() },
-            if (row.unread > 0) "未读 ${row.unread}" else null, if (read) "本次已查看" else null)
-        if (status.isNotEmpty()) Text(status.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+    Row(modifier.fillMaxWidth().then(shade).padding(start = 16.dp, top = 16.dp, bottom = 16.dp,
+        end = if (actions.isEmpty()) 16.dp else 0.dp)) {
+        if (row.face.isNotEmpty() || row.user > 0) {
+            val avatar = Modifier.padding(end = 12.dp).size(40.dp).clip(CircleShape)
+            // Upstream: the avatar opens the sender's space.
+            val target = if (open != null && row.user > 0) avatar.clickable(onClickLabel = "查看空间") {
+                open("user:${row.user}")
+            }.semantics { contentDescription = "查看空间" } else avatar
+            if (row.face.isNotEmpty()) AsyncImage(row.face, null, target.background(MaterialTheme.colorScheme.surfaceVariant),
+                contentScale = ContentScale.Crop)
+            else Box(target.background(MaterialTheme.colorScheme.surfaceVariant))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(row.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            Text(row.body, maxLines = if (preview) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+            val status = listOfNotNull(row.time.takeIf { it.isNotBlank() },
+                if (row.unread > 0) "未读 ${row.unread}" else null, if (read) "本次已查看" else null,
+                if (row.muted == true) "不再通知" else null)
+            if (status.isNotEmpty()) Text(status.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+        }
+        if (actions.isNotEmpty()) Box {
+            var menu by remember { mutableStateOf(false) }
+            IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "通知操作") }
+            DropdownMenu(menu, { menu = false }) {
+                actions.forEach { action ->
+                    DropdownMenuItem({ Text(when (action) {
+                        FeedAction.DELETE -> "删除"
+                        FeedAction.MUTE -> "不再通知"
+                        FeedAction.UNMUTE -> "接收通知"
+                    }) }, { menu = false; act(action) })
+                }
+            }
+        }
+    }
+}
+
+// ---- reply_me: 评论定位和回复 ----
+
+/**
+ * Where a 回复我的 comment sits (upstream opens its 楼中楼 at the anchor): the thread read as a guest, the
+ * reply highlighted, and 回复 through the shared [ReplySheet], which confirms before sending.
+ */
+@Composable
+private fun ReplyLocate(reply: FeedReply, open: Open) {
+    val api = LocalApp.current.api
+    val scope = rememberCoroutineScope()
+    var head by remember(reply) { mutableStateOf<Reply?>(null) }
+    var rows by remember(reply) { mutableStateOf(emptyList<Reply>()) }
+    var next by remember(reply) { mutableStateOf<Int?>(1) }
+    var busy by remember(reply) { mutableStateOf(false) }
+    var error by remember(reply) { mutableStateOf<String?>(null) }
+    var replying by remember(reply) { mutableStateOf(false) }
+    fun load() {
+        val number = next ?: return
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val thread = api.guest { replyThread(reply.oid, reply.type, reply.thread, number) }
+                if (head == null) head = thread.root
+                rows = (rows + thread.replies).distinctBy { it.id }
+                next = thread.next?.takeIf { it > number }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.readable()
+            } finally {
+                busy = false
+            }
+        }
+    }
+    LaunchedEffect(reply) { load() }
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("评论定位", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            if (reply.canReply) FilledTonalButton({ replying = true }) { Text("回复") }
+        }
+        val shown = listOfNotNull(head) + rows.filter { it.id != head?.id }
+        shown.forEach { LocatedReply(it, it.id == reply.source, open) }
+        val failure = error
+        when {
+            busy -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(16.dp))
+            failure != null -> Failure(failure) { load() }
+            next != null -> TextButton({ load() }, Modifier.fillMaxWidth()) { Text("加载更多") }
+            shown.none { it.id == reply.source } -> Text("未找到这条评论，可能已被删除", Modifier.padding(16.dp),
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    if (replying) ReplySheet(reply.oid, reply.type, reply.target, { sent ->
+        if (sent != null) rows = (rows + sent).distinctBy { it.id }
+    }, { replying = false }, open)
+}
+
+@Composable
+private fun LocatedReply(reply: Reply, target: Boolean, open: Open) {
+    val colors = MaterialTheme.colorScheme
+    val shade = if (target) Modifier.background(colors.secondaryContainer) else Modifier
+    Column(Modifier.fillMaxWidth().then(shade).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val mid = reply.mid
+        Text(reply.author.ifBlank { "用户" } + if (target) " · 回复我的评论" else "",
+            if (mid.isNotEmpty()) Modifier.clickable(onClickLabel = "查看空间") { open("user:$mid") } else Modifier,
+            style = MaterialTheme.typography.labelLarge, color = colors.primary)
+        Text(reply.message)
+        if (reply.time.isNotBlank()) Text(reply.time, style = MaterialTheme.typography.bodySmall, color = colors.outline)
     }
 }

@@ -34,7 +34,8 @@ class WideMailTest {
         assertTrue(detail.left > row.right)
         rule.onAllNodesWithContentDescription("返回").assertCountEquals(1)
         rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        shown("搜索视频、番剧、用户").assertIsDisplayed()
+        // Home on a wide window: 个人中心 sits in the rail header.
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithContentDescription("个人中心").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("甲 回复了你").assertDoesNotExist()
         rule.waitForIdle()
         assertEquals(0, rule.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)

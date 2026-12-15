@@ -33,18 +33,47 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 
 fun qualityLabel(q: Int) = mapOf(16 to "360P", 32 to "480P", 64 to "720P", 80 to "1080P")[q] ?: "画质 $q"
 
 @Composable
 fun Video(route: String, open: Open, back: () -> Unit) {
     val app = LocalApp.current
-    val id = route.substringBefore('#')
+    val routeId = route.substringBefore('#')
     val requestedPart = route.substringAfter('#', "0").substringBefore('@').toIntOrNull() ?: 0
     val onlineProgress = route.substringAfter('@', "").toLongOrNull()
+    // Picking another 合集 episode replaces the video in place, as upstream's intro does.
+    var current by rememberSaveable(route) { mutableStateOf(routeId) }
+    val id = current
+    val fromRoute = id == routeId
     var part by rememberSaveable { mutableIntStateOf(requestedPart) }
     var full by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    // 听视频 (upstream onlyPlayAudio): kept across parts and episodes while the page is open.
+    var audioOnly by rememberSaveable { mutableStateOf(false) }
+    val switchTo: (String) -> Unit = { bvid ->
+        if (bvid != current && videoId(bvid) == bvid) {
+            current = bvid
+            part = 0
+        }
+    }
+    // 合集, like count and copyright come from a second, non-blocking read of the view detail.
+    var meta by remember { mutableStateOf<VideoMeta?>(null) }
+    var season by remember { mutableStateOf<UgcSeason?>(null) }
+    LaunchedEffect(id) {
+        meta = null
+        val fresh = try {
+            app.api.guest { videoMeta(id) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        meta = fresh
+        // A failed read keeps the 合集 being browsed when it holds this video.
+        season = if (fresh != null) fresh.season else season?.takeIf { it.contains(id) }
+    }
     val quality = app.prefs.getInt("quality", 32)
     val pip = (LocalActivity.current as? MainActivity)?.inPip == true
     // Side by side only while the page chrome shows; fullscreen and PiP keep the single player.
@@ -66,7 +95,8 @@ fun Video(route: String, open: Open, back: () -> Unit) {
             val extras = remember { VideoExtrasState() }
             // Movable so switching between the stacked and side-by-side layouts (rotation, fold,
             // fullscreen) moves the player and tab content with their state instead of rebuilding them.
-            val player = remember {
+            // Keyed on the video: picking another 合集 episode changes [id] in place.
+            val player = remember(id) {
                 movableContentOf { video: Detail, index: Int, sideBySide: Boolean ->
                     val item = video.video
                     val cid = video.parts[index].cid
@@ -76,21 +106,33 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                         Load(cid, {
                             val position = when {
                                 !app.prefs.getBoolean("resume", true) || app.prefs.getBoolean("private", false) -> 0L
-                                onlineProgress != null && index == requestedPart -> onlineProgress
+                                fromRoute && onlineProgress != null && index == requestedPart -> onlineProgress
                                 app.accounts.state.value is Identity.Signed -> 0L
                                 else -> app.resumePosition(Shelf.HISTORY, history.id)
                             }
                             app.api.stream(id, cid, quality, app.prefs.getBoolean("separateTracks", false)) to position
                         }) { (stream, position) ->
+                            // Parts first, then the 合集 (upstream nextPlay / prevPlay: part -> season).
+                            val before = season?.neighbor(id, -1)
+                            val after = season?.neighbor(id, 1)
                             Playback(stream, cid, position, history, full, { full = !full },
-                                previous = if (index > 0) ({ part = index - 1 }) else null,
-                                next = if (index < video.parts.lastIndex) ({ part = index + 1 }) else null,
-                                wide = sideBySide, extras = extras)
+                                previous = when {
+                                    index > 0 -> ({ part = index - 1 })
+                                    before != null -> ({ switchTo(before.bvid) })
+                                    else -> null
+                                },
+                                next = when {
+                                    index < video.parts.lastIndex -> ({ part = index + 1 })
+                                    after != null -> ({ switchTo(after.bvid) })
+                                    else -> null
+                                },
+                                wide = sideBySide, extras = extras,
+                                audioOnly = audioOnly, toggleAudioOnly = { audioOnly = !audioOnly })
                         }
                     }
                 }
             }
-            val tabs = remember {
+            val tabs = remember(id) {
                 movableContentOf { video: Detail, index: Int, navigate: Open ->
                     val item = video.video
                     TabRow(tab) {
@@ -105,16 +147,28 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                             if (item.mid.isNotBlank()) TextButton({ navigate("user:" + item.mid) }) { Text(item.by + "  ›") }
                             val active = signedIn()
                             if (active != null) key(active) { RemoteActions(active, video) }
-                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val known = meta?.takeIf { it.aid == video.aid }
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                VideoLikeButton(video.aid, known?.likes?.takeIf { it >= 0 }, navigate)
                                 CacheButton(video, index, navigate)
                                 Toggle(Shelf.FAVORITE, item, if (active == null) "收藏" else "本机收藏")
                                 Toggle(Shelf.LATER, item, if (active == null) "稍后再看" else "本机稍后再看")
-                                CoinButton(video.aid, navigate)
+                                CoinButton(video.aid, navigate, known?.copyright)
                             }
                             if (video.parts.size > 1) {
-                                Text("选集 · ${video.parts.size} P")
+                                var parts by remember { mutableStateOf(false) }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("选集 · ${video.parts.size} P", Modifier.weight(1f))
+                                    TextButton({ parts = true }) { Text("全部分P") }
+                                }
                                 Choices(video.parts.mapIndexed { i, p -> "P${i + 1} ${p.name}" }, index) { part = it }
+                                if (parts) VideoEpisodePanel("选集", partPanelTabs(video.parts), video.parts[index].cid.toString(), 0,
+                                    { parts = false }) { picked ->
+                                    video.parts.indexOfFirst { it.cid.toString() == picked.key }.takeIf { it >= 0 }?.let { part = it }
+                                }
                             }
+                            season?.let { s -> SeasonBar(s, id) { bvid -> switchTo(bvid) } }
                             VideoExtrasPanel(id, video.parts[index].cid, item.mid, extras)
                             VideoNotesPanel(video.aid, { ms -> if (!extras.seek(ms)) app.note("播放器尚未就绪") }, navigate)
                             Text(video.description, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium)
@@ -175,7 +229,8 @@ internal suspend fun PiliApp.resumePosition(shelf: Shelf, id: String): Long {
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, full: Boolean,
                      fullscreen: () -> Unit, previous: (() -> Unit)? = null, next: (() -> Unit)? = null,
-                     cacheKey: String? = null, wide: Boolean = false, extras: VideoExtrasState? = null) {
+                     cacheKey: String? = null, wide: Boolean = false, extras: VideoExtrasState? = null,
+                     audioOnly: Boolean = false, toggleAudioOnly: (() -> Unit)? = null) {
     val app = LocalApp.current
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -230,6 +285,11 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
     }
     LaunchedEffect(repeat) {
         player.repeatMode = if (repeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+    // 听视频: the video track is switched off, so only the sound plays.
+    LaunchedEffect(player, audioOnly) {
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
     }
     val owner = remember(player) { (app.accounts.state.value as? Identity.Signed)?.account }
     DisposableEffect(player, lifecycle) {
@@ -355,6 +415,7 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
             if (!error) Captions(player, captions, controls && !pip)
             if (extras != null && cid != null && item != null)
                 PlaybackExtras(player, view, extras, item.id.substringBefore('#'), cid, showPrompt = !pip && !error)
+            if (audioOnly && !error && !pip) Text("听视频中", Modifier.align(Alignment.Center), color = Color.White)
             if (error && pip) Text("播放失败，请展开重试", Modifier.align(Alignment.Center), color = Color.White)
             if (error && !pip) Button({ error = false; player.prepare(); player.play() }, Modifier.align(Alignment.Center)) {
                 Text("播放失败，重试")
@@ -364,6 +425,7 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
             TextButton(fullscreen) { Text(if (full) "退出全屏" else "全屏") }
             if (!error) PictureInPictureButton(player, view)
             if (cid != null) FilterChip(danmaku, { danmaku = !danmaku }, { Text("弹幕") })
+            toggleAudioOnly?.let { FilterChip(audioOnly, it, { Text("听视频") }) }
             var speeds by remember { mutableStateOf(false) }
             Box {
                 TextButton({ speeds = true }) { Text("$speed ×") }

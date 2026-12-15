@@ -2,10 +2,12 @@ package com.example.piliplus.nativeapp
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
+import java.net.URLDecoder
 import java.text.DateFormat
 import java.util.Date
 
-// Only GET routes from the upstream web client. No acknowledgement or send endpoint.
+// Read routes from the upstream web client; the feed writes (delete, like notice) are at the end.
 internal enum class MailPath(val route: String) {
     UNREAD("/x/msgfeed/unread"),
     PRIVATE_UNREAD("/session_svr/v1/session_svr/single_unread"),
@@ -26,10 +28,30 @@ internal enum class Inbox(val title: String, val path: MailPath, val field: Stri
     PRIVATE("私信", MailPath.THREADS, "")
 }
 
+/**
+ * One row of a message list. [user] and [face] are the sender (0 and "" when unknown), [link] the
+ * native_uri or uri of the source content, [muted] a like card's notice_state (null for other rows)
+ * and [reply] where a 回复我的 comment sits.
+ */
 internal class Notice(
     val id: Long, val title: String, val body: String,
-    val time: String = "", val unread: Int = 0
-)
+    val time: String = "", val unread: Int = 0,
+    val user: Long = 0, val face: String = "", val link: String = "",
+    val muted: Boolean? = null, val reply: FeedReply? = null,
+) {
+    fun withMuted(value: Boolean) = Notice(id, title, body, time, unread, user, face, link, value, reply)
+}
+
+/**
+ * The comment of a reply notice: comment area [oid] and [type] (upstream subject_id and business_id),
+ * the thread [root] (0 for a top-level comment), the reply [source] and its author [name].
+ */
+internal data class FeedReply(val oid: Long, val type: Int, val root: Long, val source: Long, val name: String,
+                              val canReply: Boolean) {
+    /** The comment whose 楼中楼 holds [source]. */
+    val thread get() = if (root > 0) root else source
+    val target get() = ReplyTarget(thread, source, name, nested = root > 0)
+}
 internal data class MailCursor(val id: Long, val time: Long = 0)
 internal class MailPage(val rows: List<Notice>, val next: MailCursor? = null)
 
@@ -91,7 +113,8 @@ internal fun Accounts.messages(active: Active, box: Inbox, detail: Long?, cursor
                 val rows = data.rows("items").map {
                     val user = it.getJSONObject("user")
                     val id = user.positive("mid")
-                    Notice(id, user.str("nickname").ifBlank { "UID $id" }, "赞了你", stamp(it.optLong("like_time")))
+                    Notice(id, user.str("nickname").ifBlank { "UID $id" }, "赞了你", stamp(it.optLong("like_time")),
+                        user = id, face = user.str("avatar").https())
                 }
                 val next = if (rows.isEmpty() || data.obj("page").optBoolean("is_end", true)) null
                     else MailCursor(rows.last().id, (cursor?.time ?: 1) + 1)
@@ -116,6 +139,7 @@ private fun feed(data: JSONObject, box: Inbox): MailPage {
         val item = it.getJSONObject("item")
         val user = if (likes) it.list("users").firstOrNull() else it.optJSONObject("user")
         val name = user?.str("nickname").orEmpty().ifBlank { "用户" }
+        val mid = user?.optLong("mid")?.takeIf { id -> id > 0 } ?: 0L
         val title = when (box) {
             Inbox.REPLIES -> "$name 回复了你"
             Inbox.MENTIONS -> "$name 提到了你"
@@ -123,7 +147,16 @@ private fun feed(data: JSONObject, box: Inbox): MailPage {
         }
         val text = listOf("source_content", "target_reply_content", "root_reply_content", "title", "business")
             .map(item::str).filter(String::isNotBlank).distinct().joinToString("\n")
-        Notice(it.positive("id"), title, text.ifBlank { "暂无正文" }, stamp(it.optLong("${box.field}_time")))
+        val link = item.str("native_uri").takeIf { uri -> feedRoute(uri) != null } ?: item.str("uri")
+        val reply = if (box != Inbox.REPLIES) null else {
+            val oid = item.optLong("subject_id")
+            val source = item.optLong("source_id")
+            if (oid > 0 && source > 0) FeedReply(oid, item.optInt("business_id"), item.optLong("root_id").coerceAtLeast(0),
+                source, user?.str("nickname").orEmpty(), !item.optBoolean("hide_reply_button")) else null
+        }
+        Notice(it.positive("id"), title, text.ifBlank { "暂无正文" }, stamp(it.optLong("${box.field}_time")),
+            user = mid, face = user?.str("avatar").orEmpty().https(), link = link,
+            muted = if (likes) it.optInt("notice_state") == 1 else null, reply = reply)
     }
     return MailPage(rows.distinctBy { it.id }, next)
 }
@@ -173,4 +206,67 @@ private fun chat(data: JSONObject, me: Long, peer: Long): MailPage {
     val next = if (data.optInt("has_more") == 1 && rows.isNotEmpty() && rows.last().id > 1)
         MailCursor(rows.last().id) else null
     return MailPage(rows, next)
+}
+
+// ---- Source links ----
+
+private fun linkQuery(uri: URI, name: String): String? = uri.rawQuery.orEmpty().split('&').firstNotNullOfOrNull {
+    val pair = it.split('=', limit = 2)
+    if (pair[0] == name && pair.size == 2) runCatching { URLDecoder.decode(pair[1], "UTF-8") }.getOrNull() else null
+}
+
+/** The content a comment area belongs to, for the area types that name it by [oid] alone. */
+private fun commentAreaRoute(type: Int, oid: Long): String? = when {
+    oid <= 0 -> null
+    type == 1 -> dynamicAvToBv(oid)
+    type == 12 -> "article:$oid"
+    type == 17 && validDynamicId(oid.toString()) -> "dynamic:$oid"
+    else -> null
+}
+
+/**
+ * Where a notice's source link goes (upstream PiliScheme.routePushFromUrl): a native route, an https page,
+ * or null when the link is empty or unusable. bilibili://comment links open the content the comment is on.
+ */
+internal fun feedRoute(link: String, depth: Int = 0): String? {
+    var text = link.trim()
+    if (text.isEmpty() || text.startsWith("?") || depth > 2) return null
+    if (text.startsWith("//")) text = "https:$text"
+    val uri = runCatching { URI(text) }.getOrNull() ?: return null
+    if (uri.scheme?.lowercase() == "bilibili" && uri.host?.lowercase() == "comment") {
+        linkQuery(uri, "enterUri")?.let { enter -> feedRoute(enter, depth + 1)?.let { return it } }
+        val parts = uri.rawPath.orEmpty().split('/').filter { it.isNotEmpty() }
+        if (parts.size < 3 || (parts[0] != "detail" && parts[0] != "msg_fold")) return null
+        return commentAreaRoute(parts[1].toIntOrNull() ?: 0, parts[2].toLongOrNull() ?: 0)
+    }
+    if (uri.scheme == null) return null
+    return when (val target = webTarget(text)) {
+        is WebTarget.Native -> target.route
+        is WebTarget.Page -> target.url
+        WebTarget.Blocked -> null
+    }
+}
+
+// ---- Feed writes (upstream MsgHttp.delMsgfeed and msgSetNotice). Only call after the user confirmed. ----
+
+/** Upstream delMsgfeed tp: 0 收到的赞, 1 回复我的, 2 @我的. */
+internal fun Inbox.feedTp(): Int? = when (this) {
+    Inbox.LIKES -> 0
+    Inbox.REPLIES -> 1
+    Inbox.MENTIONS -> 2
+    else -> null
+}
+
+internal fun AccountApi.deleteFeedNotice(session: Session, box: Inbox, id: Long) {
+    val tp = requireNotNull(box.feedTp())
+    require(id > 0)
+    signed("/x/msgfeed/del", session, form = mapOf("tp" to tp, "id" to id, "build" to 0, "mobi_app" to "web",
+        "csrf_token" to session.csrf))
+}
+
+/** [muted] true is upstream's 不再通知 (notice_state 1). */
+internal fun AccountApi.setLikeNotice(session: Session, id: Long, muted: Boolean) {
+    require(id > 0)
+    signed("/x/msgfeed/notice", session, form = mapOf("mobi_app" to "web", "platform" to "web", "tp" to 0,
+        "id" to id, "notice_state" to if (muted) 1 else 0, "build" to 0, "csrf_token" to session.csrf))
 }

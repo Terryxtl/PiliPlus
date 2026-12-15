@@ -152,7 +152,10 @@ fun RelationListPage(screen: String, open: Open, back: () -> Unit) {
     }
     Column {
         Heading(title, back) {
-            if (owner && kind == RelationKind.FOLLOWINGS) TextButton({ open("followGroups") }) { Text("关注分组") }
+            if (owner && kind == RelationKind.FOLLOWINGS) {
+                IconButton({ open("followSearch") }) { Icon(Icons.Default.Search, "搜索关注") }
+                TextButton({ open("followGroups") }) { Text("关注分组") }
+            }
         }
         if (mid == null || (needsAccount && active == null)) {
             SignInNeeded(open)
@@ -303,6 +306,7 @@ fun FollowGroupsPage(open: Open, back: () -> Unit) {
         Heading("关注分组", back) {
             if (active != null) {
                 IconButton({ create = true }) { Icon(Icons.Default.Add, "新建分组") }
+                IconButton({ open("followSearch") }) { Icon(Icons.Default.Search, "搜索关注") }
                 Box {
                     IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "更多操作") }
                     DropdownMenu(menu, { menu = false }) {
@@ -428,11 +432,15 @@ fun FollowTagSortPage(open: Open, back: () -> Unit) {
             { app.accounts.scoped(active) { sortFollowTags(it, order.map(FollowTag::id)) } },
             { confirm = false; app.note("排序完成"); back() })
         val result = loaded
+        // Long-press a handle to drag a custom group; built-in groups are not drop targets.
+        val reorder = rememberReorderState(
+            canMove = { from, to -> from is Long && to is Long && order.any { it.id == to } },
+            move = { from, to -> reorderByKey(order, from, to) { it.id }?.let { order = it } })
         ContentWidth { Column(Modifier.fillMaxWidth()) {
             when {
                 result == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                 result.isFailure -> Failure(result.exceptionOrNull()!!.readable()) { attempt++ }
-                else -> LazyColumn {
+                else -> LazyColumn(state = reorder.list) {
                     items(tags.orEmpty().filter { !it.custom }, key = { "fixed${it.id}" }) { tag ->
                         ListItem({ Text("${tag.name} (${tag.count})") },
                             leadingContent = { Icon(Icons.Default.Lock, null) },
@@ -441,8 +449,8 @@ fun FollowTagSortPage(open: Open, back: () -> Unit) {
                     }
                     if (order.isEmpty()) item { Text("暂无自定义分组", Modifier.padding(16.dp)) }
                     itemsIndexed(order, key = { _, tag -> tag.id }) { i, tag ->
-                        ListItem({ Text("${tag.name} (${tag.count})") },
-                            leadingContent = { Icon(Icons.Default.Menu, null) },
+                        ListItem({ Text("${tag.name} (${tag.count})") }, Modifier.reorderRow(reorder, tag.id),
+                            leadingContent = { DragHandle(reorder, tag.id, "拖动排序 ${tag.name}") },
                             trailingContent = {
                                 Row {
                                     IconButton({ order = order.toMutableList().apply { add(i - 1, removeAt(i)) } }, enabled = i > 0) {
@@ -473,5 +481,43 @@ fun RelationLinks(mid: String, open: Open) {
             TextButton({ open("followed:$uid") }) { Text("我关注的人也关注了TA") }
         }
         if (active != null && active.profile.mid == uid) TextButton({ open("followGroups") }) { Text("关注分组") }
+    }
+}
+
+/**
+ * Route `followSearch` or `followSearch:<mid>` (upstream follow_search): searches the followings of
+ * [mid], the signed-in user by default, by name on the server.
+ */
+@Composable
+fun FollowSearchPage(screen: String, open: Open, back: () -> Unit) {
+    val app = LocalApp.current
+    val active = signedIn()
+    var input by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
+    Column {
+        Heading("搜索关注", back)
+        if (active == null) {
+            SignInNeeded(open)
+            return@Column
+        }
+        val given = if (':' in screen) screen.substringAfter(':').toLongOrNull()?.takeIf { it > 0 } else null
+        if (':' in screen && given == null) {
+            Text("无效的用户", Modifier.padding(16.dp))
+            return@Column
+        }
+        val mid = given ?: active.profile.mid
+        ContentWidth { Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(input, { input = it.take(40) }, Modifier.weight(1f), singleLine = true,
+                    placeholder = { Text("搜索我的关注") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { query = input.trim() }))
+                TextButton({ query = input.trim() }, enabled = input.isNotBlank()) { Text("搜索") }
+            }
+            if (query.isEmpty()) Text("输入用户名搜索关注列表", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else PagedUsers(listOf(active, mid, query), { page ->
+                app.accounts.scoped(active) { followSearch(it, mid, query, page, active.profile.webKey) }
+            }, "未找到相关关注", open, Modifier.fillMaxWidth())
+        } }
     }
 }

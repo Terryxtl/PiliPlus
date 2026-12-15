@@ -324,7 +324,7 @@ class DynamicCreateEntryTest {
     @Test fun voteIsCreatedThenSentWithTheDynamic() {
         show("dynamicCreate")
         tap("投票")
-        see("文字投票（暂不支持图片投票）")
+        see("文字投票")
         val fields = rule.onAllNodes(hasSetTextAction())
         fields[0].performTextInput("午饭吃什么")
         fields[2].performTextInput("面")

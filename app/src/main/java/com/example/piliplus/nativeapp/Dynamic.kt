@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -15,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -35,11 +39,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
- * 动态 detail for "dynamic:<id>", 话题 for "topic:<id>" and 推荐话题 for "topics".
- * Ported from upstream lib/pages/dynamics_detail, lib/pages/dynamics_topic and lib/pages/dynamics_topic_rcmd,
- * read-only: no like, repost or follow.
+ * 动态 detail for "dynamic:<id>", 话题 for "topic:<id>" and 推荐话题 for "topics", plus the feed cards and
+ * lists shared with the 动态 tab and the user space. Ported from upstream lib/pages/dynamics_detail,
+ * lib/pages/dynamics_topic, lib/pages/dynamics_topic_rcmd and lib/pages/dynamics/widgets. 点赞 and 置顶
+ * are sent only after a confirmation; 转发 opens the repost editor.
  */
 @Composable
 internal fun DynamicPage(route: String, open: Open, back: () -> Unit) {
@@ -71,12 +78,27 @@ internal fun DynamicPage(route: String, open: Open, back: () -> Unit) {
                 }
             }
         }
+        val active = signedIn()
         if (id == null) Text("无效的动态编号", Modifier.padding(20.dp))
-        else Load(id, { app.api.guest { dynamic(id) } }) { post ->
+        else Load(id to active, { loadDynamic(app, active, id) }) { loaded ->
+            var post by remember(loaded) { mutableStateOf(loaded) }
             LaunchedEffect(post) { title = post.shareTitle }
-            DynamicContent(post, open)
+            DynamicContent(post, open) {
+                if (active != null) DynamicLikeButton(active, post) { post = it }
+            }
         }
     }
+}
+
+// Signed in, the detail is read with the account so the 点赞 state is right; a failure falls back to the guest read.
+private suspend fun loadDynamic(app: PiliApp, active: Active?, id: String): DynamicPost {
+    if (active != null) try {
+        return withContext(Dispatchers.IO) { app.accounts.scoped(active) { dynamicDetail(it, id) } }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+    }
+    return app.api.guest { dynamic(id) }
 }
 
 @Composable
@@ -96,14 +118,14 @@ private fun statsText(post: DynamicPost) =
 
 // Body and 评论/转发/点赞 sit side by side on two-pane windows; compact windows switch with chips.
 @Composable
-private fun DynamicContent(post: DynamicPost, open: Open) {
+private fun DynamicContent(post: DynamicPost, open: Open, actions: @Composable () -> Unit = {}) {
     val layout = rememberWindowLayout()
     val labels = listOf("评论" to post.comments, "转发" to post.forwards, "点赞" to post.likes)
         .map { (name, count) -> if (count > 0) "$name ${countText(count)}" else name }
     // 0 is 正文, 1..3 are the lists; kept across rotation, where 正文 maps to 评论 beside the body.
     var tab by rememberSaveable(post.id) { mutableIntStateOf(0) }
     if (layout.twoPane) TwoPane(layout, Modifier.fillMaxSize(), primaryWeight = .58f,
-        primary = { DynamicBody(post, open, it) }) { pane ->
+        primary = { DynamicBody(post, open, it, actions) }) { pane ->
         Column(pane) {
             val side = (tab - 1).coerceAtLeast(0)
             Choices(labels, side) { tab = it + 1 }
@@ -112,7 +134,7 @@ private fun DynamicContent(post: DynamicPost, open: Open) {
     }
     else Column(Modifier.fillMaxSize()) {
         Choices(listOf("正文") + labels, tab) { tab = it }
-        if (tab == 0) DynamicBody(post, open, Modifier.weight(1f))
+        if (tab == 0) DynamicBody(post, open, Modifier.weight(1f), actions)
         else DynamicTab(post, tab - 1, open, Modifier.weight(1f))
     }
 }
@@ -131,7 +153,7 @@ private fun DynamicTab(post: DynamicPost, tab: Int, open: Open, modifier: Modifi
 }
 
 @Composable
-private fun DynamicBody(post: DynamicPost, open: Open, modifier: Modifier = Modifier) {
+private fun DynamicBody(post: DynamicPost, open: Open, modifier: Modifier = Modifier, actions: @Composable () -> Unit = {}) {
     var viewing by remember(post.id) { mutableStateOf<Pair<List<DynamicPicture>, Int>?>(null) }
     val view: (List<DynamicPicture>, Int) -> Unit = { pictures, index -> viewing = pictures to index }
     ContentWidth(modifier.fillMaxSize()) {
@@ -148,6 +170,7 @@ private fun DynamicBody(post: DynamicPost, open: Open, modifier: Modifier = Modi
             item(key = "stats") {
                 Text(statsText(post), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            item(key = "actions") { actions() }
         }
     }
     viewing?.let { (pictures, index) -> DynamicPictureViewer(pictures, index) { viewing = null } }
@@ -177,7 +200,8 @@ private fun DynamicAuthor(user: DynamicUser, time: String, open: Open, size: Dp 
 
 /** Title, text, pictures and cards of a dynamic. [nested] is the forwarded original inside another card. */
 @Composable
-private fun DynamicMain(post: DynamicPost, open: Open, nested: Boolean, view: (List<DynamicPicture>, Int) -> Unit) {
+private fun DynamicMain(post: DynamicPost, open: Open, nested: Boolean, view: (List<DynamicPicture>, Int) -> Unit,
+                        selectable: Boolean = !nested) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val colors = MaterialTheme.colorScheme
         if (post.notice.isNotBlank()) Text(post.notice, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -185,9 +209,9 @@ private fun DynamicMain(post: DynamicPost, open: Open, nested: Boolean, view: (L
             val title: @Composable () -> Unit = {
                 Text(post.title, style = if (nested) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium)
             }
-            if (nested) title() else SelectionContainer { title() }
+            if (selectable) SelectionContainer { title() } else title()
         }
-        if (post.text.isNotBlank()) DynamicRichTextView(post.text, post.links, open, !nested,
+        if (post.text.isNotBlank()) DynamicRichTextView(post.text, post.links, open, selectable,
             if (nested) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge)
         if (post.pictures.isNotEmpty()) DynamicPictureGrid(post.pictures, nested) { view(post.pictures, it) }
         post.target?.let { DynamicTargetCard(it, open) }
@@ -353,44 +377,146 @@ private fun DynamicPersonRow(person: DynamicPerson, open: Open) {
         leadingContent = { DynamicAvatar(person.user.face, 40.dp) })
 }
 
-/** A dynamic in a feed: author, a few lines and thumbnails; the whole card opens the detail page. */
+/**
+ * A dynamic in a feed, as upstream DynamicPanel: author (with 置顶), text, pictures, cards and the whole
+ * forwarded original, then 转发 / 评论 / 点赞. The card opens the detail page. [changed] receives the post
+ * after a confirmed 点赞; [menu] adds actions beside the author (the space owner's 置顶).
+ */
 @Composable
-private fun DynamicFeedCard(post: DynamicPost, open: Open) {
+internal fun DynamicCard(
+    post: DynamicPost, open: Open, active: Active?, changed: (DynamicPost) -> Unit = {},
+    menu: (@Composable () -> Unit)? = null,
+) {
     val colors = MaterialTheme.colorScheme
+    var viewing by remember(post.id) { mutableStateOf<Pair<List<DynamicPicture>, Int>?>(null) }
+    val view: (List<DynamicPicture>, Int) -> Unit = { pictures, index -> viewing = pictures to index }
     Column(Modifier.fillMaxWidth().clickable { open("dynamic:${post.id}") }.padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        DynamicAuthor(post.author, post.time, open, 32.dp)
-        if (post.title.isNotBlank()) Text(post.title, style = MaterialTheme.typography.titleSmall, maxLines = 2,
-            overflow = TextOverflow.Ellipsis)
-        if (post.text.isNotBlank()) Text(post.text, style = MaterialTheme.typography.bodyMedium, maxLines = 6,
-            overflow = TextOverflow.Ellipsis)
-        if (post.pictures.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            post.pictures.take(3).forEach {
-                AsyncImage(it.url, null, Modifier.size(88.dp).clip(RoundedCornerShape(6.dp)).background(colors.surfaceVariant),
-                    contentScale = ContentScale.Crop)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { DynamicAuthor(post.author, post.time, open, 32.dp) }
+            if (post.pinned) Text("置顶", Modifier.padding(horizontal = 6.dp)
+                .background(colors.primaryContainer, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+                color = colors.onPrimaryContainer, style = MaterialTheme.typography.labelSmall)
+            menu?.invoke()
+        }
+        DynamicMain(post, open, false, view, selectable = false)
+        post.original?.let { DynamicOriginal(it, open, view) }
+        post.topic?.let { topic ->
+            AssistChip({ open("topic:${topic.id}") }, { Text("# ${topic.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) })
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton({ open(if (active != null) "dynamicRepost:${post.id}" else "dynamic:${post.id}") },
+                Modifier.semantics { contentDescription = "转发" }) {
+                Text(if (post.forwards > 0) "转发 ${countText(post.forwards)}" else "转发", style = MaterialTheme.typography.labelLarge)
             }
-            if (post.pictures.size > 3) Text("+${post.pictures.size - 3}", Modifier.align(Alignment.CenterVertically),
-                color = colors.onSurfaceVariant)
+            TextButton({ open("dynamic:${post.id}") }, Modifier.semantics { contentDescription = "评论" }) {
+                Text(if (post.comments > 0) "评论 ${countText(post.comments)}" else "评论", style = MaterialTheme.typography.labelLarge)
+            }
+            if (active != null) DynamicLikeButton(active, post, changed)
+            else Text(if (post.likes > 0) "点赞 ${countText(post.likes)}" else "点赞", Modifier.padding(horizontal = 12.dp),
+                style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
         }
-        post.target?.let {
-            Text("${it.kind} · ${it.title}", color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    viewing?.let { (pictures, index) -> DynamicPictureViewer(pictures, index) { viewing = null } }
+}
+
+/** 点赞 / 取消点赞 behind a confirmation; [changed] gets the updated post once the service accepts it. */
+@Composable
+internal fun DynamicLikeButton(active: Active, post: DynamicPost, changed: (DynamicPost) -> Unit) {
+    val app = LocalApp.current
+    val colors = MaterialTheme.colorScheme
+    var ask by remember(post.id) { mutableStateOf(false) }
+    TextButton({ ask = true }, Modifier.semantics { contentDescription = if (post.liked) "取消点赞" else "点赞" }) {
+        Icon(Icons.Default.ThumbUp, null, Modifier.size(18.dp), tint = if (post.liked) colors.primary else colors.onSurfaceVariant)
+        Text(if (post.likes > 0) countText(post.likes) else "赞", Modifier.padding(start = 4.dp),
+            color = if (post.liked) colors.primary else colors.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+    }
+    if (ask) {
+        val like = !post.liked
+        ConfirmWrite(if (like) "点赞这条动态？" else "取消点赞？", post.shareTitle, "确定", { ask = false },
+            { app.accounts.scoped(active) { likeDynamic(it, post.id, like) } },
+            { ask = false; changed(post.withLike(like)) })
+    }
+}
+
+/**
+ * An appending feed of [DynamicCard]s with 加载更多, retry and an empty state. [fetch] gets the page after an
+ * offset ("" for the first). [header] adds rows above the cards; [menu] adds per-card actions and may call
+ * reload to read the feed again.
+ */
+@Composable
+internal fun DynamicFeedList(
+    id: Any, empty: String, open: Open, active: Active?, modifier: Modifier = Modifier,
+    header: LazyListScope.() -> Unit = {},
+    menu: (@Composable (post: DynamicPost, reload: () -> Unit) -> Unit)? = null,
+    fetch: suspend (String) -> DynamicFeedPage,
+) {
+    var refresh by remember { mutableIntStateOf(0) }
+    val reload: () -> Unit = { refresh++ }
+    ContentWidth(modifier.fillMaxSize()) {
+        key(id, refresh) {
+            var posts by remember { mutableStateOf(emptyList<DynamicPost>()) }
+            var offset by remember { mutableStateOf<String?>("") }
+            var error by remember { mutableStateOf<String?>(null) }
+            var loading by remember { mutableStateOf(true) }
+            var count by remember { mutableIntStateOf(0) }
+            LaunchedEffect(count) {
+                val next = offset ?: return@LaunchedEffect
+                try {
+                    val page = withContext(Dispatchers.IO) { fetch(next) }
+                    val merged = (posts + page.posts).distinctBy { it.id }
+                    // A page that adds nothing new ends the feed instead of looping on the same offset.
+                    offset = page.next?.takeIf { merged.size > posts.size || posts.isEmpty() }
+                    posts = merged
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = e.readable()
+                }
+                loading = false
+            }
+            LazyColumn(Modifier.fillMaxSize()) {
+                header()
+                items(posts, key = { it.id }) { post ->
+                    val cardMenu: (@Composable () -> Unit)? = menu?.let { actions -> @Composable { actions(post, reload) } }
+                    DynamicCard(post, open, active, { updated -> posts = posts.map { if (it.id == updated.id) updated else it } },
+                        cardMenu)
+                    HorizontalDivider()
+                }
+                item(key = "footer") {
+                    when {
+                        loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        error != null -> Failure(error!!) { loading = true; error = null; count++ }
+                        offset != null -> TextButton({ loading = true; count++ }, Modifier.fillMaxWidth()) { Text("加载更多") }
+                        posts.isEmpty() -> Failure(empty) { refresh++ }
+                        else -> TextButton({ refresh++ }, Modifier.fillMaxWidth()) { Text("刷新") }
+                    }
+                }
+            }
         }
-        post.original?.let { original ->
-            val text = original.notice.ifBlank { listOf(original.title, original.text, original.target?.title.orEmpty())
-                .firstOrNull(String::isNotBlank).orEmpty() }
-            Text(buildString {
-                if (original.author.name.isNotBlank()) append("@").append(original.author.name).append("：")
-                append(text)
-            }, Modifier.fillMaxWidth().background(colors.surfaceContainer, RoundedCornerShape(6.dp)).padding(8.dp),
-                style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
-        }
-        Text(statsText(post), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    }
+}
+
+/**
+ * The signed-in 动态 timeline with full cards, 点赞 and 转发, for the 动态 tab. [type] is one of
+ * [DYNAMIC_FEED_TYPES]; changing [refresh] reads it again.
+ */
+@Composable
+internal fun DynamicTimeline(active: Active, type: String, refresh: Int, open: Open) {
+    val app = LocalApp.current
+    DynamicFeedList(listOf("timeline", active.profile.mid, type, refresh), "暂无动态", open, active,
+        menu = { post, reload -> DynamicAuthorMenu(post.author.mid, post.author.name, reload) },
+    ) { offset ->
+        // Read per page so a 临时屏蔽 applies on the reload it triggers.
+        val rules = DynamicFilterRules.read(app.prefs)
+        app.accounts.scoped(active) { dynamicTimeline(it, type, offset) { item -> rules.blocks(item) } }
     }
 }
 
 @Composable
 private fun DynamicTopicPage(route: String, open: Open, back: () -> Unit) {
     val app = LocalApp.current
+    val active = signedIn()
     val id = route.substringAfter(':').toLongOrNull()?.takeIf { it > 0 }
     var header by remember(route) { mutableStateOf<DynamicTopic?>(null) }
     val url = "https://m.bilibili.com/topic-detail?topic_id=${id ?: 0}"
@@ -448,7 +574,9 @@ private fun DynamicTopicPage(route: String, open: Open, back: () -> Unit) {
                         if (about != null && (about.description.isNotBlank() || about.views > 0 || about.discussions > 0))
                             item(key = "header") { DynamicTopicHeader(about) }
                         items(posts, key = { it.id }) { post ->
-                            DynamicFeedCard(post, open)
+                            DynamicCard(post, open, active, { updated ->
+                                posts = posts.map { if (it.id == updated.id) updated else it }
+                            })
                             HorizontalDivider()
                         }
                         item(key = "footer") {

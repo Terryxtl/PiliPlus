@@ -138,7 +138,7 @@ class ContactSaveTest {
             portal.accounts.scoped(owner) { sendPrivateMessage(it, J2_KEY, 42, PM_TEXT, "{}", "D") }
         }
         assertThrows(IllegalArgumentException::class.java) {
-            portal.accounts.scoped(owner) { sendPrivateMessage(it, J2_KEY, 77, 5, "{}", "D") }
+            portal.accounts.scoped(owner) { sendPrivateMessage(it, J2_KEY, 77, 3, "{}", "D") }
         }
         assertTrue(portal.calls.isEmpty())
     }

@@ -1,6 +1,11 @@
 package com.example.piliplus.nativeapp
 
+import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,8 +43,9 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * 发布动态 ("dynamicCreate", "dynamicCreate:topic:<id>[:<name>]") and 转发动态 ("dynamicRepost:<id>").
  * Ported from upstream lib/pages/dynamics_create, dynamics_repost, dynamics_mention, dynamics_select_topic,
- * dynamics_create_vote and dynamics_create_reserve. Text only; @, 话题, 投票 and 直播预约 open as sub-pages
- * (a side pane on wide windows). Nothing is sent until the page's own button and a confirmation.
+ * dynamics_create_vote and dynamics_create_reserve. Up to nine pictures come from the system photo picker and
+ * are uploaded only after 发布 is confirmed; @, 话题, 投票 and 直播预约 open as sub-pages (a side pane on wide
+ * windows). Nothing is sent until the page's own button and a confirmation.
  *
  * [emotePanel] is the hook for the shared emote panel: when given, a 表情 button shows it under the
  * toolbar and every emote it reports (for example "[doge]") is inserted at the cursor and sent as an emote.
@@ -136,6 +142,10 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
     var pending by remember { mutableStateOf<DynPublish?>(null) }
     var published by remember { mutableStateOf<String?>(null) }
     val created = remember { AtomicReference("") }
+    var images by remember { mutableStateOf(listOf<Uri>()) }
+    val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(DYN_PIC_LIMIT)) { uris ->
+        images = (images + uris).distinct().take(DYN_PIC_LIMIT)
+    }
     LaunchedEffect(route.topicId) {
         val id = route.topicId ?: return@LaunchedEffect
         if (route.topicName != null) return@LaunchedEffect
@@ -159,7 +169,7 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
                 FilledTonalButton({
                     pending = DynPublish(editor.contents(), title.trim(), topic, onlyMe, reply, publishAt?.let { it / 1000 },
                         reserve?.id)
-                }, Modifier.padding(end = 8.dp), enabled = editor.value.text.isNotBlank() && pending == null) {
+                }, Modifier.padding(end = 8.dp), enabled = (editor.value.text.isNotBlank() || images.isNotEmpty()) && pending == null) {
                     Text(if (publishAt == null) "发布" else "定时发布")
                 }
             }
@@ -216,7 +226,13 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
                         FilterChip(!onlyMe, { onlyMe = false }, { Text("所有人可见") })
                         FilterChip(onlyMe, { onlyMe = true }, { Text("仅自己可见") }, enabled = publishAt == null)
                     }
-                    Text("暂不支持添加图片", style = MaterialTheme.typography.bodySmall,
+                    Text("图片 ${images.size}/$DYN_PIC_LIMIT", style = MaterialTheme.typography.labelLarge)
+                    DynImageStrip(images, { index -> images = images.filterIndexed { i, _ -> i != index } }) {
+                        if (images.size < DYN_PIC_LIMIT) OutlinedButton({
+                            pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }) { Text("添加图片") }
+                    }
+                    if (images.isNotEmpty()) Text("图片会在确认发布后上传", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(16.dp))
                 }
@@ -249,15 +265,58 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
             append("\n").append(if (request.privatePub) "仅自己可见" else "所有人可见")
             append("，").append(listOf("允许评论", "关闭评论", "精选评论")[request.reply ?: 0])
             request.publishAt?.let { append("\n定时：").append(dynTimeText(it * 1000)) }
+            if (images.isNotEmpty()) append("\n图片：").append(images.size).append(" 张（确认后上传）")
         }
+        val picked = images
         ConfirmWrite(if (request.publishAt != null) "定时发布这条动态？" else "发布这条动态？", summary, "确认发布",
             { pending = null }, {
-                created.set(app.accounts.scoped(active) { publishDynamic(it, request) })
+                // Runs on IO after the confirmation: upload every picture, then publish once.
+                val pics = picked.map { uri ->
+                    val (bytes, mime) = readPickedImage(app, uri)
+                    app.accounts.scoped(active) { uploadDynamicPicture(app.mediaClient, it, bytes, mime, "new_dyn") }
+                }
+                created.set(app.accounts.scoped(active) { publishDynamic(it, request.copy(pics = pics)) })
             }, {
                 pending = null
                 published = created.get()
             })
     }
+}
+
+/** Picked pictures as thumbnails with a remove button each; [trailing] follows them (the add button). */
+@Composable
+private fun DynImageStrip(images: List<Uri>, remove: (Int) -> Unit, trailing: @Composable () -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        images.forEachIndexed { index, uri ->
+            Box(Modifier.size(80.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                AsyncImage(uri, "图片${index + 1}", Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                IconButton({ remove(index) }, Modifier.align(Alignment.TopEnd).size(28.dp)) {
+                    Icon(Icons.Default.Close, "移除图片${index + 1}", tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.background(MaterialTheme.colorScheme.scrim.copy(alpha = .5f), CircleShape))
+                }
+            }
+        }
+        trailing()
+    }
+}
+
+/** Reads a picked picture (blocking; IO only), refusing one over the upload limit. */
+internal fun readPickedImage(context: Context, uri: Uri): Pair<ByteArray, String> {
+    val resolver = context.contentResolver
+    val bytes = resolver.openInputStream(uri)?.use { input ->
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        while (out.size() <= DYN_PIC_MAX_BYTES) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            out.write(buffer, 0, read)
+        }
+        out.toByteArray()
+    } ?: throw java.io.IOException("无法读取图片")
+    if (bytes.isEmpty()) throw java.io.IOException("无法读取图片")
+    if (bytes.size > DYN_PIC_MAX_BYTES) throw java.io.IOException("图片超过 20MB")
+    return bytes to (resolver.getType(uri) ?: "image/jpeg")
 }
 
 @Composable
@@ -469,6 +528,9 @@ private fun DynTopicPicker(active: Active, close: () -> Unit, modifier: Modifier
 
 // ---- 投票 ----
 
+/** A vote option's picture: an uploaded https [url] (editing a saved vote) or a picked [local] file. */
+private data class DynVoteImage(val url: String = "", val local: Uri? = null)
+
 @Composable
 private fun DynVoteEditor(active: Active, initial: DynVoteDraft?, close: () -> Unit, modifier: Modifier,
                           saved: (DynVoteDraft) -> Unit) {
@@ -477,20 +539,32 @@ private fun DynVoteEditor(active: Active, initial: DynVoteDraft?, close: () -> U
     var title by remember { mutableStateOf(initial?.title.orEmpty()) }
     var desc by remember { mutableStateOf(initial?.desc.orEmpty()) }
     var options by remember { mutableStateOf(initial?.options ?: listOf("", "")) }
+    var imageVote by remember { mutableStateOf(initial?.imageVote == true) }
+    var images by remember {
+        mutableStateOf(options.indices.map { index -> initial?.images?.getOrNull(index)?.let { DynVoteImage(url = it) } })
+    }
     var choices by remember { mutableIntStateOf(initial?.choices ?: 1) }
     var endAt by remember {
         mutableLongStateOf(initial?.endAt ?: dynAt(dynAddDays(start, 1), dynHour(start), dynMinute(start)))
     }
     var picking by remember { mutableStateOf(false) }
+    var pickingFor by remember { mutableIntStateOf(-1) }
     var confirm by remember { mutableStateOf<DynVoteDraft?>(null) }
-    val result = remember { AtomicReference(0L) }
+    val result = remember { AtomicReference<DynVoteDraft?>(null) }
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        val index = pickingFor
+        pickingFor = -1
+        if (uri != null && index in images.indices) images = images.toMutableList().also { it[index] = DynVoteImage(local = uri) }
+    }
     val update = initial?.id != null
     val draft = DynVoteDraft(title, desc, options, choices.coerceIn(1, options.size), endAt, initial?.id)
+    val ready = draft.valid && (!imageVote || (images.size == options.size && images.all { it != null }))
     Column(modifier) {
         Heading(if (update) "编辑投票" else "投票", close)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("文字投票（暂不支持图片投票）", style = MaterialTheme.typography.bodySmall,
+            Choices(listOf("文字投票", "图片投票"), if (imageVote) 1 else 0) { imageVote = it == 1 }
+            if (imageVote) Text("每个选项都需要一张图片，确认发起后上传", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(title, { title = it.take(DYN_VOTE_TITLE_LIMIT) }, Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text("投票标题") }, placeholder = { Text("请填写标题") },
@@ -499,17 +573,32 @@ private fun DynVoteEditor(active: Active, initial: DynVoteDraft?, close: () -> U
                 label = { Text("投票说明") }, supportingText = { Text("${desc.length}/$DYN_VOTE_DESC_LIMIT") })
             options.forEachIndexed { index, option ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (imageVote) {
+                        val image = images.getOrNull(index)
+                        Box(Modifier.padding(end = 8.dp).size(56.dp).clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable {
+                                pickingFor = index
+                                pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                            .semantics { contentDescription = "选项${index + 1}图片" }, contentAlignment = Alignment.Center) {
+                            val shown: Any? = image?.local ?: image?.url?.takeIf { it.isNotEmpty() }
+                            if (shown != null) AsyncImage(shown, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                            else Text("添加", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                     OutlinedTextField(option, { text ->
                         options = options.toMutableList().also { it[index] = text.take(DYN_VOTE_OPTION_LIMIT) }
                     }, Modifier.weight(1f), singleLine = true, label = { Text("选项${index + 1}") },
                         placeholder = { Text("选项内容，最多20字") })
                     if (options.size > 2) IconButton({
                         options = options.filterIndexed { i, _ -> i != index }
+                        images = images.filterIndexed { i, _ -> i != index }
                         choices = choices.coerceAtMost(options.size)
                     }) { Icon(Icons.Default.Close, "删除选项${index + 1}") }
                 }
             }
-            if (options.size < DYN_VOTE_MAX_OPTIONS) TextButton({ options = options + "" }) { Text("添加选项") }
+            if (options.size < DYN_VOTE_MAX_OPTIONS) TextButton({ options = options + ""; images = images + null }) { Text("添加选项") }
             Text("单选/多选", style = MaterialTheme.typography.labelLarge)
             Choices((1..options.size).map { if (it == 1) "单选" else "最多选${it}项" }, choices.coerceIn(1, options.size) - 1) {
                 choices = it + 1
@@ -518,7 +607,7 @@ private fun DynVoteEditor(active: Active, initial: DynVoteDraft?, close: () -> U
             OutlinedButton({ picking = true }) { Text(dynTimeText(endAt)) }
             Spacer(Modifier.height(8.dp))
         }
-        Button({ confirm = draft }, Modifier.fillMaxWidth().padding(16.dp), enabled = draft.valid && confirm == null) {
+        Button({ confirm = draft }, Modifier.fillMaxWidth().padding(16.dp), enabled = ready && confirm == null) {
             Text(if (update) "保存投票" else "发起投票")
         }
     }
@@ -528,13 +617,27 @@ private fun DynVoteEditor(active: Active, initial: DynVoteDraft?, close: () -> U
             { dynDeadlineProblem(it, System.currentTimeMillis()) }, { picking = false }) { endAt = it; picking = false }
     }
     confirm?.let { vote ->
+        val pictures = if (imageVote) images.toList() else emptyList()
+        val uploads = pictures.count { it?.local != null }
         ConfirmWrite(if (update) "保存投票？" else "发起投票？",
-            "${vote.title.trim()}\n${vote.options.size} 个选项，${if (vote.choices == 1) "单选" else "最多选${vote.choices}项"}\n截止：${dynTimeText(vote.endAt)}",
+            "${vote.title.trim()}\n${vote.options.size} 个${if (pictures.isEmpty()) "文字" else "图片"}选项，" +
+                "${if (vote.choices == 1) "单选" else "最多选${vote.choices}项"}\n截止：${dynTimeText(vote.endAt)}" +
+                (if (uploads > 0) "\n将上传 $uploads 张图片" else ""),
             "确认", { confirm = null }, {
-                result.set(app.accounts.scoped(active) { saveVote(it, vote) })
+                // Runs on IO after the confirmation: upload the option pictures, then create or update once.
+                val urls = pictures.map { image ->
+                    val local = image?.local
+                    if (local == null) image?.url.orEmpty()
+                    else {
+                        val (bytes, mime) = readPickedImage(app, local)
+                        app.accounts.scoped(active) { uploadDynamicPicture(app.mediaClient, it, bytes, mime, "vote") }.src
+                    }
+                }
+                val complete = vote.copy(images = urls)
+                result.set(complete.copy(id = app.accounts.scoped(active) { saveVote(it, complete) }))
             }, {
                 confirm = null
-                saved(vote.copy(id = result.get()))
+                result.get()?.let(saved)
             })
     }
 }

@@ -188,7 +188,7 @@ private fun Posts(mid: String, open: Open) {
 @Composable
 fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit, blockRules: (() -> Unit)? = null,
     sponsorBlock: (() -> Unit)? = null, webDav: (() -> Unit)? = null, focus: String? = null,
-    search: (() -> Unit)? = null) {
+    search: (() -> Unit)? = null, feedFilters: (() -> Unit)? = null) {
     val app = LocalApp.current
     val layout = rememberWindowLayout()
     val general = @Composable {
@@ -207,6 +207,8 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit, blockRules: (() 
             supportingContent = { Text("按关键词、正则或用户隐藏弹幕，仅保存在本机") })
         if (sponsorBlock != null) ListItem({ Text("空降助手") }, Modifier.clickable(onClick = sponsorBlock),
             supportingContent = { Text("跳过赞助、片头片尾等片段（第三方服务，默认关闭）") })
+        if (feedFilters != null) ListItem({ Text("推荐与动态过滤") }, Modifier.clickable(onClick = feedFilters).settingFocus("feedFilters", focus),
+            supportingContent = { Text("首页推荐与动态的本机屏蔽规则、搜索默认词、消息未读标记") })
         if (webDav != null) ListItem({ Text("WebDAV 备份") }, Modifier.clickable(onClick = webDav),
             supportingContent = { Text("把本机设置与资料库备份到自己的 WebDAV 服务，或从中恢复") })
     }

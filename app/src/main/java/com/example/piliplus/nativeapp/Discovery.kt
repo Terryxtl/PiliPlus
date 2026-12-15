@@ -27,8 +27,14 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.*
 
+/**
+ * An extra item in a cover's 更多操作 menu. [label] returns null to leave the item out for that entry;
+ * [apply] runs the action and returns which entries the list should hide afterwards.
+ */
+class CoverAction(val label: (Entry) -> String?, val apply: (Entry) -> ((Entry) -> Boolean))
+
 @Composable
-fun Cover(entry: Entry, open: Open) {
+fun Cover(entry: Entry, open: Open, actions: List<CoverAction> = emptyList(), hide: ((Entry) -> Boolean) -> Unit = {}) {
     val app = LocalApp.current
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.clickable { open(entry.id) }.padding(5.dp)) {
@@ -56,6 +62,13 @@ fun Cover(entry: Entry, open: Open) {
                             menu = false
                             app.writes.launch { app.library.put(shelf, entry) }
                             app.note("已加入本机${shelf.label}")
+                        })
+                    }
+                    actions.forEach { action ->
+                        val label = action.label(entry)
+                        if (label != null) DropdownMenuItem({ Text(label) }, {
+                            menu = false
+                            hide(action.apply(entry))
                         })
                     }
                 }
@@ -88,7 +101,8 @@ internal class FeedState(val id: Any) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.dp,
-                  retained: FeedState? = null, fetch: suspend (Int) -> List<Entry>) {
+                  retained: FeedState? = null, actions: List<CoverAction> = emptyList(),
+                  fetch: suspend (Int) -> List<Entry>) {
     val state = retained ?: remember(id) { FeedState(id) }
     val revision = state.revision
     key(id, revision) {
@@ -109,7 +123,9 @@ internal fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.
         val visibleEntries = state.entries
         PullToRefreshBox(state.loading && page == 1 && revision > 0, { state.reload() }, Modifier.fillMaxSize()) {
             LazyVerticalGrid(GridCells.Adaptive(cell), Modifier.fillMaxSize(), contentPadding = PaddingValues(7.dp)) {
-                items(visibleEntries, key = { it.id }) { Cover(it, open) }
+                items(visibleEntries, key = { it.id }) {
+                    Cover(it, open, actions) { hidden -> state.entries = state.entries.filterNot(hidden) }
+                }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     val error = state.error
                     when {
@@ -125,21 +141,27 @@ internal fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.
     }
 }
 
+/**
+ * Search page. [hint] is the 搜索默认词 shown as the placeholder; searching with an empty box uses it,
+ * as upstream SSearchController.submit.
+ */
 @Composable
-fun Search(open: Open, back: () -> Unit, keyword: String = "") {
+fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: String = SearchDefaultWord.value) {
     val app = LocalApp.current
     val keyboard = LocalSoftwareKeyboardController.current
     val layout = rememberWindowLayout()
     var input by rememberSaveable { mutableStateOf(keyword) }
     var term by rememberSaveable { mutableStateOf(keyword) }
     var category by rememberSaveable { mutableIntStateOf(0) }
-    var order by rememberSaveable { mutableIntStateOf(0) }
-    var duration by rememberSaveable { mutableIntStateOf(0) }
+    var liveTab by rememberSaveable { mutableIntStateOf(0) }
+    // The keyword whose video was already opened automatically (upstream hasJump2Video).
+    var jumped by rememberSaveable { mutableStateOf("") }
+    val filters = rememberSearchFilter()
     var revision by remember { mutableIntStateOf(0) }
     val types = mapOf("综合" to "all", "视频" to "video", "番剧" to "media_bangumi", "影视" to "media_ft",
         "直播间" to "live_room", "用户" to "bili_user", "专栏" to "article")
     fun submit(value: String) {
-        val text = value.trim()
+        val text = value.trim().ifEmpty { hint.trim() }
         if (text.isEmpty()) return
         keyboard?.hide()
         input = text
@@ -149,14 +171,33 @@ fun Search(open: Open, back: () -> Unit, keyword: String = "") {
             app.library.put(Shelf.QUERY, Entry(text, text))
             if (reload) withContext(Dispatchers.Main) { revision++ }
         }
+        // An exact av or BV number opens the video and keeps its results below, as upstream.
+        val video = searchJumpRoute(text)
+        if (video != null) {
+            term = text
+            jumped = text
+            open(video)
+            return
+        }
         val id = contentRoute(text)
         if (id != null) open(id) else term = text
+    }
+    // Upstream onPushDetail: digits equal to the first result's aid open that video once per keyword.
+    val firstAid: (Long) -> Unit = { aid ->
+        val current = term
+        val route = searchAidRoute(current, aid)
+        if (route != null && jumped != current) {
+            jumped = current
+            open(route)
+        }
     }
     Column {
         Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
             OutlinedTextField(input, { input = it.take(200); if (input.isEmpty()) term = "" },
-                Modifier.weight(1f), placeholder = { Text("关键词或 BV 号") }, singleLine = true,
+                Modifier.weight(1f), placeholder = {
+                    Text(hint.ifBlank { "关键词或 BV 号" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }, singleLine = true,
                 shape = RoundedCornerShape(28.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submit(input) }),
                 trailingIcon = { if (input.isNotEmpty()) IconButton({ input = ""; term = ""; revision++ }) {
@@ -175,8 +216,8 @@ fun Search(open: Open, back: () -> Unit, keyword: String = "") {
         }
         val suggestions: @Composable (Modifier) -> Unit = { modifier ->
             LazyColumn(modifier) {
-                items(hints) { hint ->
-                    ListItem({ Text(hint) }, Modifier.clickable { submit(hint) }, leadingContent = { Icon(Icons.Default.Search, null) })
+                items(hints) { word ->
+                    ListItem({ Text(word) }, Modifier.clickable { submit(word) }, leadingContent = { Icon(Icons.Default.Search, null) })
                 }
             }
         }
@@ -208,17 +249,35 @@ fun Search(open: Open, back: () -> Unit, keyword: String = "") {
         }
         val results: @Composable () -> Unit = {
             Choices(types.keys.toList(), category) { category = it }
-            if (category == 0) SearchAllResults(term, open) { category = it + 1 }
-            else {
-                if (category == 1) {
-                    Choices(listOf("综合排序", "最多播放", "最新发布", "最多收藏"), order) { order = it }
-                    Choices(listOf("全部时长", "10分钟内", "10–30分钟", "30–60分钟", "60分钟以上"), duration) { duration = it }
+            val current = term
+            val filter = filters.filter
+            when (category) {
+                0 -> {
+                    SearchFilterBar(filters, withDuration = false)
+                    SearchAllResults(current, open, filter, firstAid) { category = it + 1 }
                 }
-                val type = types.values.elementAt(category)
-                val sort = if (category == 1) listOf("", "click", "pubdate", "stow")[order] else ""
-                Feed(listOf(term, category, order, duration), open, cell = feedCell(layout)) {
-                    val page = it
-                    app.api.guest { search(term, type, page, sort, if (category == 1) duration else 0) }
+                1 -> {
+                    SearchFilterBar(filters, withDuration = true)
+                    Feed(listOf(current, "video", filter), open, cell = feedCell(layout)) { page ->
+                        val hits = app.api.guest { searchVideos(current, page, filter) }
+                        if (page == 1) withContext(Dispatchers.Main) { firstAid(hits.firstAid) }
+                        // Past the last page the service repeats results; an empty batch ends the feed.
+                        if (hits.pages in 1 until page) emptyList() else hits.videos
+                    }
+                }
+                4 -> {
+                    // Upstream live search splits rooms and anchors.
+                    Choices(LiveSearchType.entries.map { it.label }, liveTab) { liveTab = it }
+                    if (liveTab == 0) Feed(listOf(current, "live_room"), open, cell = feedCell(layout)) { page ->
+                        val hits = app.api.guest { liveSearch(current, LiveSearchType.ROOM, page) }
+                        if (hits.pages in 1 until page) emptyList() else hits.rooms
+                    } else AnchorResults(current, open) {}
+                }
+                else -> {
+                    val type = types.values.elementAt(category)
+                    Feed(listOf(current, category), open, cell = feedCell(layout)) { page ->
+                        app.api.guest { search(current, type, page, "", 0) }
+                    }
                 }
             }
         }

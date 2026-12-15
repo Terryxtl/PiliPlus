@@ -4,9 +4,10 @@ import org.json.JSONObject
 import java.io.IOException
 
 /**
- * Read-only 动态 (dynamic) detail, its 转发 / 点赞 lists and 话题 pages.
- * Ported from upstream lib/http/dynamics.dart (dynamicDetail, topicTop, topicFeed, dynTopicRcmd) and the
- * web models in lib/models/dynamics/result.dart. Nothing here likes, reposts or follows.
+ * 动态 (dynamic) detail, its 转发 / 点赞 lists, 话题 pages, the signed-in 动态 feed and space feeds.
+ * Ported from upstream lib/http/dynamics.dart (dynamicDetail, topicTop, topicFeed, dynTopicRcmd, followDynamic,
+ * thumbDynamic, setTop, rmTop), lib/http/member.dart (memberDynamic) and the web models in
+ * lib/models/dynamics/result.dart. The writes (点赞, 置顶) are only called after the user confirms.
  */
 internal data class DynamicUser(val name: String, val mid: String, val face: String) {
     /** "user:<mid>" when the mid is a positive number, otherwise null. */
@@ -55,6 +56,10 @@ internal data class DynamicPost(
     val topic: DynamicTopic?,
     /** Why the content cannot be shown, for example a deleted original, or "". */
     val notice: String = "",
+    /** module_stat.like.status: the signed-in reader has liked it (always false for guest reads). */
+    val liked: Boolean = false,
+    /** Pinned on the author's space (module_tag "置顶" or module_author.is_top). */
+    val pinned: Boolean = false,
 ) {
     val url get() = "https://t.bilibili.com/$id"
     val shareTitle get() = listOf(title, text).firstOrNull(String::isNotBlank)?.lineSequence()?.firstOrNull(String::isNotBlank)?.trim()?.take(40)
@@ -328,6 +333,8 @@ internal fun parseDynamic(item: JSONObject, nested: Boolean = false): DynamicPos
         commentType = basic.optInt("comment_type"),
         topic = topic,
         notice = notice,
+        liked = stat.obj("like").optBoolean("status"),
+        pinned = author.optBoolean("is_top") || modules.obj("module_tag").str("text") == "置顶",
     )
 }
 
@@ -417,3 +424,78 @@ internal fun Bili.topic(id: Long, sort: Int, offset: String = ""): DynamicTopicF
 internal fun Bili.topicRecommend(): List<DynamicTopic> =
     api("/x/topic/web/dynamic/rcmd", "source" to "Web", "page_size" to 25, "web_location" to "333.1365")
         .obj("data").list("topic_items").mapNotNull { it.topicItem() }.distinctBy { it.id }
+
+// ---- feeds: the signed-in 动态 timeline and a user's space (lib/pages/dynamics_tab, lib/pages/member_dynamics) ----
+
+/** One page of a dynamic feed; [next] is the offset for the following page, or null at the end. */
+internal data class DynamicFeedPage(val posts: List<DynamicPost>, val next: String?)
+
+/** Timeline categories, as upstream DynamicsTabType (全部, 投稿, 番剧, 专栏). */
+internal val DYNAMIC_FEED_TYPES = listOf("all", "video", "pgc", "article")
+
+internal fun parseDynamicFeed(data: JSONObject, offset: String, blocked: (JSONObject) -> Boolean = { false }): DynamicFeedPage {
+    val posts = data.list("items").filterNot(blocked).map { parseDynamic(it) }.filter { it.id.isNotEmpty() }.distinctBy { it.id }
+    val next = data.str("offset")
+    return DynamicFeedPage(posts, next.takeIf {
+        data.optBoolean("has_more") && it.isNotEmpty() && it != offset && it != "-1"
+    })
+}
+
+/** A page of the 动态 timeline; [type] is one of [DYNAMIC_FEED_TYPES], [offset] "" for the first page. */
+internal fun AccountApi.dynamicTimeline(
+    session: Session, type: String, offset: String, blocked: (JSONObject) -> Boolean = { false },
+): DynamicFeedPage {
+    require(type in DYNAMIC_FEED_TYPES)
+    val data = signed("/x/polymer/web-dynamic/v1/feed/all", session, mapOf("type" to type,
+        "timezone_offset" to -480, "offset" to offset, "features" to DYNAMIC_FEATURES))
+    return parseDynamicFeed(data, offset, blocked)
+}
+
+private fun spaceFeedQuery(mid: Long, offset: String): Map<String, Any> = linkedMapOf(
+    "offset" to offset, "host_mid" to mid, "timezone_offset" to "-480", "features" to DYNAMIC_FEATURES,
+    "platform" to "web", "web_location" to "333.1387",
+    "x-bili-device-req-json" to """{"platform":"web","device":"pc","spmid":"333.1387"}""")
+
+/** A page of a user's 空间动态, pinned item first as the service returns it. */
+internal fun Bili.spaceDynamics(mid: Long, offset: String): DynamicFeedPage {
+    require(mid > 0)
+    val query = spaceFeedQuery(mid, offset)
+    return parseDynamicFeed(api("/x/polymer/web-dynamic/v1/feed/space", *query.toList().toTypedArray()).obj("data"), offset)
+}
+
+/** The same page read with the account, so 点赞 states are known. */
+internal fun AccountApi.spaceDynamics(session: Session, mid: Long, offset: String): DynamicFeedPage {
+    require(mid > 0)
+    return parseDynamicFeed(signed("/x/polymer/web-dynamic/v1/feed/space", session, spaceFeedQuery(mid, offset)), offset)
+}
+
+/** The detail read with the account, so the reader's 点赞 state is known. */
+internal fun AccountApi.dynamicDetail(session: Session, id: String): DynamicPost {
+    require(validDynamicId(id))
+    val item = signed("/x/polymer/web-dynamic/v1/detail", session, mapOf("timezone_offset" to -480, "id" to id,
+        "features" to DYNAMIC_FEATURES, "gaia_source" to "Athena", "web_location" to "333.1330",
+        "x-bili-device-req-json" to """{"platform":"web","device":"pc","spmid":"333.1330"}"""))
+        .optJSONObject("item") ?: throw IOException("服务未返回动态内容")
+    val post = parseDynamic(item)
+    return if (post.id.isEmpty()) post.copy(id = id) else post
+}
+
+// ---- writes (only after the user confirms) ----
+
+/** 点赞 ([like] true) or 取消点赞, as upstream thumbDynamic: a JSON POST with csrf in the query. */
+internal fun AccountApi.likeDynamic(session: Session, id: String, like: Boolean) {
+    require(validDynamicId(id))
+    signedJson("/x/dynamic/feed/dyn/thumb", session, JSONObject().put("dyn_id_str", id)
+        .put("up", if (like) 1 else 2).put("spmid", "333.1365.0.0"))
+}
+
+/** 置顶 ([top] true) or 取消置顶 one of the user's own dynamics on their space, as upstream setTop / rmTop. */
+internal fun AccountApi.pinDynamic(session: Session, id: String, top: Boolean) {
+    require(validDynamicId(id))
+    signedJson(if (top) "/x/dynamic/feed/space/set_top" else "/x/dynamic/feed/space/rm_top", session,
+        JSONObject().put("dyn_str", id))
+}
+
+/** A post after a confirmed 点赞 change: the new state and the count moved by one. */
+internal fun DynamicPost.withLike(like: Boolean): DynamicPost =
+    if (like == liked) this else copy(liked = like, likes = (likes + if (like) 1 else -1).coerceAtLeast(0))

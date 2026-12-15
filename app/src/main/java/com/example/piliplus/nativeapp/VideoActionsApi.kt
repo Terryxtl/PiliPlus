@@ -87,6 +87,59 @@ internal fun Throwable.coinReadable(): String {
     }
 }
 
+// ---- 点赞与一键三连 ----
+// Upstream likes through the app endpoint /x/v2/view/like; the signed-in gateway holds web cookies, so the
+// web endpoint it keeps commented out, /x/web-interface/archive/like (like 1 to like, 2 to cancel), is used.
+// 一键三连 is upstream's own web call, /x/web-interface/archive/like/triple.
+
+/** The account's state on a video: liked, coins given, favourited, and whether its 合集 is subscribed. */
+internal data class VideoRelation(val liked: Boolean, val coins: Int, val favorite: Boolean, val seasonFav: Boolean)
+
+private fun JSONObject.flag(key: String) = optBoolean(key) || optInt(key) == 1
+
+/** `data` of /x/web-interface/archive/relation. */
+internal fun parseVideoRelation(data: JSONObject): VideoRelation {
+    val (coins, liked) = parseCoinRelation(data)
+    return VideoRelation(liked, coins, data.flag("favorite"), data.flag("season_fav"))
+}
+
+/** Reads the account's like, coin, favourite and 合集 state for [aid]. Reads only. */
+internal fun AccountApi.videoRelation(session: Session, aid: Long): VideoRelation {
+    require(aid > 0)
+    return parseVideoRelation(signed("/x/web-interface/archive/relation", session, mapOf("aid" to aid)))
+}
+
+/** Likes [aid] when [like], otherwise cancels the like. */
+internal fun AccountApi.likeVideo(session: Session, aid: Long, like: Boolean) {
+    require(aid > 0)
+    signedRoot("/x/web-interface/archive/like", session, form = mapOf("aid" to aid, "like" to if (like) 1 else 2))
+}
+
+/** What 一键三连 did: each part is true when it is in place afterwards. */
+internal data class TripleResult(val like: Boolean, val coin: Boolean, val fav: Boolean, val multiply: Int)
+
+internal fun parseTriple(data: JSONObject) = TripleResult(data.flag("like"), data.flag("coin"), data.flag("fav"),
+    data.optInt("multiply").coerceIn(0, 2))
+
+/** 一键三连: like, two coins and the default folder, in one request, with upstream's fields. */
+internal fun AccountApi.tripleVideo(session: Session, aid: Long): TripleResult {
+    require(aid > 0)
+    return parseTriple(signed("/x/web-interface/archive/like/triple", session, form = mapOf(
+        "aid" to aid, "eab_x" to 2, "ramval" to 0, "source" to "web_normal", "ga" to 1,
+        "spmid" to "333.788.0.0", "statistics" to """{"appId":100,"platform":5}""")))
+}
+
+/** Readable text for a failed like; the gateway keeps only the code, so the common ones are named. */
+internal fun Throwable.likeReadable(): String {
+    val code = (this as? AccountFailure)?.message?.let { SERVICE_CODE.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+    return when (code) {
+        65004 -> "还没有点赞"
+        65006 -> "已经点过赞了"
+        10003 -> "稿件不存在"
+        else -> readable()
+    }
+}
+
 // ---- 视频笔记 ----
 
 internal data class VideoNote(

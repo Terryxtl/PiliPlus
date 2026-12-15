@@ -25,7 +25,9 @@ class SignedTestApp : TestApp() {
     val portal = FakePortal().apply {
         vault.stored = Session(42, "synthetic", "mock-csrf")
         onCall = {
-            when (it.url.encodedPath.substringAfterLast('/')) {
+            if (it.url.encodedPath == "/x/v3/fav/folder/created/list") FOLDERS
+            else if (it.url.encodedPath == "/x/v2/history/shadow") """{"code":0,"data":false}"""
+            else when (it.url.encodedPath.substringAfterLast('/')) {
                 "nav" -> FakePortal.profile
                 "generate" -> FakePortal.qr
                 "poll" -> FakePortal.poll(if (approved) 0 else 86101)

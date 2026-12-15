@@ -12,8 +12,8 @@ import kotlin.random.Random
 // Endpoints follow upstream lib/http/member.dart (MemberHttp.spaceAudio, spaceCheese, spaceArchive
 // with the comic type, memberGuard, upowerRank, searchArchive, seasonSeriesWeb). All are read-only
 // and guest-readable; 充电排行 retries with the signed-in account when the service asks for login.
-// 商品橱窗 (spaceShop) is an App-signed JSON POST that neither shared gateway can send, so it is
-// only offered as a link (see SpaceShopTab).
+// 商品橱窗 (spaceShop) is an App-signed JSON POST to mall.bilibili.com; it is sent through the signed-in JSON
+// gateway (the guest client only sends GETs), so the list needs an account.
 
 /** One page of an extras list; [more] is false at the end. */
 data class ExtrasPage<T>(val items: List<T>, val more: Boolean)
@@ -78,9 +78,15 @@ internal fun courseRoute(seasonId: Long) = "https://www.bilibili.com/cheese/play
 internal fun comicRoute(id: Long) = "https://manga.bilibili.com/detail/mc$id"
 internal fun upowerPayRoute(mid: Long) = "https://member.bilibili.com/mall/upower-pay?mid=$mid&oid=$mid"
 
-/** Standalone route for a 合集 or 系列 detail. */
-internal fun spaceCollectionRoute(mid: Long, collection: SpaceCollection) =
-    (if (collection.series) "spaceSeries:" else "spaceSeason:") + "$mid:${collection.id}"
+/**
+ * Standalone route for a 合集 or 系列 detail. [withName] appends the URL-encoded name as a fourth part, so the
+ * page title is right before the first page loads (系列 pages never return their name).
+ */
+internal fun spaceCollectionRoute(mid: Long, collection: SpaceCollection, withName: Boolean = false): String {
+    val base = (if (collection.series) "spaceSeries:" else "spaceSeason:") + "$mid:${collection.id}"
+    val name = collection.name.trim()
+    return if (!withName || name.isEmpty()) base else base + ":" + java.net.URLEncoder.encode(name.take(80), "UTF-8")
+}
 
 // ---- 音频 ----
 
@@ -290,13 +296,17 @@ internal val SPACE_EXTRA_KINDS = listOf(
 
 internal sealed interface SpaceExtraRoute {
     data class Extra(val kind: String, val mid: Long) : SpaceExtraRoute
-    data class Collection(val mid: Long, val id: Long, val series: Boolean) : SpaceExtraRoute
+    data class Collection(val mid: Long, val id: Long, val series: Boolean, val name: String = "") : SpaceExtraRoute
 }
 
-/** Parses `spaceExtra:<kind>:<mid>`, `spaceSeason:<mid>:<id>` and `spaceSeries:<mid>:<id>`. */
+/**
+ * Parses `spaceExtra:<kind>:<mid>`, `spaceSeason:<mid>:<id>` and `spaceSeries:<mid>:<id>`; the collection routes
+ * may carry a fourth, URL-encoded name part (see [spaceCollectionRoute]).
+ */
 internal fun parseSpaceExtraRoute(screen: String): SpaceExtraRoute? {
     val parts = screen.split(':')
-    if (parts.size != 3) return null
+    val collection = parts.firstOrNull() == "spaceSeason" || parts.firstOrNull() == "spaceSeries"
+    if (parts.size != 3 && !(collection && parts.size == 4)) return null
     fun id(text: String) = text.takeIf { it.length <= 19 && it.all(Char::isDigit) }?.toLongOrNull()?.takeIf { it > 0 }
     return when (parts[0]) {
         "spaceExtra" -> {
@@ -305,9 +315,98 @@ internal fun parseSpaceExtraRoute(screen: String): SpaceExtraRoute? {
         }
         "spaceSeason", "spaceSeries" -> {
             val mid = id(parts[1]) ?: return null
-            val collection = id(parts[2]) ?: return null
-            SpaceExtraRoute.Collection(mid, collection, parts[0] == "spaceSeries")
+            val id = id(parts[2]) ?: return null
+            val name = parts.getOrNull(3)?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrNull() }
+                ?.trim()?.take(80).orEmpty()
+            SpaceExtraRoute.Collection(mid, id, parts[0] == "spaceSeries", name)
         }
         else -> null
     }
+}
+
+// ---- 商品橱窗 (upstream MemberHttp.spaceShop, member_shop) ----
+
+/** A 商品橱窗 item. [route] is where a tap goes ("" when the item has no usable https link). */
+data class ShopItem(
+    val id: String, val title: String, val cover: String = "", val price: String = "", val labels: String = "",
+    val benefit: String = "", val source: String = "", val route: String = "",
+)
+
+/** One page of the 商品橱窗; [next] is the searchAfter cursor for the following page, or null at the end. */
+data class ShopPage(val items: List<ShopItem>, val next: Long?, val moreText: String = "", val moreRoute: String = "")
+
+private val shopBilibiliHosts = listOf("bilibili.com", "b23.tv")
+
+/**
+ * Where an item's card link opens: bilibili.com (or b23.tv) https pages go to the system browser through
+ * open(), any other https page to the in-app browser, and anything else nowhere.
+ */
+internal fun shopItemRoute(raw: String): String {
+    val url = raw.trim().https()
+    val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return ""
+    if (uri.scheme?.lowercase() != "https" || uri.rawUserInfo != null) return ""
+    val host = uri.host?.lowercase() ?: return ""
+    return if (shopBilibiliHosts.any { host == it || host.endsWith(".$it") }) url else webRouteFor(url)
+}
+
+internal fun JSONObject.shopItem(): ShopItem? {
+    val title = str("title").clean()
+    val id = str("contentId").ifBlank { str("itemCode") }
+    if (title.isEmpty() || id.isEmpty()) return null
+    val price = optJSONObject("netPrice")?.let { net ->
+        val amount = net.str("netPrice")
+        if (amount.isEmpty()) "" else listOf(net.str("pricePrefix"), net.str("priceSymbol") + amount)
+            .filter { it.isNotBlank() }.joinToString(" ")
+    }.orEmpty()
+    val labels = list("belowLabels").map { it.str("title").trim() }.filter { it.isNotEmpty() }.joinToString("|")
+    val benefit = list("benefitInfos").map { it.str("prefix") + it.str("amount") + it.str("suffix") }
+        .filter { it.isNotBlank() }.joinToString("|")
+    return ShopItem(id, title, obj("cover").str("url").https(), price, labels, benefit,
+        str("itemSourceName").trim().let { if (it.isEmpty()) "" else "来自$it" }, shopItemRoute(str("cardUrl")))
+}
+
+internal fun parseShopPage(data: JSONObject): ShopPage {
+    val items = data.list("data").mapNotNull { it.shopItem() }.distinctBy { it.id }
+    val after = data.optLong("nextSearchAfter", -1)
+    val next = after.takeIf { data.optBoolean("haveNextPage") && it > 0 && items.isNotEmpty() }
+    val more = if (data.optBoolean("showMoreTab")) data.str("showMoreDesc").trim() else ""
+    // As upstream, the 查看更多 button opens the page named by clickUrl's own `url` parameter.
+    val target = runCatching { android.net.Uri.parse(data.str("clickUrl")).getQueryParameter("url") }.getOrNull().orEmpty()
+    val route = if (more.isEmpty() || target.isBlank()) "" else shopItemRoute(target)
+    return ShopPage(items, next, if (route.isEmpty()) "" else more, route)
+}
+
+private const val SHOP_APP_KEY = "dfca71928277209b"
+private const val SHOP_APP_SEC = "b5475a8825547a4fc26c7d518eaaa02e"
+
+/**
+ * App signing as upstream AppSign.appSign over [params]: sorted, form-encoded (a key with an empty value has
+ * no "="), appsec appended, md5 as `sign`.
+ */
+internal fun shopSignedQuery(params: Map<String, Any>, seconds: Long): Map<String, Any> {
+    val withKey = params + mapOf("appkey" to SHOP_APP_KEY, "ts" to seconds.toString())
+    val text = withKey.toSortedMap().entries.joinToString("&") { (name, value) ->
+        val v = value.toString()
+        val key = java.net.URLEncoder.encode(name, "UTF-8")
+        if (v.isEmpty()) key else key + "=" + java.net.URLEncoder.encode(v, "UTF-8")
+    }
+    val digest = java.security.MessageDigest.getInstance("MD5").digest((text + SHOP_APP_SEC).toByteArray(Charsets.UTF_8))
+    return withKey + ("sign" to digest.joinToString("") { "%02x".format(it) })
+}
+
+/**
+ * 商品橱窗: upstream's JSON POST to mall.bilibili.com with an App-signed query. The signed-in JSON gateway adds the
+ * account's csrf to the query, so it is signed too. [after] is the previous page's [ShopPage.next] (0 first).
+ */
+internal fun AccountApi.spaceShop(session: Session, mid: Long, after: Long = 0,
+                                  seconds: Long = System.currentTimeMillis() / 1000): ShopPage {
+    extrasMid(mid)
+    require(after >= 0)
+    val query = shopSignedQuery(mapOf("actionKey" to "appkey", "build" to 8430300, "mVersion" to 309,
+        "mallVersion" to 8430300, "statistics" to """{"appId":1,"platform":3,"version":"8.43.0","abtest":""}""",
+        "csrf" to session.csrf), seconds) - "csrf"
+    val body = JSONObject().put("from", "cps_productTab_$mid").put("searchAfter", after)
+        .put("msource", "cps_productTab_$mid").put("pageSize", 8).put("upMid", mid.toString())
+    return parseShopPage(signedJson("/community-hub/small_shop/feed/tab/item", session, body, query,
+        host = "https://mall.bilibili.com"))
 }

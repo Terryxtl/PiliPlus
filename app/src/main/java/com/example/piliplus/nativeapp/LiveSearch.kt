@@ -81,7 +81,7 @@ internal fun LiveSearchPage(open: Open, back: () -> Unit) {
 }
 
 @Composable
-private fun AnchorResults(term: String, open: Open, found: (Int) -> Unit) {
+internal fun AnchorResults(term: String, open: Open, found: (Int) -> Unit) {
     val app = LocalApp.current
     var refresh by remember { mutableIntStateOf(0) }
     key(term, refresh) {

@@ -1,5 +1,10 @@
 package com.example.piliplus.nativeapp
 
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -12,7 +17,8 @@ import kotlin.random.Random
 // 发布动态, 转发, @ 用户搜索, 话题搜索, 投票 and 直播预约.
 // Ported from upstream lib/http/dynamics.dart (createDynamic, dynMention, createVote, updateVote,
 // createReserve, updateReserve), lib/http/search.dart (topicPubSearch) and the rich text builder in
-// lib/pages/common/publish/common_rich_text_pub_page.dart (getRichContent). Text only: no pictures.
+// lib/pages/common/publish/common_rich_text_pub_page.dart (getRichContent, onPublish) and
+// lib/http/msg.dart (uploadBfs). Pictures are uploaded only inside the confirmed 发布 / 发起投票.
 
 /** Part types of dyn_req.content.contents. */
 internal const val DYN_PART_TEXT = 1
@@ -71,7 +77,17 @@ internal data class DynPublish(
     val reserveId: Long? = null,
     /** The dynamic being reposted, or null for a new dynamic. */
     val repostId: String? = null,
+    /** Uploaded pictures (scene 2); never with a repost. */
+    val pics: List<DynPicture> = emptyList(),
 )
+
+/** A picture already uploaded to upload_bfs, as dyn_req.pics wants it. */
+internal data class DynPicture(val src: String, val width: Int, val height: Int, val size: Double)
+
+/** Upstream allows nine pictures per dynamic. */
+internal const val DYN_PIC_LIMIT = 9
+/** A picked file larger than this is refused before upload. */
+internal const val DYN_PIC_MAX_BYTES = 20L * 1024 * 1024
 
 internal const val DYN_TITLE_LIMIT = 20
 
@@ -93,7 +109,16 @@ internal fun dynPublishBody(publish: DynPublish, mid: Long, nowSeconds: Long, no
         }
         request.put("option", option)
     }
-    request.put("scene", if (publish.repostId != null) 4 else 1)
+    request.put("scene", when {
+        publish.repostId != null -> 4
+        publish.pics.isNotEmpty() -> 2
+        else -> 1
+    })
+    if (publish.repostId == null && publish.pics.isNotEmpty()) {
+        request.put("pics", JSONArray(publish.pics.map {
+            JSONObject().put("img_width", it.width).put("img_height", it.height).put("img_size", it.size).put("img_src", it.src)
+        }))
+    }
     request.put("attach_card", publish.reserveId?.let { sid ->
         JSONObject().put("common_card", JSONObject().put("type", 14).put("biz_id", sid)
             .put("reserve_source", 0).put("reserve_lottery", 0))
@@ -113,7 +138,8 @@ internal fun dynPublishBody(publish: DynPublish, mid: Long, nowSeconds: Long, no
 internal fun AccountApi.publishDynamic(session: Session, publish: DynPublish,
                                        nowSeconds: Long = System.currentTimeMillis() / 1000): String {
     require(publish.repostId == null || validDynamicId(publish.repostId))
-    require(publish.repostId != null || publish.contents.any { it.raw.isNotBlank() })
+    require(publish.repostId != null || publish.contents.any { it.raw.isNotBlank() } || publish.pics.isNotEmpty())
+    require(publish.pics.size <= DYN_PIC_LIMIT && (publish.repostId == null || publish.pics.isEmpty()))
     require(publish.title.length <= DYN_TITLE_LIMIT)
     require(!(publish.privatePub && publish.publishAt != null))
     require(publish.reply == null || publish.reply in 0..2)
@@ -123,6 +149,54 @@ internal fun AccountApi.publishDynamic(session: Session, publish: DynPublish,
         "x-bili-device-req-json" to """{"platform": "web", "device": "pc"}""",
         "x-bili-web-req-json" to """{"spm_id": "333.999"}"""))
     return data.str("dyn_id_str").ifEmpty { data.str("dyn_id") }.takeIf(::validDynamicId).orEmpty()
+}
+
+// ---- 图片上传 (MsgHttp.uploadBfs) ----
+
+internal fun parseUploadedPicture(data: JSONObject): DynPicture {
+    val src = data.str("image_url").https()
+    if (src.isEmpty()) throw IOException("服务未返回图片地址")
+    return DynPicture(src, data.optInt("image_width"), data.optInt("image_height"), data.optDouble("img_size", 0.0)
+        .takeUnless { it.isNaN() } ?: 0.0)
+}
+
+/**
+ * Uploads one picture: the multipart POST upstream sends to /x/dynamic/feed/draw/upload_bfs (file_up,
+ * category=daily, biz, csrf). [biz] is "new_dyn" for a dynamic and "vote" for a vote option. The shared
+ * signed-in gateway cannot send multipart, so this posts through [client] with the session's cookie; call it
+ * inside `accounts.scoped` so the account is checked before and after. Never retried.
+ */
+internal fun uploadDynamicPicture(client: OkHttpClient, session: Session, bytes: ByteArray, mime: String,
+                                  biz: String = "new_dyn"): DynPicture {
+    require(biz == "new_dyn" || biz == "vote")
+    require(bytes.isNotEmpty() && bytes.size <= DYN_PIC_MAX_BYTES) { "图片过大或为空" }
+    val type = mime.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+    val extension = when (type) {
+        "image/png" -> "png"
+        "image/gif" -> "gif"
+        "image/webp" -> "webp"
+        else -> "jpg"
+    }
+    val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+        .addFormDataPart("file_up", "image.$extension", bytes.toRequestBody(type.toMediaTypeOrNull()))
+        .addFormDataPart("category", "daily")
+        .addFormDataPart("biz", biz)
+        .addFormDataPart("csrf", session.csrf)
+        .build()
+    val request = Request.Builder().url("https://api.bilibili.com/x/dynamic/feed/draw/upload_bfs")
+        .header("Cookie", session.cookie()).header("Referer", REFERER).header("User-Agent", AGENT)
+        .header("Cache-Control", "no-store").post(body).build()
+    client.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) throw AccountFailure("服务返回 HTTP ${response.code}")
+        val root = JSONObject(response.body?.string() ?: throw AccountFailure("服务响应为空"))
+        when (val code = root.optInt("code", -1)) {
+            0 -> Unit
+            -101, -111 -> throw Expired()
+            else -> throw AccountFailure("图片上传失败（$code）" +
+                root.str("message").trim().takeIf { it.isNotEmpty() && it.length <= 40 }?.let { " · $it" }.orEmpty())
+        }
+        return parseUploadedPicture(root.obj("data"))
+    }
 }
 
 // ---- @ 用户 (lib/pages/dynamics_mention) ----
@@ -174,26 +248,34 @@ internal fun AccountApi.topicSearch(session: Session, keywords: String, page: In
     return parseTopicSearch(signed("/x/topic/pub/search", session, query, host = "https://app.bilibili.com"))
 }
 
-// ---- 投票 (lib/pages/dynamics_create_vote), text votes only ----
+// ---- 投票 (lib/pages/dynamics_create_vote): 文字投票 and 图片投票 ----
 
 internal const val DYN_VOTE_TITLE_LIMIT = 32
 internal const val DYN_VOTE_DESC_LIMIT = 100
 internal const val DYN_VOTE_OPTION_LIMIT = 20
 internal const val DYN_VOTE_MAX_OPTIONS = 20
 
-/** [endAt] is epoch milliseconds; [id] is set once the vote exists on the service. */
+/**
+ * [endAt] is epoch milliseconds; [id] is set once the vote exists on the service. A 图片投票 has one uploaded
+ * https [images] entry per option (type 1); a 文字投票 has none (type 0).
+ */
 internal data class DynVoteDraft(
     val title: String, val desc: String, val options: List<String>, val choices: Int, val endAt: Long, val id: Long? = null,
+    val images: List<String> = emptyList(),
 ) {
+    val imageVote get() = images.isNotEmpty()
     val valid get() = title.isNotBlank() && title.length <= DYN_VOTE_TITLE_LIMIT && desc.length <= DYN_VOTE_DESC_LIMIT &&
         options.size in 2..DYN_VOTE_MAX_OPTIONS && options.all { it.isNotBlank() && it.length <= DYN_VOTE_OPTION_LIMIT } &&
-        choices in 1..options.size
+        choices in 1..options.size && (images.isEmpty() || (images.size == options.size && images.all { it.startsWith("https://") }))
 }
 
 internal fun dynVoteBody(draft: DynVoteDraft, mid: Long, nowMillis: Long): JSONObject {
-    val info = JSONObject().put("title", draft.title.trim()).put("desc", draft.desc.trim()).put("type", 0)
+    val info = JSONObject().put("title", draft.title.trim()).put("desc", draft.desc.trim())
+        .put("type", if (draft.imageVote) 1 else 0)
         .put("choice_cnt", draft.choices).put("duration", (draft.endAt - nowMillis) / 1000)
-        .put("options", JSONArray(draft.options.map { JSONObject().put("opt_desc", it.trim()).put("img_url", "") }))
+        .put("options", JSONArray(draft.options.mapIndexed { index, option ->
+            JSONObject().put("opt_desc", option.trim()).put("img_url", draft.images.getOrNull(index).orEmpty())
+        }))
         .put("only_fans_level", 0).put("vote_publisher", mid)
     draft.id?.let { info.put("vote_id", it) }
     return JSONObject().put("vote_info", info)

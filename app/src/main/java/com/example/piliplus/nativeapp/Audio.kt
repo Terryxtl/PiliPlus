@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -11,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -24,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -37,15 +41,19 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 // J1 · 音频 (upstream lib/pages/audio): cover and details, progress, play/pause, previous/next,
 // play mode (播完暂停/顺序播放/单个循环/列表循环), speed, the uploader's songs as the queue (tap to play,
-// remove, load more) and the comment area (type 14). Wide windows put the player beside the queue.
+// remove, load more, 排序), 定时关闭, 收藏 and the comment area (type 14). Wide windows put the player
+// beside the queue.
 // Background playback needs AudioPlaybackService in the manifest; until it is declared, the page
 // pauses when the app leaves the foreground, like the video player.
 
@@ -54,6 +62,11 @@ import java.util.Locale
 internal class AudioQueue(start: AudioSong) {
     val uid = start.uid
     val items = mutableStateListOf(start)
+    /** Songs in the order they were loaded; [items] is this list in [order]. */
+    private val source = mutableListOf(start)
+    var order by mutableStateOf(AudioOrder.NORMAL)
+        private set
+    private var seed = 0L
     var index by mutableIntStateOf(0)
         private set
     var loaded by mutableIntStateOf(0)
@@ -76,14 +89,30 @@ internal class AudioQueue(start: AudioSong) {
         val playing = current
         if (loaded == 0 && page.items.any { it.id == playing.id }) {
             val ordered = page.items.distinctBy { it.id }.map { if (it.id == playing.id) playing else it }
-            items.clear()
-            items.addAll(ordered)
-            index = ordered.indexOfFirst { it.id == playing.id }
+            source.clear()
+            source.addAll(ordered)
         } else {
-            items.addAll(page.items.filter { song -> items.none { it.id == song.id } })
+            source.addAll(page.items.distinctBy { it.id }.filter { song -> source.none { it.id == song.id } })
         }
+        arrange(playing)
         loaded++
         more = page.more && page.items.isNotEmpty()
+    }
+
+    private fun arrange(playing: AudioSong) {
+        val arranged = arrangeAudio(source, order, seed)
+        items.clear()
+        items.addAll(arranged)
+        index = arranged.indexOfFirst { it.id == playing.id }.coerceAtLeast(0)
+    }
+
+    /** Shows the queue in [target] order; the playing song keeps playing. 随机 shuffles again each time. */
+    fun reorder(target: AudioOrder) {
+        if (target == order && target != AudioOrder.RANDOM) return
+        val playing = current
+        order = target
+        if (target == AudioOrder.RANDOM) seed = System.nanoTime()
+        arrange(playing)
     }
 
     fun requestMore() {
@@ -100,7 +129,8 @@ internal class AudioQueue(start: AudioSong) {
     /** Removes a song that is not playing. */
     fun remove(target: Int) {
         if (target == index || target !in items.indices) return
-        items.removeAt(target)
+        val song = items.removeAt(target)
+        source.removeAll { it.id == song.id }
         if (target < index) index -= 1
     }
 }
@@ -229,6 +259,51 @@ private fun AudioScreen(start: AudioSong, open: Open, onCurrent: (AudioSong) -> 
         }
     }
 
+    // 定时关闭: page-scoped like upstream's service, which resets when the audio page closes.
+    val activity = LocalActivity.current
+    var sleepMinutes by remember { mutableIntStateOf(0) }
+    var sleepEnd by remember { mutableLongStateOf(0L) }
+    var sleepWait by remember { mutableStateOf(false) }
+    var sleepAction by remember { mutableStateOf(SleepAction.PAUSE) }
+    var sleepWaiting by remember { mutableStateOf(false) }
+    var sleepDialog by remember { mutableStateOf(false) }
+    fun endSleep() {
+        sleepWaiting = false
+        sleepMinutes = 0
+        sleepEnd = 0L
+        when (sleepAction) {
+            SleepAction.PAUSE -> {
+                player.pause()
+                app.note("定时时间已到，已暂停")
+            }
+            SleepAction.EXIT -> activity?.finishAndRemoveTask()
+        }
+    }
+    fun startSleep(minutes: Int) {
+        sleepWaiting = false
+        sleepMinutes = minutes.coerceAtLeast(0)
+        if (sleepMinutes == 0) {
+            sleepEnd = 0L
+            app.note("取消定时关闭")
+        } else {
+            sleepEnd = SystemClock.elapsedRealtime() + sleepMinutes * 60_000L
+            app.note("设置 ${sleepLabel(sleepMinutes)} 后定时关闭")
+        }
+    }
+    LaunchedEffect(sleepEnd) {
+        val end = sleepEnd
+        if (end <= 0L) return@LaunchedEffect
+        delay((end - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        sleepEnd = 0L
+        val now = player.isPlaying
+        when {
+            // 额外等待音频播放完毕: the end of the track finishes it.
+            now && sleepWait -> sleepWaiting = true
+            now || sleepAction == SleepAction.EXIT -> endSleep()
+            else -> sleepMinutes = 0
+        }
+    }
+
     val currentMode by rememberUpdatedState(mode)
     DisposableEffect(player, lifecycle) {
         val session = if (app.prefs.getBoolean("private", false)) null else foregroundSession(app, player)
@@ -254,6 +329,10 @@ private fun AudioScreen(start: AudioSong, open: Open, onCurrent: (AudioSong) -> 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
                 if (playbackState != Player.STATE_ENDED) return
+                if (sleepWaiting) {
+                    endSleep()
+                    return
+                }
                 val next = audioNext(queue.index, queue.items.size, currentMode, manual = false) ?: return
                 if (next == queue.index) {
                     player.seekTo(0)
@@ -299,7 +378,10 @@ private fun AudioScreen(start: AudioSong, open: Open, onCurrent: (AudioSong) -> 
             player.setPlaybackSpeed(it)
         }, previous = if (queue.index > 0) ({ queue.select(queue.index - 1) }) else null,
             next = audioNext(queue.index, queue.items.size, mode, manual = true)?.let { target -> { queue.select(target) } })
+        AudioTools(queue, current, sleepMinutes, { sleepDialog = true }, open)
     }
+    if (sleepDialog) SleepTimerDialog(sleepMinutes, sleepWait, sleepAction, { startSleep(it) }, { sleepWait = it },
+        { sleepAction = it }) { sleepDialog = false }
 
     val tabs = if (layout.twoPane) listOf("播放列表", "评论") else listOf("播放列表", "简介", "评论")
     var tab by rememberSaveable { mutableStateOf("播放列表") }
@@ -428,6 +510,122 @@ private fun AudioControls(
             }
         }
     }
+}
+
+/** 排序, 定时关闭 and 收藏 under the transport controls. */
+@Composable
+private fun AudioTools(queue: AudioQueue, song: AudioSong, sleepMinutes: Int, sleep: () -> Unit, open: Open) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+        var orders by remember { mutableStateOf(false) }
+        Box {
+            TextButton({ orders = true }) { Text("排序 · ${queue.order.label}") }
+            DropdownMenu(orders, { orders = false }) {
+                AudioOrder.entries.forEach {
+                    DropdownMenuItem({ Text(it.label) }, {
+                        orders = false
+                        queue.reorder(it)
+                    }, trailingIcon = { if (it == queue.order) Text("✓") })
+                }
+            }
+        }
+        TextButton(sleep) { Text(if (sleepMinutes > 0) "定时 ${sleepLabel(sleepMinutes)}" else "定时关闭") }
+        AudioFavButton(song, open)
+    }
+}
+
+/** Upstream's 定时关闭 sheet: preset and custom times, 额外等待音频播放完毕, and what happens at the end. */
+@Composable
+private fun SleepTimerDialog(minutes: Int, wait: Boolean, action: SleepAction, choose: (Int) -> Unit,
+                             setWait: (Boolean) -> Unit, setAction: (SleepAction) -> Unit, dismiss: () -> Unit) {
+    var hours by remember { mutableStateOf("") }
+    var mins by remember { mutableStateOf("") }
+    AlertDialog(dismiss, title = { Text("定时关闭") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            sleepChoices(minutes).forEach { choice ->
+                ListItem({ Text(sleepLabel(choice)) }, Modifier.clickable { choose(choice); dismiss() },
+                    trailingContent = { if (choice == minutes) Text("✓", color = MaterialTheme.colorScheme.primary) })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(hours, { hours = it.filter(Char::isDigit).take(2) }, Modifier.weight(1f),
+                    label = { Text("小时") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                OutlinedTextField(mins, { mins = it.filter(Char::isDigit).take(2) }, Modifier.weight(1f).padding(start = 8.dp),
+                    label = { Text("分钟") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            }
+            val custom = (hours.toIntOrNull() ?: 0) * 60 + (mins.toIntOrNull() ?: 0)
+            TextButton({ choose(custom); dismiss() }, enabled = hours.isNotEmpty() || mins.isNotEmpty()) { Text("自定义") }
+            Row(Modifier.fillMaxWidth().clickable { setWait(!wait) }, verticalAlignment = Alignment.CenterVertically) {
+                Text("额外等待音频播放完毕", Modifier.weight(1f))
+                Switch(wait, setWait)
+            }
+            Text("倒计时结束：", Modifier.padding(top = 8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SleepAction.entries.forEach { FilterChip(action == it, { setAction(it) }, { Text(it.label) }) }
+            }
+        }
+    }, confirmButton = { TextButton(dismiss) { Text("关闭") } })
+}
+
+/** 收藏 the 音频 to online folders. Signed out it says 请先登录; the folder choice is sent on 保存. */
+@Composable
+private fun AudioFavButton(song: AudioSong, open: Open) {
+    val active = signedIn()
+    var dialog by remember(song.id) { mutableStateOf(false) }
+    var saved by remember(song.id) { mutableStateOf(false) }
+    TextButton({ dialog = true }) { Text(if (saved) "已收藏" else "收藏") }
+    if (!dialog) return
+    if (active == null) LoginNeeded("收藏", { dialog = false }, open)
+    else key(active, song.id) { AudioFavDialog(active, song, { dialog = false }) { saved = it } }
+}
+
+@Composable
+private fun AudioFavDialog(active: Active, song: AudioSong, dismiss: () -> Unit, changed: (Boolean) -> Unit) {
+    val app = LocalApp.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var original by remember { mutableStateOf<Set<Long>?>(null) }
+    var checked by remember { mutableStateOf(emptySet<Long>()) }
+    AlertDialog({ if (!busy) dismiss() }, title = { Text("选择收藏夹") }, text = {
+        Column {
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Load(song.id, { app.accounts.scoped(active) { audioFolders(it, song.id) } }) { folders ->
+                LaunchedEffect(folders) {
+                    val ids = folders.filter { it.selected }.map { it.id }.toSet()
+                    original = ids
+                    checked = ids
+                    changed(ids.isNotEmpty())
+                }
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    if (folders.isEmpty()) item { Text("暂无可用收藏夹") }
+                    items(folders.size) { i ->
+                        val folder = folders[i]
+                        val on = folder.id in checked
+                        ListItem({ Text(folder.title) }, Modifier.clickable(!busy && original != null) {
+                            checked = if (on) checked - folder.id else checked + folder.id
+                        }, leadingContent = { Checkbox(on, null) })
+                    }
+                }
+            }
+        }
+    }, dismissButton = { TextButton(dismiss, enabled = !busy) { Text("取消") } },
+        confirmButton = {
+            TextButton({
+                busy = true
+                val before = original.orEmpty()
+                val after = checked
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { app.accounts.scoped(active) { changeAudioFolders(it, song.id, after - before, before - after) } }
+                    }
+                    busy = false
+                    result.onSuccess {
+                        changed(after.isNotEmpty())
+                        app.note("操作成功")
+                        dismiss()
+                    }.onFailure { error = it.readable() + "，请重新打开确认状态" }
+                }
+            }, enabled = original != null && checked != original && !busy && error == null) { Text("保存") }
+        })
 }
 
 @Composable

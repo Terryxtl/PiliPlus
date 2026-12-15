@@ -29,6 +29,8 @@ internal data class Article(
     val words: Long, val banner: String, val blocks: List<Block>,
     /** The 文集 this article belongs to, or 0. */
     val listId: Long = 0, val listName: String = "",
+    /** The article's dynamic, which upstream likes through; empty when the service gave none. */
+    val dynId: String = "",
 ) {
     val url get() = "https://www.bilibili.com/read/cv$id"
 }
@@ -107,7 +109,53 @@ internal fun parseArticle(data: JSONObject, cvid: Long): Article {
         data.optLong("publish_time").takeIf { it > 0 } ?: data.optLong("ctime"),
         stats.optLong("view"), stats.optLong("like"), stats.optLong("reply"), stats.optLong("favorite"),
         data.optLong("words"), articleImage(data.str("banner_url")).orEmpty(), blocks,
-        list?.optLong("id")?.takeIf { it > 0 } ?: 0L, list?.str("name")?.decodeEntities().orEmpty())
+        list?.optLong("id")?.takeIf { it > 0 } ?: 0L, list?.str("name")?.decodeEntities().orEmpty(),
+        data.str("dyn_id_str").takeIf { it.isNotEmpty() && it.all(Char::isDigit) }.orEmpty())
+}
+
+// ---- 点赞与收藏 (upstream lib/pages/article/controller.dart onLike, onFav) ----
+
+/** The account's state on an article from /x/article/viewinfo. Counts are -1 when the service gave none. */
+internal data class ArticleState(val liked: Boolean, val favorite: Boolean, val likes: Long, val favorites: Long)
+
+internal fun parseArticleState(data: JSONObject): ArticleState {
+    val stats = data.obj("stats")
+    fun count(key: String) = if (stats.has(key) && !stats.isNull(key)) stats.optLong(key, -1) else -1
+    return ArticleState(data.optInt("like") == 1 || data.optBoolean("like"), data.optBoolean("favorite"),
+        count("like"), count("favorite"))
+}
+
+private fun wbiParams(params: Map<String, Any>, webKey: String): Map<String, Any> {
+    if (webKey.length < 59) return params
+    return signedQuery(params, webKey, System.currentTimeMillis() / 1000).split('&').associate {
+        val pair = it.split('=', limit = 2)
+        java.net.URLDecoder.decode(pair[0], "UTF-8") to java.net.URLDecoder.decode(pair.getOrElse(1) { "" }, "UTF-8")
+    }
+}
+
+/** Like and favourite state, read with the account; WBI-signed with the profile's key, as upstream. */
+internal fun AccountApi.articleState(session: Session, cvid: Long, webKey: String = ""): ArticleState {
+    require(cvid > 0)
+    return parseArticleState(signed("/x/article/viewinfo", session, wbiParams(mapOf("id" to cvid, "mobi_app" to "pc",
+        "from" to "web", "gaia_source" to "main_web"), webKey)))
+}
+
+/**
+ * Likes the article ([like] true) or cancels. Upstream thumbs the article's dynamic; without one,
+ * the article's own web like (/x/article/like, type 1 like, 2 cancel) is used.
+ */
+internal fun AccountApi.likeArticle(session: Session, cvid: Long, dynId: String, like: Boolean) {
+    require(cvid > 0)
+    if (dynId.isNotEmpty() && dynId.all(Char::isDigit)) {
+        signedJson("/x/dynamic/feed/dyn/thumb", session, JSONObject().put("dyn_id_str", dynId)
+            .put("up", if (like) 1 else 2).put("spmid", "333.1365.0.0"))
+    } else signedRoot("/x/article/like", session, form = mapOf("id" to cvid, "type" to if (like) 1 else 2))
+}
+
+/** Adds the article to the account's 收藏 ([add] true) or removes it. */
+internal fun AccountApi.favArticle(session: Session, cvid: Long, add: Boolean) {
+    require(cvid > 0)
+    signedRoot(if (add) "/x/article/favorites/add" else "/x/article/favorites/del", session, form = mapOf("id" to cvid))
 }
 
 internal fun parseArticleList(data: JSONObject, id: Long): ArticleList {

@@ -1,12 +1,15 @@
 package com.example.piliplus.nativeapp
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -157,6 +160,107 @@ internal fun PayCoinsDialog(aid: Long, open: Open, copyright: Int? = null, dismi
                     }
                 }, enabled = allowed && !busy) { Text("确定") }
             })
+    }
+}
+
+// ---- 点赞与一键三连 ----
+
+/** 请先登录 with a way to the login page, for actions that need an account. */
+@Composable
+internal fun LoginNeeded(title: String, dismiss: () -> Unit, open: Open) {
+    AlertDialog(dismiss, title = { Text(title) }, text = { Text("请先登录") },
+        dismissButton = { TextButton(dismiss) { Text("取消") } },
+        confirmButton = { TextButton({ dismiss(); open("login") }) { Text("去登录") } })
+}
+
+/** Chip text: 点赞 / 已点赞 with the count when known. */
+internal fun likeLabel(liked: Boolean, count: Long?): String =
+    (if (liked) "已点赞" else "点赞") + (count?.takeIf { it > 0 }?.let { " " + countText(it) } ?: "")
+
+/**
+ * A chip-styled toggle that also takes a long press, for 点赞 with upstream's long-press 三连.
+ * [longClick] null leaves the long press out.
+ */
+@Composable
+internal fun LikeChip(label: String, on: Boolean, enabled: Boolean, click: () -> Unit, longClick: (() -> Unit)? = null,
+                      longClickLabel: String? = null) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(8.dp)
+    Box(Modifier.padding(vertical = 8.dp).heightIn(min = 32.dp).clip(shape)
+        .then(if (on) Modifier.background(colors.secondaryContainer) else Modifier.border(1.dp, colors.outlineVariant, shape))
+        .combinedClickable(enabled = enabled, onLongClickLabel = longClickLabel, onLongClick = longClick, onClick = click)
+        .padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+        Text(label, color = if (!enabled) colors.outline else if (on) colors.onSecondaryContainer else colors.onSurfaceVariant,
+            style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+/**
+ * 点赞 for the 简介 tab: a tap likes or cancels at once (a like can be taken back), a long press asks
+ * to 一键三连, which spends two coins, so it waits for 三连 in a confirmation. The account's state is read
+ * when the chip appears; nothing is sent until the chip is used. Signed out it says 请先登录.
+ * [likes] is the public count, null when unknown.
+ */
+@Composable
+internal fun VideoLikeButton(aid: Long, likes: Long?, open: Open) {
+    val app = LocalApp.current
+    val active = signedIn()
+    if (active == null) {
+        var login by remember(aid) { mutableStateOf(false) }
+        LikeChip(likeLabel(false, likes), false, true, { login = true }, { login = true }, "一键三连")
+        if (login) LoginNeeded("点赞", { login = false }, open)
+        return
+    }
+    key(active, aid) {
+        val scope = rememberCoroutineScope()
+        var relation by remember { mutableStateOf<VideoRelation?>(null) }
+        var delta by remember { mutableIntStateOf(0) }
+        var busy by remember { mutableStateOf(false) }
+        var triple by remember { mutableStateOf(false) }
+        val outcome = remember { arrayOfNulls<TripleResult>(1) }
+        LaunchedEffect(Unit) {
+            relation = try {
+                withContext(Dispatchers.IO) { app.accounts.scoped(active) { videoRelation(it, aid) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Upstream starts from not liked when the state cannot be read.
+                VideoRelation(liked = false, coins = 0, favorite = false, seasonFav = false)
+            }
+        }
+        val state = relation
+        val liked = state?.liked == true
+        val count = likes?.let { (it + delta).coerceAtLeast(if (liked) 1 else 0) }
+        LikeChip(likeLabel(liked, count), liked, state != null && !busy, click = {
+            val target = !liked
+            busy = true
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { app.accounts.scoped(active) { likeVideo(it, aid, target) } }
+                }
+                busy = false
+                result.onSuccess {
+                    relation = relation?.copy(liked = target)
+                    delta += if (target) 1 else -1
+                    app.note(if (target) "点赞成功" else "取消赞")
+                }.onFailure { app.note(it.likeReadable()) }
+            }
+        }, longClick = {
+            val current = relation
+            if (current != null && current.liked && current.coins > 0 && current.favorite) app.note("已三连")
+            else triple = true
+        }, longClickLabel = "一键三连")
+        if (triple) ConfirmWrite("一键三连？", "将为这个视频点赞、投出 2 枚硬币并收藏到默认收藏夹", "三连", { triple = false }, {
+            outcome[0] = app.accounts.scoped(active) { tripleVideo(it, aid) }
+        }, {
+            triple = false
+            val result = outcome[0] ?: return@ConfirmWrite
+            val before = relation ?: VideoRelation(liked = false, coins = 0, favorite = false, seasonFav = false)
+            if (result.like && !before.liked) delta += 1
+            val coins = if (result.coin && before.coins == 0) 2 else before.coins
+            relation = before.copy(liked = before.liked || result.like, coins = coins, favorite = before.favorite || result.fav)
+            app.note(if (coins == 0) "投币失败" else "三连成功")
+        })
     }
 }
 

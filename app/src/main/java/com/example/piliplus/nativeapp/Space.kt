@@ -25,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -34,8 +36,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-// The original five tabs keep their positions; G5 tabs follow (the chip row scrolls).
-private val SpaceTabs = listOf("投稿", "动态", "合集", "收藏", "资料", "专栏", "图文", "追番", "投币", "点赞")
+// 主页 comes first as upstream; the original tabs follow in their order, then the G5 tabs (the chip row scrolls).
+private val SpaceTabs = listOf("主页", "投稿", "动态", "合集", "收藏", "资料", "专栏", "图文", "追番", "投币", "点赞")
+
+private const val TAB_VIDEOS = 1
+private const val TAB_FOLDERS = 4
+private const val TAB_OPUS = 7
+private const val TAB_SEASONS = 8
+private const val TAB_COINS = 9
+private const val TAB_LIKES = 10
 
 // Falls back to the name on the first public post, as the space page did before the card existed.
 private suspend fun loadSpaceCard(app: PiliApp, mid: String): SpaceCard = try {
@@ -63,6 +72,8 @@ fun Member(mid: String, open: Open, back: () -> Unit) {
     }
     Column {
         Heading("UID $mid", back) {
+            // Upstream's follow button reads 编辑资料 on the user's own space.
+            if (active != null && uid == active.profile.mid) TextButton({ open("editProfile") }) { Text("编辑资料") }
             if (!searching) IconButton({ searching = true }) { Icon(Icons.Default.Search, "搜索空间") }
             IconButton({ app.external("https://space.bilibili.com/$mid") }) { Icon(Icons.Default.Person, "网页空间") }
             if (uid != null) SpaceExtrasMenu(uid, open)
@@ -79,7 +90,7 @@ fun Member(mid: String, open: Open, back: () -> Unit) {
                     if (searching) SpaceSearch(mid, card, open) { searching = false }
                     else {
                         Choices(SpaceTabs, tab) { tab = it }
-                        SpaceTab(tab, mid, card, open)
+                        SpaceTab(tab, mid, card, open) { tab = it }
                     }
                 }
             }
@@ -88,7 +99,7 @@ fun Member(mid: String, open: Open, back: () -> Unit) {
                 header(false)
                 Choices(SpaceTabs, tab) { tab = it }
             } }
-            SpaceTab(tab, mid, card, open)
+            SpaceTab(tab, mid, card, open) { tab = it }
         }
     }
 }
@@ -134,18 +145,83 @@ private fun SpaceHeader(mid: String, card: SpaceCard?, wide: Boolean) {
 }
 
 @Composable
-private fun SpaceTab(tab: Int, mid: String, card: SpaceCard?, open: Open) {
+private fun SpaceTab(tab: Int, mid: String, card: SpaceCard?, open: Open, select: (Int) -> Unit) {
     when (tab) {
-        0 -> SpaceVideos(mid, open)
-        1 -> SpacePosts(mid, open)
-        2 -> SpaceCollectionsTab(mid, open)
-        3 -> SpaceFoldersTab(mid, open)
-        4 -> SpaceProfile(mid, card)
-        5 -> SpaceArticlesTab(mid, open)
-        6 -> SpaceOpusTab(mid, card, open)
-        7 -> SpaceSeasonsTab(mid, open)
-        8 -> SpaceArcsTab(mid, open, coins = true)
+        0 -> SpaceHomeTab(mid, open, select)
+        TAB_VIDEOS -> SpaceVideos(mid, open)
+        2 -> SpaceDynamicsTab(mid, card, open)
+        3 -> SpaceCollectionsTab(mid, open)
+        TAB_FOLDERS -> SpaceFoldersTab(mid, open)
+        5 -> SpaceProfile(mid, card)
+        6 -> SpaceArticlesTab(mid, open)
+        TAB_OPUS -> SpaceOpusTab(mid, card, open)
+        TAB_SEASONS -> SpaceSeasonsTab(mid, open)
+        TAB_COINS -> SpaceArcsTab(mid, open, coins = true)
         else -> SpaceArcsTab(mid, open, coins = false)
+    }
+}
+
+/**
+ * 主页 (upstream member_home): a preview of each list the user has, with 查看更多 switching to its tab
+ * (or opening the 音频 / 漫画 page).
+ */
+@Composable
+private fun SpaceHomeTab(mid: String, open: Open, select: (Int) -> Unit) {
+    val app = LocalApp.current
+    val wide = rememberWindowLayout().width != WidthClass.COMPACT
+    Load(mid, { app.api.guest { spaceHome(mid) } }) { home ->
+        ContentWidth {
+            LazyColumn(Modifier.fillMaxSize()) {
+                if (home.sections.isEmpty()) item(key = "empty") { Text("主页暂无内容", Modifier.padding(20.dp)) }
+                home.sections.forEach { section ->
+                    item(key = "head:${section.key}") {
+                        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(section.title, style = MaterialTheme.typography.titleSmall)
+                            Text(" ${section.count}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            TextButton({
+                                when (section.key) {
+                                    "videos" -> select(TAB_VIDEOS)
+                                    "favorites" -> select(TAB_FOLDERS)
+                                    "coins" -> select(TAB_COINS)
+                                    "likes" -> select(TAB_LIKES)
+                                    "opus" -> select(TAB_OPUS)
+                                    "seasons" -> select(TAB_SEASONS)
+                                    "audio" -> open("spaceExtra:audio:$mid")
+                                    else -> open("spaceExtra:comic:$mid")
+                                }
+                            }, Modifier.semantics { contentDescription = "查看更多${section.title}" }) { Text("查看更多") }
+                        }
+                    }
+                    when (section.key) {
+                        "videos", "coins", "likes", "seasons" -> {
+                            val columns = if (section.key == "seasons") 3 else 2
+                            val shown = when (section.key) {
+                                "videos" -> if (wide) 8 else 4
+                                "seasons" -> if (wide) 6 else 3
+                                else -> if (wide) 4 else 2
+                            }
+                            section.items.take(shown).chunked(if (wide) columns * 2 else columns).forEachIndexed { row, chunk ->
+                                item(key = "row:${section.key}:$row") {
+                                    Row(Modifier.fillMaxWidth().padding(horizontal = 7.dp)) {
+                                        chunk.forEach { entry -> Box(Modifier.weight(1f)) { Cover(entry, open) } }
+                                        repeat((if (wide) columns * 2 else columns) - chunk.size) { Spacer(Modifier.weight(1f)) }
+                                    }
+                                }
+                            }
+                        }
+                        "favorites" -> item(key = "row:favorites") {
+                            val folder = section.items.first()
+                            CoverLine(folder.title, folder.image, folder.info) { select(TAB_FOLDERS) }
+                        }
+                        // Upstream shows one 图文, and one 音频 or 漫画 (three on wide windows).
+                        else -> items(section.items.take(if (wide && section.key != "opus") 3 else 1),
+                            key = { "item:${section.key}:${it.id}" }) { EntryLine(it, open) }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -161,45 +237,90 @@ private fun SpaceVideos(mid: String, open: Open) {
     }
 }
 
-// Same behaviour as the 动态 tab's Posts in Personal.kt: the first page of public posts with a refresh button.
+/**
+ * 动态 (upstream member_dynamics): every page of the user's dynamics as full cards with 点赞, the pinned one
+ * marked 置顶, and a search box for 空间动态搜索. On the user's own space each card can be pinned or unpinned.
+ */
 @Composable
-private fun SpacePosts(mid: String, open: Open) {
-    val api = LocalApp.current.api
-    var revision by remember { mutableIntStateOf(0) }
-    Load(mid to revision, { api.posts(mid) }) {
+private fun SpaceDynamicsTab(mid: String, card: SpaceCard?, open: Open) {
+    val app = LocalApp.current
+    val active = signedIn()
+    val uid = mid.toLongOrNull() ?: return
+    val keyboard = LocalSoftwareKeyboardController.current
+    var input by rememberSaveable(mid) { mutableStateOf("") }
+    var term by rememberSaveable(mid) { mutableStateOf("") }
+    fun submit() {
+        val text = input.trim()
+        keyboard?.hide()
+        input = text
+        term = text
+    }
+    Column {
         ContentWidth {
-            LazyColumn {
-                item { TextButton({ revision++ }) { Text("刷新") } }
-                if (it.isEmpty()) item { Text("暂无公开动态", Modifier.padding(16.dp)) }
-                items(it) { entry -> EntryLine(entry, open) }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                val who = card?.name?.takeUnless { it.startsWith("UID ") }
+                OutlinedTextField(input, { input = it.take(100) }, Modifier.weight(1f).semantics { contentDescription = "搜索空间动态" },
+                    placeholder = { Text(if (who != null) "搜索 $who 的动态" else "搜索动态", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    singleLine = true, shape = RoundedCornerShape(28.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { submit() }),
+                    trailingIcon = { if (input.isNotEmpty()) IconButton({ input = ""; term = "" }) {
+                        Icon(Icons.Default.Clear, "清空动态搜索")
+                    } })
+                TextButton({ submit() }) { Text("搜索") }
+            }
+        }
+        val query = term
+        if (query.isNotEmpty()) {
+            BackHandler { input = ""; term = "" }
+            SpacePaged(listOf("dynSearch", mid, query), open, rows = true, empty = "没有找到相关动态") { page, offset ->
+                app.api.guest { spaceSearchDynamics(mid, query, page, offset) }
+            }
+        } else {
+            val pinMenu: (@Composable (DynamicPost, () -> Unit) -> Unit)? = active?.takeIf { it.profile.mid == uid }?.let { owner ->
+                @Composable { post: DynamicPost, reload: () -> Unit -> SpacePinAction(owner, post, reload) }
+            }
+            DynamicFeedList(listOf("spaceDynamics", mid, active), "暂无公开动态", open, active, menu = pinMenu) { offset ->
+                if (active != null) app.accounts.scoped(active) { spaceDynamics(it, uid, offset) }
+                else app.api.guest { spaceDynamics(uid, offset) }
             }
         }
     }
 }
 
+/** The owner's 置顶 / 取消置顶 for one card, behind a confirmation; [reload] reads the feed again afterwards. */
+@Composable
+private fun SpacePinAction(active: Active, post: DynamicPost, reload: () -> Unit) {
+    val app = LocalApp.current
+    var shown by remember(post.id) { mutableStateOf(false) }
+    var ask by remember(post.id) { mutableStateOf(false) }
+    Box {
+        IconButton({ shown = true }) { Icon(Icons.Default.MoreVert, "动态操作") }
+        DropdownMenu(shown, { shown = false }) {
+            DropdownMenuItem({ Text(if (post.pinned) "取消置顶" else "置顶") }, { shown = false; ask = true })
+        }
+    }
+    if (ask) {
+        val pin = !post.pinned
+        ConfirmWrite(if (pin) "置顶这条动态？" else "取消置顶？", post.shareTitle, "确定", { ask = false },
+            { app.accounts.scoped(active) { pinDynamic(it, post.id, pin) } }, { ask = false; reload() })
+    }
+}
+
+// 合集 / 系列 open their own page, as upstream pushes a page with the collection's videos.
 @Composable
 private fun SpaceCollectionsTab(mid: String, open: Open) {
     val api = LocalApp.current.api
-    val cell = feedCell(rememberWindowLayout())
-    var chosen by rememberSaveable { mutableStateOf("") }
-    var chosenName by rememberSaveable { mutableStateOf("") }
-    val current = chosen.substringAfter(':').toLongOrNull()?.let {
-        SpaceCollection(it, chosen.startsWith("series:"), chosenName)
-    }
-    BackHandler(current != null) { chosen = "" }
-    if (current == null) ContentWidth {
+    val uid = mid.toLongOrNull() ?: return
+    ContentWidth {
         PagedList<SpaceCollection>("collections:$mid", { page -> api.guest { spaceCollections(mid, page) }.let { it.items to it.more } },
             { it.key }, "暂无公开合集或系列") { item ->
             CoverLine(item.name, item.cover,
                 listOf((if (item.series) "系列" else "合集") + " · ${item.total} 个视频", item.description)
                     .filter { it.isNotBlank() }.joinToString("\n")) {
-                chosenName = item.name
-                chosen = item.key
+                open(spaceCollectionRoute(uid, item, withName = true))
             }
         }
-    } else Column {
-        SubHeading(current.name, "返回合集列表") { chosen = "" }
-        Feed(current.key, open, cell = cell) { page -> api.guest { spaceCollectionVideos(mid, current, page) } }
     }
 }
 

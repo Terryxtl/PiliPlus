@@ -209,3 +209,24 @@ internal fun AccountApi.setUserTags(session: Session, mid: Long, tags: Set<Long>
     signedRoot("/x/relation/tags/addUsers", session, mapOf("x-bili-device-req-json" to WEB_DEVICE),
         form = mapOf("fids" to mid, "tagids" to if (tags.isEmpty()) "0" else tags.sorted().joinToString(",")))
 }
+
+// ---- follow_search (batch 6) ----
+
+/** WBI-signs [params] with the profile's key, as upstream MemberHttp.getfollowSearch; unsigned without a key. */
+private fun relationWbi(params: Map<String, Any>, key: String): Map<String, Any> {
+    if (key.length < 59) return params
+    return signedQuery(params, key, System.currentTimeMillis() / 1000).split('&').associate {
+        val pair = it.split('=', limit = 2)
+        java.net.URLDecoder.decode(pair[0], "UTF-8") to java.net.URLDecoder.decode(pair.getOrElse(1) { "" }, "UTF-8")
+    }
+}
+
+/** 站内关注搜索: users [mid] follows whose name matches [name]. */
+internal fun AccountApi.followSearch(session: Session, mid: Long, name: String, page: Int, webKey: String = ""): RelationPage {
+    validUser(mid)
+    val value = name.trim()
+    require(value.isNotEmpty()) { "请输入关键词" }
+    val params = mapOf<String, Any>("vmid" to mid, "pn" to page, "ps" to RELATION_PAGE_SIZE, "order" to "desc",
+        "order_type" to "attention", "gaia_source" to "main_web", "name" to value, "web_location" to "333.999")
+    return parseRelationPage(signed("/x/relation/followings/search", session, relationWbi(params, webKey)), page)
+}

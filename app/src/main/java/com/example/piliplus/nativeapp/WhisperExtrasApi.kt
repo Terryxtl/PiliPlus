@@ -1,9 +1,17 @@
 package com.example.piliplus.nativeapp
 
+import okhttp3.CookieJar
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.net.URLDecoder
 import java.text.DateFormat
 import java.util.Date
+import java.util.concurrent.TimeUnit
 
 // Private-message extras (H4): upstream lib/pages whisper_settings, whisper_link_setting and
 // whisper_secondary. Upstream reads most of these through the app gRPC gateway, which needs an app
@@ -25,9 +33,11 @@ internal enum class WhisperFoldedKind(val key: String, val title: String, val se
     }
 }
 
+/** [muted] is null when the 免打扰 setting was not read. */
 internal data class WhisperThread(
     val talker: Long, val group: Boolean, val name: String, val face: String,
     val preview: String, val time: String, val unread: Int, val pinned: Boolean,
+    val muted: Boolean? = null,
 )
 internal class WhisperThreads(val rows: List<WhisperThread>, val next: Long?)
 
@@ -89,6 +99,7 @@ private fun whisperPreview(last: JSONObject?): String {
             .ifBlank { "［消息］" }
         2 -> "［图片］"
         5 -> "［撤回消息］"
+        7 -> "［分享］"
         else -> "［暂不支持的消息类型］"
     }
 }
@@ -126,6 +137,10 @@ internal fun parseWhisperSessionSs(data: JSONObject) = WhisperSessionSs(
 /** get_msg_dnd: the setting for [talker], or null when the server did not list it. */
 internal fun parseWhisperMuted(data: JSONObject, talker: Long): Boolean? =
     data.list("uid_settings").firstOrNull { it.optLong("id") == talker }?.let { it.optInt("setting") == 1 }
+
+/** get_msg_dnd for several users: talker → muted. */
+internal fun parseWhisperMutedAll(data: JSONObject): Map<Long, Boolean> =
+    data.list("uid_settings").filter { it.optLong("id") > 0 }.associate { it.optLong("id") to (it.optInt("setting") == 1) }
 
 internal fun parseWhisperPrefs(data: JSONObject) = WhisperPrefs(
     if (data.has("show_unfollowed_msg")) data.optInt("show_unfollowed_msg") == 1 else null)
@@ -201,4 +216,211 @@ internal fun AccountApi.whisperPrefs(session: Session): WhisperPrefs = parseWhis
 internal fun AccountApi.setWhisperShowUnfollowed(session: Session, show: Boolean) {
     signed("/link_setting/v1/link_setting/set", session, form = WEB_CLIENT +
         mapOf("show_unfollowed_msg" to if (show) 1 else 0, "csrf_token" to session.csrf), host = WHISPER_VC)
+}
+
+// ---- whisper (私信会话列表): names, 免打扰, 置顶 and 删除 ----
+
+/**
+ * One page of the account's one-to-one conversations, with names and avatars from user_infos and the
+ * 免打扰 settings when those answer. Group and folded entries are left out, as the message centre did.
+ */
+internal fun AccountApi.whisperHome(session: Session, key: String, endTs: Long?): WhisperThreads {
+    val params: Map<String, Any> = WEB_CLIENT + mapOf<String, Any>("session_type" to 1, "group_fold" to 1,
+        "unfollow_fold" to 0, "sort_rule" to 2, "size" to 20, "web_location" to "333.1296") +
+        (if (endTs != null) mapOf<String, Any>("end_ts" to endTs) else emptyMap<String, Any>())
+    val data = signed("/session_svr/v1/session_svr/get_sessions", session, whisperWbi(params, key), host = WHISPER_VC)
+    val first = parseWhisperThreads(data, session.mid)
+    val users = first.rows.filter { !it.group }.map { it.talker }
+    if (users.isEmpty()) return WhisperThreads(emptyList(), first.next)
+    val failed = IntArray(1)
+    val names = whisperPart(failed) { whisperUsers(session, users) }.orEmpty()
+    val muted = whisperPart(failed) {
+        parseWhisperMutedAll(signed("/link_setting/v1/link_setting/get_msg_dnd", session,
+            WEB_CLIENT + mapOf("own_uid" to session.mid, "uids_str" to users.joinToString(",")), host = WHISPER_VC))
+    }
+    val rows = parseWhisperThreads(data, session.mid, names).rows.filter { !it.group }
+        .map { if (muted == null) it else it.copy(muted = muted[it.talker] ?: false) }
+    return WhisperThreads(rows, first.next)
+}
+
+/** Upstream MsgHttp.removeMsg: deletes the conversation from the list. Only call after the user confirmed. */
+internal fun AccountApi.removeWhisper(session: Session, key: String, talker: Long) {
+    require(talker > 0 && talker != session.mid)
+    // The gateway appends csrf itself; it is part of the signed fields, so drop the copy.
+    val fields = whisperWbi(WEB_CLIENT + mapOf("talker_id" to talker, "session_type" to 1,
+        "csrf_token" to session.csrf, "csrf" to session.csrf), key) - "csrf"
+    signed("/session_svr/v1/session_svr/remove_session", session, form = fields, host = WHISPER_VC)
+}
+
+/** Moves a pinned conversation to the top, as upstream onSetTop does, and updates the flags in place. */
+internal fun List<WhisperThread>.afterPin(talker: Long, pinned: Boolean): List<WhisperThread> {
+    val index = indexOfFirst { !it.group && it.talker == talker }
+    if (index < 0) return this
+    val changed = this[index].copy(pinned = pinned)
+    val rest = filterIndexed { i, _ -> i != index }
+    return if (pinned) listOf(changed) + rest else take(index) + changed + drop(index + 1)
+}
+
+// ---- whisper_detail (私信详情): messages, read ack, send, image, recall ----
+
+internal data class WhisperImage(val url: String, val width: Int, val height: Int)
+
+/** [key] is the msg_key a recall names ("" when absent). */
+internal data class WhisperMessage(
+    val seq: Long, val key: String, val mine: Boolean, val type: Int, val text: String,
+    val image: WhisperImage?, val recalled: Boolean, val time: String,
+) {
+    /** Upstream offers 撤回 on the account's own messages. */
+    val canRecall get() = mine && !recalled && key.isNotEmpty() && type != 18
+}
+
+/** [next] is the end_seqno of the older page, [ack] the seqno the read ack names (null: send none). */
+internal class WhisperChatPage(val rows: List<WhisperMessage>, val next: Long?, val ack: Long?)
+
+internal const val PM_IMAGE = 2
+internal const val PM_RECALL = 5
+private const val PM_TIP = 18
+
+private val msgKeyPattern = Regex("[1-9][0-9]{0,19}")
+
+private fun JSONObject.whisperContent(): JSONObject? = runCatching { JSONObject(str("content")) }.getOrNull()
+
+/** Parses fetch_session_msgs. Messages of other conversations, without a seqno, or recall markers are dropped. */
+internal fun parseWhisperChat(data: JSONObject, me: Long, peer: Long): WhisperChatPage {
+    val raw = data.list("messages")
+    val rows = raw.mapNotNull {
+        val seq = it.optLong("msg_seqno")
+        val from = it.optLong("sender_uid")
+        val to = it.optLong("receiver_id")
+        if (seq <= 0 || it.optInt("receiver_type", 1) != 1) return@mapNotNull null
+        if (!(from == me && to == peer || from == peer && to == me)) return@mapNotNull null
+        val type = it.optInt("msg_type")
+        if (type == PM_RECALL) return@mapNotNull null
+        val content = it.whisperContent()
+        var image: WhisperImage? = null
+        val text = when (type) {
+            PM_TEXT -> content?.str("content").orEmpty().ifEmpty { "［消息］" }
+            PM_IMAGE -> {
+                val url = content?.str("url").orEmpty().https()
+                if (url.isNotEmpty()) image = WhisperImage(url, content!!.optInt("width"), content.optInt("height"))
+                "［图片］"
+            }
+            PM_SHARE -> "［分享］" + content?.str("title").orEmpty()
+            PM_TIP -> content?.optJSONArray("content").objects().joinToString("") { part -> part.str("text") }
+                .ifBlank { "［提示］" }
+            else -> "［暂不支持的消息类型］"
+        }
+        val key = it.str("msg_key").takeIf { k -> msgKeyPattern.matches(k) }.orEmpty()
+        WhisperMessage(seq, key, from == me, type, text, image, it.optInt("msg_status") == 1,
+            whisperStamp(it.optLong("timestamp")))
+    }.distinctBy { it.seq }.sortedByDescending { it.seq }
+    val oldest = raw.map { it.optLong("msg_seqno") }.filter { it > 0 }.minOrNull()
+    val next = if (data.optInt("has_more") == 1 && oldest != null && oldest > 1) oldest else null
+    // Upstream sends no ack when the page is only the "最多发送1条消息" tip.
+    val ack = rows.maxOfOrNull { it.seq }?.takeIf { !(rows.size == 1 && rows[0].type == PM_TIP) }
+    return WhisperChatPage(rows, next, ack)
+}
+
+internal fun AccountApi.whisperChat(session: Session, key: String, talker: Long, endSeqno: Long?): WhisperChatPage {
+    require(talker > 0 && talker != session.mid)
+    val params: Map<String, Any> = WEB_CLIENT + mapOf<String, Any>("talker_id" to talker, "session_type" to 1,
+        "size" to 20, "sender_device_id" to 1, "web_location" to "333.1296") +
+        (if (endSeqno != null) mapOf<String, Any>("end_seqno" to endSeqno) else emptyMap<String, Any>())
+    val data = signed("/svr_sync/v1/svr_sync/fetch_session_msgs", session, whisperWbi(params, key), host = WHISPER_VC)
+    return parseWhisperChat(data, session.mid, talker)
+}
+
+/** Upstream MsgHttp.ackSessionMsg (消息标记已读), sent after the newest page of a conversation is shown. */
+internal fun AccountApi.ackWhisper(session: Session, key: String, talker: Long, seq: Long) {
+    require(talker > 0 && talker != session.mid && seq > 0)
+    signed("/session_svr/v1/session_svr/update_ack", session, whisperWbi(WEB_CLIENT + mapOf("talker_id" to talker,
+        "session_type" to 1, "ack_seqno" to seq, "csrf_token" to session.csrf, "csrf" to session.csrf), key),
+        host = WHISPER_VC)
+}
+
+/** Sends a text message. Only call from the page's 发送 button. */
+internal fun AccountApi.sendWhisperText(session: Session, key: String, talker: Long, text: String, devId: String) {
+    require(text.isNotBlank())
+    sendPrivateMessage(session, key, talker, PM_TEXT, JSONObject().put("content", text).toString(), devId)
+}
+
+/** What upload_bfs returned for a picture; [imageType] is the MIME subtype, as upstream sends it. */
+internal data class WhisperUpload(val url: String, val width: Int, val height: Int, val size: Double, val imageType: String) {
+    fun content(): String = JSONObject().put("url", url).put("height", height).put("width", width)
+        .put("imageType", imageType).put("original", 1).put("size", size).toString()
+}
+
+/** Sends an uploaded picture. Only call after the user confirmed it. */
+internal fun AccountApi.sendWhisperImage(session: Session, key: String, talker: Long, image: WhisperUpload, devId: String) {
+    sendPrivateMessage(session, key, talker, PM_IMAGE, image.content(), devId)
+}
+
+/** Upstream recall: a message of type 5 whose content is the recalled msg_key. Only call after confirmation. */
+internal fun AccountApi.recallWhisper(session: Session, key: String, talker: Long, message: WhisperMessage, devId: String) {
+    require(message.canRecall)
+    sendPrivateMessage(session, key, talker, PM_RECALL, message.key, devId)
+}
+
+// Upload and the space report answer outside the gateway's routes (multipart; a "status" root without
+// "code"), so they use a client of their own with the same settings. Call them inside Accounts.scoped.
+private val whisperRawClient by lazy {
+    OkHttpClient.Builder().cookieJar(CookieJar.NO_COOKIES).followRedirects(false)
+        .followSslRedirects(false).retryOnConnectionFailure(false)
+        .callTimeout(30, TimeUnit.SECONDS).build()
+}
+
+private fun whisperRaw(client: OkHttpClient, session: Session, url: String, body: okhttp3.RequestBody): JSONObject {
+    val request = Request.Builder().url(url).header("Referer", REFERER).header("User-Agent", AGENT)
+        .header("Cache-Control", "no-store").header("Cookie", session.cookie()).post(body).build()
+    client.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) throw AccountFailure("服务返回 HTTP ${response.code}")
+        val root = JSONObject(response.body?.string() ?: throw AccountFailure("服务响应为空"))
+        if (root.has("code")) when (val code = root.optInt("code", -1)) {
+            0 -> Unit
+            -101, -111 -> throw Expired()
+            -352, -412, -403 -> throw AccountFailure("服务要求额外验证，请在官方客户端处理后重试")
+            else -> throw AccountFailure(root.str("message").takeIf { it.isNotBlank() && it.length <= 60 }
+                ?: "请求未完成（$code）")
+        }
+        if (root.has("status") && !root.optBoolean("status")) throw AccountFailure("请求未完成")
+        if (!root.has("code") && !root.has("status")) throw AccountFailure("服务响应格式异常")
+        return root
+    }
+}
+
+/** Largest picture the chat accepts; upload_bfs refuses bigger files anyway. */
+internal const val WHISPER_IMAGE_LIMIT = 20 * 1024 * 1024
+
+/** Upstream MsgHttp.uploadBfs with biz "im". A write: only after the user confirmed the picture. */
+internal fun uploadWhisperImage(session: Session, bytes: ByteArray, mime: String,
+                                client: OkHttpClient = whisperRawClient): WhisperUpload {
+    require(bytes.isNotEmpty() && bytes.size <= WHISPER_IMAGE_LIMIT)
+    val type = mime.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+    val name = "image." + type.substringAfter('/').substringBefore(';').ifBlank { "jpg" }
+    val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+        .addFormDataPart("file_up", name, bytes.toRequestBody(type.toMediaTypeOrNull()))
+        .addFormDataPart("biz", "im")
+        .addFormDataPart("csrf", session.csrf).build()
+    val data = whisperRaw(client, session, "https://api.bilibili.com/x/dynamic/feed/draw/upload_bfs", body).obj("data")
+    val url = data.str("image_url").https()
+    if (url.isEmpty()) throw AccountFailure("图片上传未返回地址")
+    return WhisperUpload(url, data.optInt("image_width"), data.optInt("image_height"), data.optDouble("img_size", 0.0)
+        .takeUnless { it.isNaN() } ?: 0.0, type.substringAfter('/').substringBefore(';'))
+}
+
+// ---- whisper_link_setting: 举报 (upstream showMemberReportDialog → MemberHttp.reportMember) ----
+
+/** Upstream's 举报内容 (reason 1..3, at least one) and 举报理由 (reason_v2 1..6, optional). */
+internal val WHISPER_REPORT_REASONS = listOf("头像违规", "昵称违规", "签名违规")
+internal val WHISPER_REPORT_REASONS_V2 = listOf("色情低俗", "不实信息", "违禁", "人身攻击", "赌博诈骗", "违规引流外链")
+
+/** Reports a user. [reasons] holds 1-based indexes into the first list, [reasonV2] one into the second. */
+internal fun reportWhisperUser(session: Session, mid: Long, reasons: Set<Int>, reasonV2: Int?,
+                               client: OkHttpClient = whisperRawClient) {
+    require(mid > 0 && mid != session.mid && reasons.isNotEmpty() && reasons.all { it in 1..3 })
+    require(reasonV2 == null || reasonV2 in 1..6)
+    val body = FormBody.Builder().add("mid", mid.toString()).add("reason", reasons.sorted().joinToString(","))
+        .apply { if (reasonV2 != null) add("reason_v2", reasonV2.toString()) }
+        .add("csrf", session.csrf).build()
+    whisperRaw(client, session, "https://space.bilibili.com/ajax/report/add", body)
 }

@@ -13,6 +13,8 @@ import java.util.Locale
 // 音频 (au) items: song/info for the details, web/url for the stream and the uploader's song list
 // (MemberHttp.spaceAudio, the MEM_SPACE playlist upstream opens from 用户音频) for the queue.
 // Music detail and its videos follow lib/http/music.dart (MusicHttp.bgmDetail, bgmRecommend, wishUpdate).
+// 点赞 and 投币 on an 音频 exist only as listener gRPC calls (ThumbUp, CoinAdd, TripleLike) and upstream
+// has no web equivalent for them, so they are left out; 收藏 uses the web folder endpoints upstream uses.
 
 private const val AUDIO_WEB = "https://www.bilibili.com/audio/music-service-c/web"
 private const val AUDIO_UPPER = "/audio/music-service/web/song/upper"
@@ -137,6 +139,60 @@ internal fun audioNext(index: Int, size: Int, mode: AudioMode, manual: Boolean):
         AudioMode.SINGLE -> index
         AudioMode.CYCLE -> next ?: if (size > 1) 0 else index
     }
+}
+
+/**
+ * Upstream's list orders (listener ListOrder: 无序/正序/倒序/随机). Upstream asks the gRPC playlist for the
+ * order; the web queue here is reordered on the device, songs already loaded included.
+ */
+internal enum class AudioOrder(val label: String) {
+    NONE("无序"), NORMAL("正序"), REVERSE("倒序"), RANDOM("随机");
+}
+
+/** [songs] in [order]; [seed] fixes the 随机 order so pages loaded later keep the earlier songs in place. */
+internal fun arrangeAudio(songs: List<AudioSong>, order: AudioOrder, seed: Long): List<AudioSong> = when (order) {
+    AudioOrder.NONE, AudioOrder.NORMAL -> songs.toList()
+    AudioOrder.REVERSE -> songs.reversed()
+    AudioOrder.RANDOM -> songs.sortedBy { kotlin.random.Random(seed xor it.id).nextLong() }
+}
+
+// ---- 定时关闭 (upstream services/shutdown_timer_service.dart) ----
+
+internal enum class SleepAction(val label: String) { PAUSE("暂停音频"), EXIT("退出APP") }
+
+/** Upstream's choices: off, 15, 30, 45 and 60 minutes, plus the current custom time. */
+internal fun sleepChoices(current: Int): List<Int> = (setOf(0, 15, 30, 45, 60) + current.coerceAtLeast(0)).sorted()
+
+/** 禁用 / N分钟 / N小时 / N小时M分钟, as upstream words them. */
+internal fun sleepLabel(minutes: Int): String {
+    if (minutes <= 0) return "禁用"
+    if (minutes == 60) return "60分钟"
+    val hours = minutes / 60
+    val rest = minutes % 60
+    return when {
+        hours > 0 && rest > 0 -> "${hours}小时${rest}分钟"
+        hours > 0 -> "${hours}小时"
+        else -> "${rest}分钟"
+    }
+}
+
+// ---- 收藏 (upstream CommonIntroController with getFavRidType (au id, 12)) ----
+
+/** The account's folders, each marked when it holds au [sid]. Reads only. */
+internal fun AccountApi.audioFolders(session: Session, sid: Long): List<Folder> {
+    require(sid > 0)
+    return signed("/x/v3/fav/folder/created/list-all", session, mapOf("up_mid" to session.mid, "type" to 12, "rid" to sid))
+        .list("list").mapNotNull {
+            val id = it.optLong("id").takeIf { folder -> folder > 0 } ?: return@mapNotNull null
+            Folder(id, it.str("title"), it.optInt("media_count"), it.optInt("fav_state") == 1)
+        }
+}
+
+/** Adds au [sid] to [add] folders and removes it from [remove], as upstream FavHttp.favVideo with resource type 12. */
+internal fun AccountApi.changeAudioFolders(session: Session, sid: Long, add: Set<Long>, remove: Set<Long>) {
+    require(sid > 0 && add.intersect(remove).isEmpty() && (add + remove).isNotEmpty())
+    signed("/x/v3/fav/resource/batch-deal", session, form = mapOf("resources" to "$sid:12",
+        "add_media_ids" to add.joinToString(","), "del_media_ids" to remove.joinToString(",")))
 }
 
 /** `m:ss` or `h:mm:ss`. */
