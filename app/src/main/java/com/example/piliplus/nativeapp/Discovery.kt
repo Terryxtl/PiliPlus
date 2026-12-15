@@ -126,12 +126,12 @@ internal fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.
 }
 
 @Composable
-fun Search(open: Open, back: () -> Unit) {
+fun Search(open: Open, back: () -> Unit, keyword: String = "") {
     val app = LocalApp.current
     val keyboard = LocalSoftwareKeyboardController.current
     val layout = rememberWindowLayout()
-    var input by rememberSaveable { mutableStateOf("") }
-    var term by rememberSaveable { mutableStateOf("") }
+    var input by rememberSaveable { mutableStateOf(keyword) }
+    var term by rememberSaveable { mutableStateOf(keyword) }
     var category by rememberSaveable { mutableIntStateOf(0) }
     var order by rememberSaveable { mutableIntStateOf(0) }
     var duration by rememberSaveable { mutableIntStateOf(0) }

@@ -298,7 +298,8 @@ class AudioEntryTest {
     private fun click(text: String) { shown(text).performSemanticsAction(SemanticsActions.OnClick) }
 
     private fun waitCalls(what: String, done: () -> Boolean) {
-        try { rule.waitUntil(UI_WAIT) { done() } }
+        // Media3 and the stream request hand results back through the main looper, as the first-load wait does.
+        try { rule.waitUntil(UI_WAIT) { shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.MILLISECONDS); done() } }
         catch (e: ComposeTimeoutException) {
             throw AssertionError("No $what. Calls: ${app.calls.toList()} " + rule.onRoot().printToString(), e)
         }

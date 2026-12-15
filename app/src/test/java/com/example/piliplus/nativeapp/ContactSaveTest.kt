@@ -248,7 +248,7 @@ class ContactSaveTest {
         assertTrue(posts().isEmpty())
     }
 
-    @Test fun savePanelPreviewTogglesQrAndReportsMissingShare() {
+    @Test fun savePanelPreviewTogglesQrAndShares() {
         val card = SaveCard("评论", "查看", "评论者", "", "刚刚", "评论正文", uri = "https://www.bilibili.com/video/av17")
         var closed = false
         show { SavePanelContent(card, { closed = true }) }
@@ -259,7 +259,12 @@ class ContactSaveTest {
         shown("显示二维码").assertExists()
         rule.waitUntil(UI_WAIT) { rule.onAllNodes(hasText("分享") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("分享").performClick()
-        shown("当前版本无法分享图片").assertExists()
+        // The manifest registers SavedImageProvider, so the picture goes to the system share sheet.
+        rule.waitUntil(UI_WAIT) { org.robolectric.Shadows.shadowOf(app).peekNextStartedActivity() != null }
+        val started = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
+        assertTrue(started.toString(), started.action == android.content.Intent.ACTION_CHOOSER ||
+            started.action == android.content.Intent.ACTION_SEND)
+        assertTrue(rule.onAllNodesWithText("当前版本无法分享图片").fetchSemanticsNodes().isEmpty())
         rule.onNodeWithText("关闭").performClick()
         assertTrue(closed)
     }

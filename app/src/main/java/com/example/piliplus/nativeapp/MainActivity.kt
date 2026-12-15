@@ -156,7 +156,7 @@ private fun App(app: PiliApp, initial: String?) {
                                 }
                                 screen.startsWith("ss:") || screen.startsWith("ep:") -> SeasonPage(screen, open, back)
                                 screen.startsWith("live:") -> LiveRoom(screen.substringAfter(':').toLong(), open, back)
-                                screen == "search" -> Search(open, back)
+                                screen == "search" || screen.startsWith("search:") -> Search(open, back, searchKeyword(screen).orEmpty())
                                 screen == "login" -> Login(back)
                                 screen == "accounts" -> ManageAccounts(open, back)
                                 screen == "messages" -> Messages(open, back)

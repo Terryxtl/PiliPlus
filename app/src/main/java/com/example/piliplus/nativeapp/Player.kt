@@ -118,6 +118,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                             VideoExtrasPanel(id, video.parts[index].cid, item.mid, extras)
                             VideoNotesPanel(video.aid, { ms -> if (!extras.seek(ms)) app.note("播放器尚未就绪") }, navigate)
                             Text(video.description, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium)
+                            VideoTagRow(id, video.parts[index].cid, navigate)
                         }
                         1 -> Comments(video.aid, navigate)
                         else -> Feed(id, navigate, false) { app.api.related(id) }
