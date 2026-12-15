@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -59,7 +60,15 @@ internal fun DynamicPage(route: String, open: Open, back: () -> Unit) {
             if (id != null) {
                 if (signedIn() != null) TextButton({ open("dynamicRepost:$id") }) { Text("转发动态") }
                 DynamicShare(title, url, "分享动态")
-                TextButton({ app.external(url) }) { Text("在浏览器打开") }
+                var more by remember { mutableStateOf(false) }
+                Box {
+                    IconButton({ more = true }) { Icon(Icons.Default.MoreVert, "更多") }
+                    DropdownMenu(more, { more = false }) {
+                        DropdownMenuItem({ Text("在浏览器打开") }, { more = false; app.external(url) })
+                        if (signedIn() != null) DropdownMenuItem({ Text("分享给联系人") }, { more = false; open("share:dynamic:$id") })
+                        DropdownMenuItem({ Text("保存为图片") }, { more = false; open("save:dynamic:$id") })
+                    }
+                }
             }
         }
         if (id == null) Text("无效的动态编号", Modifier.padding(20.dp))

@@ -157,10 +157,14 @@ private fun App(app: PiliApp, initial: String?) {
                                 screen == "messages" -> Messages(open, back)
                                 screen == "following" -> Following(open, back)
                                 screen == "profile" -> Column { Heading("个人中心", back); Mine(open) }
-                                screen == "settings" -> Settings(mode, {
+                                screen == "settings" || screen.startsWith("settings:") -> Settings(mode, {
                                     mode = it
                                     app.prefs.edit().putInt("theme", it).apply()
-                                }, back, blockRules = { open("danmakuBlock") }, sponsorBlock = { open("sponsorBlock") })
+                                }, back, blockRules = { open("danmakuBlock") }, sponsorBlock = { open("sponsorBlock") },
+                                    webDav = { open("webdav") }, focus = settingsFocus(screen), search = { open("settingsSearch") })
+                                screen == "settingsSearch" -> SettingsSearchPage(open, back)
+                                screen == "webdav" -> WebDavPage(back)
+                                screen.startsWith("dlna:") -> DlnaPage(screen, back)
                                 screen == "danmakuBlock" -> DanmakuBlockPage(back)
                                 screen == "sponsorBlock" -> SponsorBlockSettings(back)
                                 screen == "liveSearch" -> LiveSearchPage(open, back)
@@ -198,6 +202,14 @@ private fun App(app: PiliApp, initial: String?) {
                                 screen == "downloads" -> ShelfPage(Shelf.LOCAL, open, back, startQueue = true)
                                 screen.startsWith("cache:") -> LocalPlayer(screen, back)
                                 screen.startsWith("content:") -> LocalPlayer(screen, back)
+                                screen.startsWith("audio:") -> AudioPage(screen, open, back)
+                                screen.startsWith("music:") -> MusicPage(screen, open, back)
+                                screen.startsWith("replySearch:") -> ReplySearchPage(screen, open, back)
+                                screen.startsWith("match:") -> MatchInfoPage(screen, open, back)
+                                screen.startsWith("web:") -> WebPage(screen, open, back)
+                                screen.startsWith("share:") -> ContactPage(screen, open, back)
+                                screen.startsWith("save:") -> SavePanelPage(screen, open, back)
+                                screen.startsWith("bubble:") -> BubblePage(screen, open, back)
                                 else -> Video(screen, open, back)
                             }
                         }

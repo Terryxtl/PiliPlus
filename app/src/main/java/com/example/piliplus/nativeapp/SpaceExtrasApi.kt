@@ -73,7 +73,7 @@ private fun extrasWebParams(): Array<Pair<String, Any>> = arrayOf(
 )
 
 /** Browser routes for items without a native page. Each is https on a bilibili.com host. */
-internal fun audioRoute(id: Long) = "https://www.bilibili.com/audio/au$id"
+internal fun audioRoute(id: Long) = "audio:$id"
 internal fun courseRoute(seasonId: Long) = "https://www.bilibili.com/cheese/play/ss$seasonId"
 internal fun comicRoute(id: Long) = "https://manga.bilibili.com/detail/mc$id"
 internal fun upowerPayRoute(mid: Long) = "https://member.bilibili.com/mall/upower-pay?mid=$mid&oid=$mid"

@@ -1,0 +1,202 @@
+package com.example.piliplus.nativeapp
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+
+// Port of upstream lib/pages/settings_search: search every native setting row and open it.
+
+/**
+ * One searchable setting. [route] is the page that holds it ("settings" for rows on the main
+ * settings page, null when it can only be reached from inside another page). [key] names the row
+ * on the main settings page; for boolean prefs [toggle] is the default value, and the search
+ * result shows the switch itself, like upstream renders the setting widget in its results.
+ */
+internal data class SettingEntry(
+    val title: String,
+    val group: String,
+    val route: String?,
+    val key: String? = null,
+    val keywords: List<String> = emptyList(),
+    val summary: String = "",
+    val toggle: Boolean? = null,
+    val signed: Boolean = false,
+) {
+    /** Route opened for this result; rows on the main settings page carry their key for highlighting. */
+    val target: String?
+        get() = if (route == "settings" && key != null) "settings:$key" else route
+
+    internal val haystack: String by lazy {
+        (listOf(title, group, summary) + keywords).joinToString("\n").lowercase()
+    }
+}
+
+private const val SET_GENERAL = "通用设置"
+private const val SET_PLAYBACK = "播放设置"
+private const val SET_ACCOUNT = "账号"
+private const val SET_MESSAGE = "消息"
+private const val SET_LIVE = "直播"
+
+/** Every native setting row that exists today (Personal.kt Settings, Online.kt account rows and the setting pages). */
+internal val SETTING_ENTRIES: List<SettingEntry> = listOf(
+    SettingEntry("主题模式", SET_GENERAL, "settings", "theme", listOf("跟随系统", "亮色", "暗色", "深色", "夜间", "外观", "主题")),
+    SettingEntry("自动播放", SET_GENERAL, "settings", "auto", listOf("播放", "打开视频"), toggle = true),
+    SettingEntry("显示弹幕", SET_GENERAL, "settings", "dm", listOf("弹幕", "开关"), toggle = true),
+    SettingEntry("记忆播放", SET_GENERAL, "settings", "resume", listOf("进度", "续播", "断点", "上次播放"), toggle = true),
+    SettingEntry("无痕模式", SET_GENERAL, "settings", "private", listOf("隐私", "历史", "观看记录", "搜索记录", "搜索历史"),
+        "不新增观看和搜索记录", toggle = false),
+    SettingEntry("弹幕屏蔽", SET_GENERAL, "danmakuBlock", null,
+        listOf("关键词", "正则", "用户", "UID", "过滤", "弹幕", "屏蔽词"), "按关键词、正则或用户隐藏弹幕，仅保存在本机"),
+    SettingEntry("WebDAV 备份", SET_GENERAL, "webdav", null, listOf("备份", "恢复", "还原", "WebDAV", "同步", "导出", "导入"),
+        "把本机设置与资料库备份到自己的 WebDAV 服务，或从中恢复"),
+    SettingEntry("空降助手", SET_GENERAL, "sponsorBlock", null,
+        listOf("SponsorBlock", "跳过", "赞助", "恰饭", "推广", "三连", "片头", "片尾", "开场", "片段", "精彩时刻", "填充", "离题", "非音乐"),
+        "跳过赞助、片头片尾等片段（第三方服务，默认关闭）"),
+    SettingEntry("请求分离音视频轨道（DASH）", SET_PLAYBACK, "settings", "separateTracks",
+        listOf("DASH", "音轨", "画质", "分离", "音频"), "下次打开视频时生效", toggle = false),
+    SettingEntry("默认清晰度", SET_PLAYBACK, "settings", "quality",
+        listOf("画质", "分辨率", "清晰度", "360P", "480P", "720P", "1080P")),
+    SettingEntry("关于", SET_PLAYBACK, "settings", "about", listOf("版本", "PiliPlus", "许可", "GPL", "开源", "署名", "声明")),
+    SettingEntry("账号管理", SET_ACCOUNT, "accounts", null, listOf("切换账号", "多账号", "退出登录", "登出", "移除账号")),
+    SettingEntry("扫码登录", SET_ACCOUNT, "login", null, listOf("登录", "二维码", "添加账号")),
+    SettingEntry("同步播放进度", SET_ACCOUNT, "profile", null, listOf("历史", "上传", "进度", "心跳", "观看记录"),
+        "在“我的”页的哔哩哔哩账号分组中", signed = true),
+    SettingEntry("关注分组", SET_ACCOUNT, "followGroups", null, listOf("分组", "关注", "标签", "新建分组"), signed = true),
+    SettingEntry("分组排序", SET_ACCOUNT, "followTagSort", null, listOf("分组", "排序", "关注"), signed = true),
+    SettingEntry("黑名单管理", SET_ACCOUNT, "blacklist", null, listOf("黑名单", "拉黑", "屏蔽用户"), signed = true),
+    SettingEntry("我的订阅", SET_ACCOUNT, "subscriptions", null, listOf("订阅", "合集", "追更"), signed = true),
+    SettingEntry("粉丝勋章", SET_ACCOUNT, "fansMedals", null, listOf("勋章", "佩戴", "粉丝牌"), signed = true),
+    SettingEntry("登录记录", SET_ACCOUNT, "accountLogs:0", null, listOf("账号记录", "登录", "IP", "地理位置"), signed = true),
+    SettingEntry("经验记录", SET_ACCOUNT, "accountLogs:1", null, listOf("账号记录", "经验", "等级"), signed = true),
+    SettingEntry("硬币记录", SET_ACCOUNT, "accountLogs:2", null, listOf("账号记录", "硬币", "投币"), signed = true),
+    SettingEntry("登录设备", SET_ACCOUNT, "loginDevices", null, listOf("设备", "下线", "安全"), signed = true),
+    SettingEntry("空间设置", SET_ACCOUNT, "spaceSettings", null,
+        listOf("空间隐私", "隐私", "公开", "收藏", "追番", "追剧", "追漫", "投币", "点赞", "游戏", "装扮",
+            "关注列表", "粉丝列表", "粉丝勋章", "学校", "直播回放", "充电", "课堂"), signed = true),
+    SettingEntry("收藏夹排序", SET_ACCOUNT, "favFolderSort", null, listOf("收藏夹", "排序", "收藏"), signed = true),
+    SettingEntry("消息设置", SET_MESSAGE, "whisperSettings", null,
+        listOf("私信", "未关注人消息", "消息屏蔽词", "提醒", "回复", "点赞", "@"), signed = true),
+    SettingEntry("未关注人消息", SET_MESSAGE, "whisperFolded:unfollowed", null, listOf("私信", "折叠", "陌生人"), signed = true),
+    SettingEntry("应援团消息", SET_MESSAGE, "whisperFolded:group", null, listOf("私信", "折叠", "应援团"), signed = true),
+    SettingEntry("直播弹幕屏蔽", SET_LIVE, null, null, listOf("直播", "弹幕", "屏蔽", "关键词", "用户", "等级", "全局屏蔽"),
+        "在直播间的弹幕区点“屏蔽”打开，规则保存在账号", signed = true),
+)
+
+/** Case-insensitive match of every whitespace-separated word; titles that match rank first. */
+internal fun searchSettings(query: String, entries: List<SettingEntry> = SETTING_ENTRIES): List<SettingEntry> {
+    val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (words.isEmpty()) return emptyList()
+    val whole = words.joinToString(" ")
+    return entries.filter { entry -> words.all { it in entry.haystack } }
+        .sortedBy { entry ->
+            val title = entry.title.lowercase()
+            when {
+                title.startsWith(whole) -> 0
+                whole in title -> 1
+                words.all { it in title } -> 2
+                else -> 3
+            }
+        }
+}
+
+/** The key part of `settings:<key>`, or null for plain `settings`. */
+internal fun settingsFocus(screen: String): String? =
+    screen.substringAfter("settings:", "").takeIf { it.isNotEmpty() }
+
+/**
+ * Highlights and scrolls to the settings row named [key] when the page was opened as
+ * `settings:<key>` from the settings search. Meant for the rows in Personal.kt `Settings`.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun Modifier.settingFocus(key: String, focus: String?): Modifier {
+    if (key != focus) return this
+    val requester = remember { BringIntoViewRequester() }
+    LaunchedEffect(requester) {
+        delay(150)
+        runCatching { requester.bringIntoView() }
+    }
+    return this.bringIntoViewRequester(requester).background(MaterialTheme.colorScheme.secondaryContainer)
+}
+
+/** Route `settingsSearch`. */
+@Composable
+internal fun SettingsSearchPage(open: Open, back: () -> Unit) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    var query by rememberSaveable { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(focus) { runCatching { focus.requestFocus() } }
+    val results = remember(query) { searchSettings(query) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+            OutlinedTextField(query, { query = it.take(40) }, Modifier.weight(1f).focusRequester(focus),
+                placeholder = { Text("搜索设置项") }, singleLine = true, shape = RoundedCornerShape(28.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                trailingIcon = {
+                    if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Default.Clear, "清空输入") }
+                })
+            Spacer(Modifier.width(12.dp))
+        }
+        ContentWidth(Modifier.weight(1f)) {
+            when {
+                query.isBlank() -> Text("输入关键词查找设置，例如“弹幕”“隐私”“清晰度”", Modifier.padding(20.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                results.isEmpty() -> Text("没有找到相关设置", Modifier.padding(20.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else -> LazyColumn(Modifier.fillMaxSize()) {
+                    items(results, key = { it.title }) { SettingResult(it, open) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingResult(entry: SettingEntry, open: Open) {
+    val app = LocalApp.current
+    val details = listOf(entry.group, entry.summary, if (entry.signed) "需登录" else "")
+        .filter { it.isNotEmpty() }.joinToString(" · ")
+    val prefKey = entry.key
+    val default = entry.toggle
+    if (prefKey != null && default != null) {
+        var checked by remember(prefKey) { mutableStateOf(app.prefs.getBoolean(prefKey, default)) }
+        val change = { on: Boolean ->
+            checked = on
+            app.prefs.edit().putBoolean(prefKey, on).apply()
+        }
+        ListItem({ Text(entry.title) }, Modifier.clickable { change(!checked) },
+            supportingContent = { Text(details) },
+            trailingContent = { Switch(checked, { change(it) }) })
+        return
+    }
+    ListItem({ Text(entry.title) }, Modifier.clickable {
+        val target = entry.target
+        if (target == null) app.note(entry.summary.ifEmpty { "请在对应页面中打开" }) else open(target)
+    }, supportingContent = { Text(details) },
+        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) })
+}

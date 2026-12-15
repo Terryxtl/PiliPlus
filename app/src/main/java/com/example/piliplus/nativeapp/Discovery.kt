@@ -136,7 +136,7 @@ fun Search(open: Open, back: () -> Unit) {
     var order by rememberSaveable { mutableIntStateOf(0) }
     var duration by rememberSaveable { mutableIntStateOf(0) }
     var revision by remember { mutableIntStateOf(0) }
-    val types = mapOf("视频" to "video", "番剧" to "media_bangumi", "影视" to "media_ft",
+    val types = mapOf("综合" to "all", "视频" to "video", "番剧" to "media_bangumi", "影视" to "media_ft",
         "直播间" to "live_room", "用户" to "bili_user", "专栏" to "article")
     fun submit(value: String) {
         val text = value.trim()
@@ -208,15 +208,18 @@ fun Search(open: Open, back: () -> Unit) {
         }
         val results: @Composable () -> Unit = {
             Choices(types.keys.toList(), category) { category = it }
-            if (category == 0) {
-                Choices(listOf("综合排序", "最多播放", "最新发布", "最多收藏"), order) { order = it }
-                Choices(listOf("全部时长", "10分钟内", "10–30分钟", "30–60分钟", "60分钟以上"), duration) { duration = it }
-            }
-            val type = types.values.elementAt(category)
-            val sort = if (category == 0) listOf("", "click", "pubdate", "stow")[order] else ""
-            Feed(listOf(term, category, order, duration), open, cell = feedCell(layout)) {
-                val page = it
-                app.api.guest { search(term, type, page, sort, if (category == 0) duration else 0) }
+            if (category == 0) SearchAllResults(term, open) { category = it + 1 }
+            else {
+                if (category == 1) {
+                    Choices(listOf("综合排序", "最多播放", "最新发布", "最多收藏"), order) { order = it }
+                    Choices(listOf("全部时长", "10分钟内", "10–30分钟", "30–60分钟", "60分钟以上"), duration) { duration = it }
+                }
+                val type = types.values.elementAt(category)
+                val sort = if (category == 1) listOf("", "click", "pubdate", "stow")[order] else ""
+                Feed(listOf(term, category, order, duration), open, cell = feedCell(layout)) {
+                    val page = it
+                    app.api.guest { search(term, type, page, sort, if (category == 1) duration else 0) }
+                }
             }
         }
         if (layout.twoPane) {

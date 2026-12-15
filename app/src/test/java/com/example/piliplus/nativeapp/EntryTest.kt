@@ -17,6 +17,7 @@ open class TestApp : PiliApp() {
         when {
             "/nav" in url -> """{"code":-101,"data":{"wbi_img":{"img_url":"https://example.org/0123456789abcdef0123456789abcdef.png","sub_url":"https://example.org/0123456789abcdef0123456789abcdef.png"}}}"""
             "/feed/rcmd" in url -> """{"code":0,"data":{"item":[$VIDEO]}}"""
+            "/search/all/v2" in url -> """{"code":0,"data":{"result":[{"result_type":"video","data":[$VIDEO]}]}}"""
             "/search/type" in url -> """{"code":0,"data":{"result":[$VIDEO]}}"""
             "/search/trending" in url -> """{"code":0,"data":{"list":[{"keyword":"编程"}]}}"""
             "/view?" in url -> """{"code":0,"data":$VIDEO}"""

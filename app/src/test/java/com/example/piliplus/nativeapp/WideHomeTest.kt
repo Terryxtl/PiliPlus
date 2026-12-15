@@ -44,7 +44,7 @@ class WideHomeTest {
         rule.onNodeWithText("编程").performClick()
         val result = shown("测试投稿").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(result.left > trending.right)
-        rule.onNodeWithText("视频").assertIsSelected()
+        rule.onNodeWithText("综合").assertIsSelected()
         rule.onNodeWithText("输入关键词或从左侧选择开始搜索").assertDoesNotExist()
         rule.onNodeWithText("搜索历史").assertIsDisplayed()
     }

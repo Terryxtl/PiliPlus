@@ -111,7 +111,7 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
         val now = System.currentTimeMillis() / 1000
         val params = if ("/wbi/" in path || path == "/x/web-interface/ranking/v2" ||
             path.endsWith("/getRoomPlayInfo") || path in ARTICLE_SIGNED_PATHS ||
-            path in VIDEO_EXTRAS_SIGNED_PATHS || path in LIVE_EXTRAS_SIGNED_PATHS || path in SPACE_SIGNED_PATHS) signedQuery(mapOf(*args), key(now), now) else query(mapOf(*args))
+            path in VIDEO_EXTRAS_SIGNED_PATHS || path in LIVE_EXTRAS_SIGNED_PATHS || path in SPACE_SIGNED_PATHS || path in MUSIC_SIGNED_PATHS) signedQuery(mapOf(*args), key(now), now) else query(mapOf(*args))
         val url = if (path.startsWith("https://")) path else BASE + path
         val response = JSONObject(String(get("$url?$params")))
         val code = response.optInt("code", -1)

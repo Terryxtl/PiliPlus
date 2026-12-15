@@ -4,6 +4,7 @@ import org.json.JSONObject
 import java.io.IOException
 
 internal fun contentRoute(input: String): String? {
+    matchRoute(input)?.let { return it }
     videoRoute(input)?.let { return it }
     articleRoute(input)?.let { return it }
     dynamicRoute(input)?.let { return it }

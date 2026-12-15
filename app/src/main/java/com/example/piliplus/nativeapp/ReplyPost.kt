@@ -64,6 +64,7 @@ fun ReplyComposer(
     }
     var value by rememberSaveable(oid, type, parent, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     var panel by rememberSaveable(oid, type, parent) { mutableStateOf(false) }
+    var picking by remember(oid, type, parent) { mutableStateOf(false) }
     // The text being confirmed; the dialog is up while it is non-null.
     var pending by remember(oid, type, parent) { mutableStateOf<String?>(null) }
     val sent = remember { AtomicReference<SentReply?>(null) }
@@ -101,9 +102,13 @@ fun ReplyComposer(
             }
             if (length > REPLY_LIMIT - 100) Text("$length/$REPLY_LIMIT", Modifier.align(Alignment.End).padding(end = 16.dp, bottom = 4.dp),
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            if (panel) EmotePanel({ value = insertAt(value, it) })
+            if (panel) {
+                TextButton({ picking = true }, Modifier.padding(start = 8.dp)) { Text("插入内容") }
+                EmotePanel({ value = insertAt(value, it) })
+            }
         }
     }
+    if (picking) ReplySearchDialog({ item -> value = insertAt(value, item.insertText); picking = false }, { picking = false })
 
     val text = pending
     if (text != null) {

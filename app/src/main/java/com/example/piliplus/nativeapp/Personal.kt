@@ -187,15 +187,16 @@ private fun Posts(mid: String, open: Open) {
 
 @Composable
 fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit, blockRules: (() -> Unit)? = null,
-    sponsorBlock: (() -> Unit)? = null) {
+    sponsorBlock: (() -> Unit)? = null, webDav: (() -> Unit)? = null, focus: String? = null,
+    search: (() -> Unit)? = null) {
     val app = LocalApp.current
     val layout = rememberWindowLayout()
     val general = @Composable {
-        Text("主题模式", Modifier.padding(16.dp))
+        Text("主题模式", Modifier.padding(16.dp).settingFocus("theme", focus))
         Choices(listOf("跟随系统", "亮色", "暗色"), mode, theme)
         for ((key, title) in listOf("auto" to "自动播放", "dm" to "显示弹幕", "resume" to "记忆播放", "private" to "无痕模式（不新增观看和搜索记录）")) {
             var checked by remember(key) { mutableStateOf(app.prefs.getBoolean(key, key != "private")) }
-            ListItem({ Text(title) }, trailingContent = {
+            ListItem({ Text(title) }, Modifier.settingFocus(key, focus), trailingContent = {
                 Switch(checked, {
                     checked = it
                     app.prefs.edit().putBoolean(key, it).apply()
@@ -206,10 +207,12 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit, blockRules: (() 
             supportingContent = { Text("按关键词、正则或用户隐藏弹幕，仅保存在本机") })
         if (sponsorBlock != null) ListItem({ Text("空降助手") }, Modifier.clickable(onClick = sponsorBlock),
             supportingContent = { Text("跳过赞助、片头片尾等片段（第三方服务，默认关闭）") })
+        if (webDav != null) ListItem({ Text("WebDAV 备份") }, Modifier.clickable(onClick = webDav),
+            supportingContent = { Text("把本机设置与资料库备份到自己的 WebDAV 服务，或从中恢复") })
     }
     val playback = @Composable {
         var separate by remember { mutableStateOf(app.prefs.getBoolean("separateTracks", false)) }
-        ListItem({ Text("请求分离音视频轨道（DASH）") }, supportingContent = {
+        ListItem({ Text("请求分离音视频轨道（DASH）") }, Modifier.settingFocus("separateTracks", focus), supportingContent = {
             Text("下次打开视频时生效。仅显示公开返回的画质和音轨，部分来源可能无法播放。")
         }, trailingContent = {
             Switch(separate, {
@@ -217,7 +220,7 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit, blockRules: (() 
                 app.prefs.edit().putBoolean("separateTracks", it).apply()
             })
         })
-        Text("默认清晰度", Modifier.padding(16.dp))
+        Text("默认清晰度", Modifier.padding(16.dp).settingFocus("quality", focus))
         var quality by remember { mutableIntStateOf(app.prefs.getInt("quality", 32)) }
         val levels = listOf(16, 32, 64, 80)
         Choices(levels.map(::qualityLabel), levels.indexOf(quality)) {
@@ -225,12 +228,12 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit, blockRules: (() 
             app.prefs.edit().putInt("quality", quality).apply()
         }
         HorizontalDivider(Modifier.padding(16.dp))
-        ListItem({ Text("PiliPlus · 原生 Android 0.5.0") }, supportingContent = {
+        ListItem({ Text("PiliPlus · 原生 Android 0.5.0") }, Modifier.settingFocus("about", focus), supportingContent = {
             Text("GPLv3 · bggRGjQaUbCoE/PiliPlus\n基于 guozhigq/pilipala、orz12/PiliPalaX。仅用于学习与测试。")
         })
     }
     Column(Modifier.verticalScroll(rememberScrollState())) {
-        Heading("设置", back)
+        Heading("设置", back) { if (search != null) IconButton(search) { Icon(Icons.Default.Search, "搜索设置") } }
         // Wide windows put the two setting groups side by side; values live in prefs, so switching keeps them.
         if (layout.twoPane) ContentWidth(maxWidth = ReadingWidth * 2) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {

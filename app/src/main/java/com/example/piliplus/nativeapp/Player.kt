@@ -59,6 +59,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                 }
                 app.startActivity(Intent.createChooser(send, "分享视频").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }) { Icon(Icons.Default.Share, "分享视频") }
+            if (signedIn() != null) TextButton({ open("share:video:$id") }) { Text("分享给联系人") }
         }
         Load(id, { app.api.detail(id) }) { detail ->
             // Chapters, AI summary and segment skipping shared by the player and the 简介 tab.
@@ -383,6 +384,8 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
                 }
                 CaptionMenu(item.id.substringBefore('#'), cid, captions)
                 DanmakuSendButton(cid, item.id.substringBefore('#'), player, sentDanmaku)
+                SponsorSubmitButton(item.id.substringBefore('#'), cid, player)
+                CastTarget.ugc(item.id.substringBefore('#'), cid, item.title)?.let { DlnaButton(it, player) }
             }
             val sizes = listOf("适应", "裁剪", "拉伸")
             TrackMenu(sizes[resize], sizes) { resize = it }

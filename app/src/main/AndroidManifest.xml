@@ -1,6 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <!-- Background audio playback (audio:<id> pages) and the multicast lock for DLNA discovery. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
     <application android:name=".PiliApp" android:label="${appLabel}" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
@@ -28,5 +32,13 @@
                 <data android:scheme="https" android:host="live.bilibili.com" android:pathPrefix="/"/>
             </intent-filter>
         </activity>
+        <service android:name=".AudioPlaybackService" android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService"/>
+            </intent-filter>
+        </service>
+        <provider android:name=".SavedImageProvider" android:authorities="${applicationId}.savedimages"
+            android:exported="false" android:grantUriPermissions="true"/>
     </application>
 </manifest>

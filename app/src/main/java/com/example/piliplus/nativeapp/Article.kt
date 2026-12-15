@@ -50,6 +50,7 @@ internal fun ArticlePage(route: String, open: Open, back: () -> Unit) {
         Heading("专栏", back) {
             if (cvid != null) {
                 ShareButton(title, url, "分享专栏")
+                if (signedIn() != null) TextButton({ open("share:article:$cvid") }) { Text("分享给联系人") }
                 TextButton({ app.external(url) }) { Text("在浏览器打开") }
             }
         }

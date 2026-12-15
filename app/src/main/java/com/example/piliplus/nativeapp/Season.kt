@@ -114,6 +114,7 @@ private fun EpisodePanel(season: Season, route: String) {
             if (request == 0) Button({ request++ }) { Text("播放本集") }
             else Load(request, { app.api.guest { episodeUrl(current) } }) { url ->
                 GuestPlayer(url, "mp4", playing, { playing = it }, { request++ })
+                CastTarget.pgc(current.id, current.cid, current.title)?.let { DlnaButton(it) }
             }
         }
     }

@@ -111,7 +111,7 @@ class SpaceExtrasTest {
 
     @Test fun parsesAudioAndDropsItemsWithoutId() {
         val page = parseSpaceAudio(JSONObject(EXTRAS_AUDIO).getJSONObject("data"), 1, 20)
-        assertEquals(listOf("https://www.bilibili.com/audio/au7", "https://www.bilibili.com/audio/au8"), page.items.map { it.id })
+        assertEquals(listOf("audio:7", "audio:8"), page.items.map { it.id })
         assertEquals("https://i0.hdslb.com/au.jpg", page.items[0].image)
         // Milliseconds and seconds both read as the same Beijing date.
         assertEquals("1.2万 播放 · 3 评论 · 2023-11-15", page.items[0].info)
@@ -221,17 +221,18 @@ class SpaceExtrasTest {
             "spaceSeason:42", "spaceSeries:42:x", "spaceExtra:audio:42:1", "user:42"))
             assertNull(bad, parseSpaceExtraRoute(bad))
         // Every browser route stays on a bilibili.com host, which PiliApp.external requires.
-        for (url in listOf(audioRoute(1), courseRoute(1), comicRoute(1), upowerPayRoute(1)))
+        assertEquals("audio:1", audioRoute(1))
+        for (url in listOf(courseRoute(1), comicRoute(1), upowerPayRoute(1)))
             assertTrue(url, android.net.Uri.parse(url).host!!.endsWith(".bilibili.com"))
     }
 
-    @Test fun audioPageOpensBrowserRoute() {
+    @Test fun audioPageOpensNativeAudioRoute() {
         val opened = CopyOnWriteArrayList<String>()
         page("spaceExtra:audio:42", opened)
         see("音频一")
         see("音频")
         rule.onNodeWithText("音频一").performClick()
-        assertEquals("https://www.bilibili.com/audio/au7", opened.last())
+        assertEquals("audio:7", opened.last())
         rule.onNodeWithContentDescription("进入空间").performClick()
         assertEquals("user:42", opened.last())
     }
