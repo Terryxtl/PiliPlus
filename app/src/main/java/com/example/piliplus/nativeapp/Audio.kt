@@ -537,22 +537,20 @@ private fun AudioTools(queue: AudioQueue, song: AudioSong, sleepMinutes: Int, sl
 @Composable
 private fun SleepTimerDialog(minutes: Int, wait: Boolean, action: SleepAction, choose: (Int) -> Unit,
                              setWait: (Boolean) -> Unit, setAction: (SleepAction) -> Unit, dismiss: () -> Unit) {
-    var hours by remember { mutableStateOf("") }
-    var mins by remember { mutableStateOf("") }
+    var custom by remember { mutableStateOf(false) }
+    if (custom) {
+        CustomSleepDialog({ choose(it); dismiss() }) { custom = false }
+        return
+    }
     AlertDialog(dismiss, title = { Text("定时关闭") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             sleepChoices(minutes).forEach { choice ->
                 ListItem({ Text(sleepLabel(choice)) }, Modifier.clickable { choose(choice); dismiss() },
                     trailingContent = { if (choice == minutes) Text("✓", color = MaterialTheme.colorScheme.primary) })
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(hours, { hours = it.filter(Char::isDigit).take(2) }, Modifier.weight(1f),
-                    label = { Text("小时") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                OutlinedTextField(mins, { mins = it.filter(Char::isDigit).take(2) }, Modifier.weight(1f).padding(start = 8.dp),
-                    label = { Text("分钟") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-            }
-            val custom = (hours.toIntOrNull() ?: 0) * 60 + (mins.toIntOrNull() ?: 0)
-            TextButton({ choose(custom); dismiss() }, enabled = hours.isNotEmpty() || mins.isNotEmpty()) { Text("自定义") }
+            // The text fields live in their own dialog: inside this scrolling list they kept Compose from
+            // ever going idle under Robolectric.
+            TextButton({ custom = true }) { Text("自定义时间…") }
             Row(Modifier.fillMaxWidth().clickable { setWait(!wait) }, verticalAlignment = Alignment.CenterVertically) {
                 Text("额外等待音频播放完毕", Modifier.weight(1f))
                 Switch(wait, setWait)
@@ -563,6 +561,23 @@ private fun SleepTimerDialog(minutes: Int, wait: Boolean, action: SleepAction, c
             }
         }
     }, confirmButton = { TextButton(dismiss) { Text("关闭") } })
+}
+
+/** 自定义 sleep time in hours and minutes; [choose] gets the total minutes. */
+@Composable
+private fun CustomSleepDialog(choose: (Int) -> Unit, dismiss: () -> Unit) {
+    var hours by remember { mutableStateOf("") }
+    var mins by remember { mutableStateOf("") }
+    val total = (hours.toIntOrNull() ?: 0) * 60 + (mins.toIntOrNull() ?: 0)
+    AlertDialog(dismiss, title = { Text("自定义定时") }, text = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(hours, { hours = it.filter(Char::isDigit).take(2) }, Modifier.weight(1f),
+                label = { Text("小时") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            OutlinedTextField(mins, { mins = it.filter(Char::isDigit).take(2) }, Modifier.weight(1f).padding(start = 8.dp),
+                label = { Text("分钟") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+        }
+    }, confirmButton = { TextButton({ choose(total) }, enabled = total > 0) { Text("确定") } },
+        dismissButton = { TextButton(dismiss) { Text("取消") } })
 }
 
 /** 收藏 the 音频 to online folders. Signed out it says 请先登录; the folder choice is sent on 保存. */
