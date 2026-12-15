@@ -251,7 +251,7 @@ class ContactSaveTest {
     @Test fun savePanelPreviewTogglesQrAndReportsMissingShare() {
         val card = SaveCard("评论", "查看", "评论者", "", "刚刚", "评论正文", uri = "https://www.bilibili.com/video/av17")
         var closed = false
-        show { SavePanelContent(card) { closed = true } }
+        show { SavePanelContent(card, { closed = true }) }
         rule.waitUntil(UI_WAIT) {
             rule.onAllNodesWithContentDescription("评论图片预览").fetchSemanticsNodes().isNotEmpty()
         }
