@@ -54,6 +54,9 @@ class IncomingApp : TestApp() {
                 "/x/web-interface/history/cursor" -> success("""{"list":[{"history":{"business":"archive","oid":170001,"page":2},"progress":2,"title":"仅编号历史"}]}""")
                 "/x/v2/history/shadow" -> success("false")
                 "/x/player/wbi/v2" -> success(history)
+                "/x/polymer/web-dynamic/v1/detail" -> success("""{"item":{"id_str":"81","type":"DYNAMIC_TYPE_WORD",
+                    "basic":{"comment_id_str":"81","comment_type":17},
+                    "modules":{"module_dynamic":{"desc":{"text":"合成动态正文"}}}}}""")
                 "/x/v2/reply/reply" -> {
                     val row = if (req.url.queryParameter("pn") == "1") """{"rpid":8,"content":{"message":"第一页"}}"""
                         else """{"rpid":9,"content":{"message":"定位的回复"}}"""
@@ -84,6 +87,7 @@ class IncomingApp : TestApp() {
             "/x/web-interface/wbi/index/top/feed/rcmd" -> success("""{"item":[$VIDEO]}""")
             "/x/web-interface/wbi/view" -> success(VIDEO.replace("\"aid\":17,", "\"aid\":170001,"))
             "/x/player/wbi/playurl" -> success(STREAM)
+            "/x/web-interface/card" -> success("""{"card":{"name":"合成空间"}}""")
             "/x/article/view" -> success("""{"id":42,"title":"专栏详情","content":"文章内容"}""")
             else -> success("{}")
         }.toByteArray()
@@ -152,6 +156,74 @@ class IncomingVideoTest {
         shown("仅编号历史")
         assertEquals(2, resumeRequests().size)
         assertTrue(resumeRequests().all { it.url.queryParameter("w_rid") != null && it.method == "GET" })
+    }
+
+    @Test fun historyOwnerAndCidMustMatchBeforeApplyingAnOffset() {
+        shown("测试投稿")
+        rule.waitUntil(UI_WAIT) { app.accounts.state.value is Identity.Signed }
+        val active = (app.accounts.state.value as Identity.Signed).account
+        val detail = Detail(Entry(BV, "视频"), 170001, "", listOf(Part(19, "一"), Part(20, "二")))
+        val route = "$BV#1@2000?cid=20"
+        assertEquals(VideoStart(1, 2000), app.videoStart(detail, "$route&historyMid=42", active))
+        assertEquals(VideoStart(0, 0), app.videoStart(detail, "$route&historyMid=43", active))
+        assertEquals(VideoStart(0, 0), app.videoStart(detail, route, active))
+        assertEquals(VideoStart(1, 0), app.videoStart(detail, "$BV#1@2000?cid=99&historyMid=42", active))
+        app.prefs.edit().putBoolean("private", true).apply()
+        assertEquals(VideoStart(1, 0), app.videoStart(detail, "$route&historyMid=42", active))
+        assertTrue(resumeRequests().isEmpty())
+    }
+
+    @Test fun returningToOnlineHistoryAfterLogoutDropsAccountPartAndOffset() {
+        click("我的")
+        click("在线历史")
+        click("仅编号历史")
+        playing(20, 2000)
+        send("bilibili://article/42")
+        shown("专栏详情")
+        assertTrue(app.accounts.logout())
+        assertTrue(app.accounts.state.value is Identity.Guest)
+        back()
+        playing(19, 0)
+        assertTrue(resumeRequests().isEmpty())
+    }
+
+    @Test fun warmSpaceDynamicAndArticleLinksUseNativePagesAndKeepBackStack() {
+        shown("测试投稿")
+        send("https://space.bilibili.com/42")
+        shown("合成空间")
+        send("bilibili://following/detail/81?comment_root_id=7&comment_secondary_id=9")
+        shown("定位的回复").assertIsDisplayed()
+        back()
+        click("正文")
+        shown("合成动态正文")
+        send("https://www.bilibili.com/read/cv42?comment_root_id=7&comment_secondary_id=9")
+        shown("定位的回复").assertIsDisplayed()
+        val requests = app.portal.calls.filter { it.url.encodedPath.endsWith("/reply/reply") }
+        assertEquals(listOf("81", "81", "42", "42"), requests.map { it.url.queryParameter("oid") })
+        assertEquals(listOf("17", "17", "12", "12"), requests.map { it.url.queryParameter("type") })
+        back()
+        back()
+        shown("合成动态正文")
+        back()
+        shown("合成空间")
+        back()
+        shown("测试投稿")
+    }
+
+    @Test fun shortLinkStopsAtThreeAnonymousRequests() {
+        shown("测试投稿")
+        // The interceptor runs on OkHttp's worker. It must not query ActivityScenario.
+        val redirects = app.redirects
+        app.redirect = { "/next" + redirects.size }
+        send(SHORT)
+        shown("短链接跳转次数过多")
+        assertEquals(listOf("/Ab31", "/next1", "/next2"), app.redirects.map { it.url.encodedPath })
+        assertTrue(app.redirects.all {
+            it.url.host == "b23.tv" && it.url.isHttps && it.method == "HEAD" &&
+                it.header("Cookie") == null && it.header("Authorization") == null
+        })
+        back()
+        shown("测试投稿")
     }
 
     @Test fun manualProgressAndCidBeatResumeEvenAtZero() {
@@ -310,6 +382,16 @@ class IncomingParseTest {
         assertNull(parseHistoryRecord(JSONObject("""{"history":{"business":"archive","oid":1.5}}""")))
         assertEquals("$BV#1@2000", parseHistoryRecord(JSONObject(
             """{"history":{"business":"archive","oid":170001,"page":2},"progress":2}"""))?.route)
+    }
+
+    @Test fun malformedPathsNeverSelectAnotherContentId() {
+        for (url in listOf("https://www.bilibili.com/read/cv42bogus",
+            "https://www.bilibili.com/read/cv12345678901234567890123",
+            "https://www.bilibili.com/bangumi/play/ep42bogus",
+            "bilibili://space/-1/42", "bilibili://article/1.5/42",
+            "https://b23.tv:/abc", "https://b23.tv/%2F%2Fevil.invalid")) {
+            assertNull(url, incomingRoute(url))
+        }
     }
 
     @Test fun supportedPagesAndBoundedSeek() {

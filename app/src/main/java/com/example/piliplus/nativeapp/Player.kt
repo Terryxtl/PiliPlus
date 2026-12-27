@@ -43,7 +43,8 @@ fun qualityLabel(q: Int) = mapOf(16 to "360P", 32 to "480P", 64 to "720P", 80 to
 fun Video(route: String, open: Open, back: () -> Unit) {
     val app = LocalApp.current
     val routeId = route.substringBefore('?').substringBefore('#')
-    val account = signedIn()
+    val identity by app.accounts.state.collectAsState()
+    val account = (identity as? Identity.Signed)?.account
     // Picking another 合集 episode replaces the video in place, as upstream's intro does.
     var current by rememberSaveable(route) { mutableStateOf(routeId) }
     val id = current
@@ -95,6 +96,12 @@ fun Video(route: String, open: Open, back: () -> Unit) {
             }) { Icon(Icons.Default.Share, "分享视频") }
             if (signedIn() != null) TextButton({ open("share:video:$id") }) { Text("分享给联系人") }
         }
+        // A cold link can arrive before the account vault has been checked. Do not read
+        // guest history or create a player for the wrong owner while verification runs.
+        if (identity === Identity.Checking) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            return@Column
+        }
         Load(id to account, {
             val detail = app.api.guest { detail(id) }
             detail to app.videoStart(detail, if (fromRoute) route else id, account)
@@ -136,7 +143,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                                     else -> null
                                 },
                                 wide = sideBySide, extras = extras,
-                                audioOnly = audioOnly, toggleAudioOnly = { audioOnly = !audioOnly })
+                                owner = account, audioOnly = audioOnly, toggleAudioOnly = { audioOnly = !audioOnly })
                         }
                     }
                 }
@@ -240,7 +247,7 @@ internal suspend fun PiliApp.resumePosition(shelf: Shelf, id: String): Long {
 private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, full: Boolean,
                      fullscreen: () -> Unit, previous: (() -> Unit)? = null, next: (() -> Unit)? = null,
                      cacheKey: String? = null, wide: Boolean = false, extras: VideoExtrasState? = null,
-                     audioOnly: Boolean = false, toggleAudioOnly: (() -> Unit)? = null) {
+                     owner: Active? = null, audioOnly: Boolean = false, toggleAudioOnly: (() -> Unit)? = null) {
     val app = LocalApp.current
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -301,7 +308,6 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
     }
-    val owner = remember(player) { (app.accounts.state.value as? Identity.Signed)?.account }
     DisposableEffect(player, lifecycle) {
         var lastReport = Long.MIN_VALUE
         var started = false
@@ -488,6 +494,9 @@ internal data class VideoStart(val part: Int, val position: Long?)
 // from another part, a different account, or the guest library into signed playback.
 internal fun PiliApp.videoStart(detail: Detail, route: String, account: Active?): VideoStart {
     val path = route.substringBefore('?')
+    if ('@' in path && (account == null || account.profile.mid != route.option("historyMid"))) {
+        return VideoStart(0, 0)
+    }
     val page = path.substringAfter('#', "").substringBefore('@').toIntOrNull()
     val cid = route.option("cid")
     val requested = cid?.let { value -> detail.parts.indexOfFirst { it.cid == value }.takeIf { it >= 0 } }

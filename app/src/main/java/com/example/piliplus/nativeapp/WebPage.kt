@@ -114,9 +114,9 @@ internal fun webRoute(input: String): String? {
         "note", "note-app" -> uri.parameter("cvid")?.toLongOrNull()?.takeIf { it > 0 }?.let { "article:$it" }
         "dynamic", "opus" -> segments.lastOrNull()?.takeIf(::validDynamicId)?.let { "dynamic:$it" }
         "space" -> firstNumber(path)?.let { "user:$it" }
-        "read" -> Regex("""cv([1-9]\d{0,17})""", RegexOption.IGNORE_CASE).find(path)?.groupValues?.get(1)?.let { "article:$it" }
-            ?: Regex("""rl([1-9]\d{0,17})""", RegexOption.IGNORE_CASE).find(path)?.groupValues?.get(1)?.let { "readlist:$it" }
-        "bangumi" -> Regex("""/(ss|ep)([1-9]\d{0,17})""").find(path)?.let { "${it.groupValues[1]}:${it.groupValues[2]}" }
+        "read" -> Regex("""/cv([1-9]\d{0,17})/?$""", RegexOption.IGNORE_CASE).find(path)?.groupValues?.get(1)?.let { "article:$it" }
+            ?: Regex("""/rl([1-9]\d{0,17})/?$""", RegexOption.IGNORE_CASE).find(path)?.groupValues?.get(1)?.let { "readlist:$it" }
+        "bangumi" -> Regex("""/(ss|ep)([1-9]\d{0,17})/?$""").find(path)?.let { "${it.groupValues[1]}:${it.groupValues[2]}" }
         "topic", "topic-detail" -> uri.parameter("topic_id")?.toLongOrNull()?.takeIf { it > 0 }?.let { "topic:$it" }
         "bubble", "tribee" -> if (segments.getOrNull(1) == "home") firstNumber(path)?.let { "bubble:$it" } else null
         else -> null
@@ -136,12 +136,12 @@ internal fun bilibiliSchemeRoute(uri: URI): String? {
     val path = uri.rawPath.orEmpty()
     return when (uri.host?.lowercase()) {
         "video" -> return videoRoute(uri.toString())
-        "space" -> if (path.startsWith("/realname")) null else firstNumber(path)?.let { "user:$it" }
+        "space" -> path.trim('/').positiveId()?.let { "user:$it" }
         "live" -> firstNumber(path)?.let { "live:$it" }
         "pgc" -> firstNumber(path)?.let { if ("/ep/" in path) "ep:$it" else "ss:$it" }
         "bangumi" -> if (path.startsWith("/season")) firstNumber(path)?.let { "ss:$it" } else null
         "opus", "following" -> path.split('/').lastOrNull { it.isNotEmpty() }?.takeIf(::validDynamicId)?.let { "dynamic:$it" }
-        "article" -> firstNumber(path)?.let { "article:$it" }
+        "article" -> path.trim('/').positiveId()?.let { "article:$it" }
         else -> null
     }?.withLinkOptions(uri)
 }

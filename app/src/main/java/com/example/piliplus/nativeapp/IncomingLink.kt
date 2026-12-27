@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 internal fun incomingRoute(raw: String): String? {
     if (raw.length !in 1..4096 || raw.any { it.isWhitespace() || it.isISOControl() }) return null
     val uri = runCatching { URI(raw) }.getOrNull() ?: return null
-    if (uri.rawUserInfo != null || uri.port != -1) return null
+    if (uri.rawAuthority != uri.host) return null
     val host = uri.host?.lowercase() ?: return null
     val scheme = uri.scheme?.lowercase()
     if (scheme == "https" || scheme == "http") {

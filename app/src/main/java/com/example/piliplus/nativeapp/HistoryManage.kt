@@ -133,6 +133,11 @@ internal fun HistoryHome(active: Active, open: Open, back: () -> Unit) {
                                 val route = record.route
                                 when {
                                     selecting -> checked = checked.toggle(record.kid)
+                                    // A saved back stack can outlive the account that supplied this offset.
+                                    record.business == "archive" && route != null -> {
+                                        val separator = if ('?' in route) '&' else '?'
+                                        open("$route${separator}historyMid=${active.profile.mid}")
+                                    }
                                     route != null -> open(route)
                                     else -> app.note(record.notice ?: "暂不支持打开该记录")
                                 }
