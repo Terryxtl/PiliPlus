@@ -489,4 +489,49 @@ class SteinEntryTest {
             .map { it.queryParameter("cid") })
         assertEquals(0L, app.player!!.currentPosition)
     }
+
+    @Test fun nestedChoicesBackAndGuestReopenDoNotUseBranchOffsets() {
+        app.edges = { id ->
+            when (id) {
+                null -> ROOT_EDGE
+                "72" -> """{"edge_id":72,"edges":{"questions":[{"choices":[
+                    {"id":91,"cid":39,"option":"穿过山洞"}]}]}}"""
+                "91" -> """{"edge_id":91,"is_leaf":1}"""
+                else -> error("Unexpected edge $id")
+            }
+        }
+        click("测试投稿")
+        val root = ready(19)
+        finish(root)
+        click("走左边")
+        val child = ready(39, root)
+        rule.onNodeWithText("穿过山洞").assertDoesNotExist()
+        finish(child)
+        click("穿过山洞")
+        val leaf = ready(39, child)
+        click("全屏")
+        back()
+        shown("简介")
+        assertSame(leaf, app.player)
+        finish(leaf)
+        shown("本分支已结束")
+        back()
+        val parent = ready(39, leaf)
+        finish(parent)
+        shown("穿过山洞")
+        rule.onNodeWithText("走左边").assertDoesNotExist()
+        click("重播本段")
+        watch(parent, 2700)
+        back()
+        val restored = ready(19, parent)
+        back()
+        shown("测试投稿")
+        val queue = app.writes
+        kotlinx.coroutines.runBlocking { queue.async { Unit }.await() }
+        assertEquals(0L, app.library.progress(Shelf.HISTORY, "BV17x411w7KC#0"))
+        click("测试投稿")
+        ready(19, restored)
+        rule.waitUntil(UI_WAIT) { edges().size >= 6 }
+        assertEquals(listOf(null, "72", "91", "72", null, null), edges().map { it.queryParameter("edge_id") })
+    }
 }

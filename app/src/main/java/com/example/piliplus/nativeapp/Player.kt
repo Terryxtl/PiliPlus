@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,7 +50,13 @@ fun Video(route: String, open: Open, back: () -> Unit) {
     var current by rememberSaveable(route) { mutableStateOf(routeId) }
     val id = current
     val fromRoute = id == routeId
-    var chosenPart by rememberSaveable(id, account) { mutableIntStateOf(-1) }
+    // SaveableStateProvider restores a covered page without checking the old inputs.
+    // Validate the owner on restoration as well as resetting on a live account switch.
+    val ownerMid = account?.profile?.mid ?: 0L
+    var chosenPart by rememberSaveable(id, account, saver = Saver<MutableIntState, LongArray>(
+        save = { longArrayOf(ownerMid, it.intValue.toLong()) },
+        restore = { if (it[0] == ownerMid) mutableIntStateOf(it[1].toInt()) else null }
+    )) { mutableIntStateOf(-1) }
     var initialPart by remember(id, account) { mutableIntStateOf(0) }
     val sharePart = chosenPart.takeIf { it >= 0 } ?: initialPart
     var full by rememberSaveable { mutableStateOf(false) }

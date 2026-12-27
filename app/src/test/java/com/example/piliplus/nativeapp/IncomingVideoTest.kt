@@ -327,6 +327,26 @@ class IncomingVideoTest {
             rule.onNodeWithText(BV).assertDoesNotExist()
         }
     }
+
+    @Test fun savedManualPartBelongsToTheRestoredAccountOnly() {
+        shown("测试投稿")
+        send("$LINK?p=1")
+        playing(19, 0)
+        click("P2 结尾")
+        playing(20, 0)
+        send("bilibili://article/42")
+        shown("专栏详情")
+        back()
+        playing(20, 0)
+        send("bilibili://article/42")
+        shown("专栏详情")
+        assertTrue(app.accounts.logout())
+        assertTrue(app.accounts.state.value is Identity.Guest)
+        back()
+        playing(19, 0)
+        assertEquals(listOf("19", "20", "20", "19"),
+            app.requests.filter { it.encodedPath.endsWith("/playurl") }.map { it.queryParameter("cid") })
+    }
 }
 
 @RunWith(RobolectricTestRunner::class)
