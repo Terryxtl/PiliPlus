@@ -63,7 +63,9 @@ class WhisperApp : TestApp() {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = WhisperApp::class)
 class WhisperExtrasTest {
-    @get:Rule val rule = createComposeRule()
+    // Resume effects on the Compose test scheduler after IO, never inline on an IO worker.
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @get:Rule val rule = createComposeRule(effectContext = kotlinx.coroutines.test.StandardTestDispatcher())
     private val app get() = RuntimeEnvironment.getApplication() as WhisperApp
 
     private fun shown(text: String): SemanticsNodeInteraction {

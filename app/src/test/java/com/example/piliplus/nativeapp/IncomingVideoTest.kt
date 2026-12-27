@@ -97,7 +97,9 @@ class IncomingApp : TestApp() {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = IncomingApp::class, qualifiers = "w411dp-h850dp")
 class IncomingVideoTest {
-    @get:Rule val rule = createAndroidComposeRule<MainActivity>()
+    // Resume effects on the Compose test scheduler after IO, never inline on an IO worker.
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @get:Rule val rule = createAndroidComposeRule<MainActivity>(effectContext = kotlinx.coroutines.test.StandardTestDispatcher())
     private val app get() = rule.activity.application as IncomingApp
 
     private fun send(url: String) = rule.runOnIdle {

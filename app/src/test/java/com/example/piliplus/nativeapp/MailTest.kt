@@ -59,7 +59,9 @@ class MailApp : TestApp() {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = MailApp::class)
 class MailEntryTest {
-    @get:Rule val rule = createAndroidComposeRule<MainActivity>()
+    // Resume effects on the Compose test scheduler after IO, never inline on an IO worker.
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @get:Rule val rule = createAndroidComposeRule<MainActivity>(effectContext = kotlinx.coroutines.test.StandardTestDispatcher())
     private val app get() = rule.activity.application as MailApp
     private fun shown(text: String): SemanticsNodeInteraction {
         rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
