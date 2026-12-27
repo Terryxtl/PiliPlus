@@ -110,14 +110,18 @@ internal fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.
         LaunchedEffect(page, state.loading) {
             // On back the retained list may already contain this page.
             if (!state.loading) return@LaunchedEffect
-            val result = withContext(Dispatchers.IO) { runCatching { fetch(page) } }
-            if (revision != state.revision || page != state.page) return@LaunchedEffect
-            result.onSuccess { batch ->
-                val merged = (state.entries + batch).distinctBy { it.id }
-                state.end = !paginate || merged.size == state.entries.size
-                state.entries = merged
-            }.onFailure { state.error = it.readable() }
-            state.loading = false
+            // As in Load, deliver the response on Android's main looper. A test frame
+            // clock may otherwise resume the composition inline on the IO worker.
+            withContext(Dispatchers.Main.immediate) {
+                val result = withContext(Dispatchers.IO) { runCatching { fetch(page) } }
+                if (revision != state.revision || page != state.page) return@withContext
+                result.onSuccess { batch ->
+                    val merged = (state.entries + batch).distinctBy { it.id }
+                    state.end = !paginate || merged.size == state.entries.size
+                    state.entries = merged
+                }.onFailure { state.error = it.readable() }
+                state.loading = false
+            }
         }
         // Capture the same immutable list for both the grid count and cell lookup.
         val visibleEntries = state.entries
