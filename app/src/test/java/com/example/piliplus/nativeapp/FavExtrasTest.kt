@@ -226,7 +226,7 @@ class FavExtrasEntryTest {
             }
         }
         shown("提交").performClick()
-        rule.waitUntil(UI_WAIT) { feedOnMain.get() != null && doneOnMain.get() != null }
+        rule.waitForMainCallback { feedOnMain.get() != null && doneOnMain.get() != null }
         assertEquals(true, feedOnMain.get())
         assertEquals(true, doneOnMain.get())
     }
@@ -255,7 +255,7 @@ class FavExtrasEntryTest {
         assertTrue(posts().isEmpty())
         shown("保存排序").performClick()
         shown("保存").performClick()
-        rule.waitUntil(UI_WAIT) { closed }
+        rule.waitForMainCallback { closed }
         val post = posts().single()
         assertEquals("/x/v3/fav/resource/sort", post.url.encodedPath)
         assertEquals("5", post.favFields()["media_id"])

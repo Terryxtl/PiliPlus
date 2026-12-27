@@ -213,7 +213,7 @@ class LiveChatEntryTest {
         assertTrue(posts.isEmpty())
         tap("发送")
         tap("确认发送")
-        rule.waitUntil(UI_WAIT) { sent == 1 }
+        rule.waitForMainCallback { sent == 1 }
         val fields = posts.single().chatFields()
         assertEquals("主播好", fields["msg"])
         assertEquals("5", fields["roomid"])

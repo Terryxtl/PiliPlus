@@ -182,7 +182,7 @@ class DanmakuSendEntryTest {
         assertTrue(posts.isEmpty())
         tap("发送")
         tap("确认发送")
-        rule.waitUntil(UI_WAIT) { sent.isNotEmpty() }
+        rule.waitForMainCallback { sent.isNotEmpty() }
         val fields = posts.single().dmFields()
         assertEquals("/x/v2/dm/post", posts.single().url.encodedPath)
         assertEquals("测试弹幕", fields["msg"])

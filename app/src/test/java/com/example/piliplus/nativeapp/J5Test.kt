@@ -284,7 +284,7 @@ class J5EntryTest {
         assertTrue(app.posts.isEmpty())
         rule.j5Tap("提交")
         rule.j5Tap("确定提交")
-        rule.waitUntil(UI_WAIT) { resumed == 1 }
+        rule.waitForMainCallback { resumed == 1 }
         val body = JSONObject(app.posts.single().bodyText())
         assertEquals(65.0, body.getJSONArray("segments").getJSONObject(0).getJSONArray("segment").getDouble(1), 0.0)
         rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText("结束：1:05").fetchSemanticsNodes().isEmpty() }

@@ -164,7 +164,7 @@ class ContactSaveTest {
         assertTrue(posts().isEmpty())
         rule.onNodeWithText("发送").performClick()
         shown("确认发送").performClick()
-        rule.waitUntil(UI_WAIT) { left == 1 }
+        rule.waitForMainCallback { left == 1 }
         assertEquals(2, posts().size)
         assertEquals(listOf("7", "1"), posts().map { it.j2Form()["msg[msg_type]"] })
         assertTrue(posts().all { it.j2Form()["msg[receiver_id]"] == "77" })
