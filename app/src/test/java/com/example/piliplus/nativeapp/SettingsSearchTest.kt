@@ -213,6 +213,9 @@ class SettingsSearchTest {
             }
         }
         see("相关番剧")
+        // The group header and the result rows must replace the loading state together.
+        rule.onNodeWithText("没有找到相关结果").assertDoesNotExist()
+        rule.onAllNodesWithTag("skeleton").assertCountEquals(0)
         see("合成番剧")
         see("第二部番剧")
         see("合成用户")
@@ -229,6 +232,8 @@ class SettingsSearchTest {
         rule.onNodeWithTag("searchAll").performScrollToNode(hasText("加载更多"))
         press("加载更多")
         see("第二页视频")
+        rule.onNodeWithText("没有找到相关结果").assertDoesNotExist()
+        rule.onNodeWithText("重试").assertDoesNotExist()
         assertEquals(1, app.calls.count { "/search/all/v2" in it })
         assertTrue(app.calls.any { "/search/type" in it && "page=2" in it && "search_type=video" in it })
         rule.onNodeWithText("加载更多").assertDoesNotExist()

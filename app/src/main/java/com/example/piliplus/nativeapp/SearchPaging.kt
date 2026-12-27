@@ -9,7 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 // One session per search destination, including searches opened from a video's tags.
 // Keep at most the active keyword and one set of pages per tab, outside the Bundle.
@@ -30,27 +32,63 @@ internal class SearchSession {
         tabs[type]?.takeIf { it.filter == filter } ?: SearchPager<Entry>(filter).also { tabs[type] = it }
 }
 
+// A grid's title, rows and footer must see the same result, even when Compose
+// subcomposes a lazy item after the next network response has arrived.
+internal data class SearchPageState<T>(
+    val items: List<T> = emptyList(),
+    val header: SearchAllPage? = null,
+    val page: Int = 1,
+    val pages: Int = 0,
+    val loading: Boolean = true,
+    val error: String? = null,
+    val end: Boolean = false,
+    val grid: LazyGridState = LazyGridState(),
+    val refreshing: Boolean = false,
+)
+
 internal class SearchPager<T>(val filter: Any? = null) {
-    var grid = LazyGridState()
-    var items by mutableStateOf(emptyList<T>())
-    var header by mutableStateOf<SearchAllPage?>(null)
-    var page by mutableIntStateOf(1)
-    var revision by mutableIntStateOf(0)
-    var loading by mutableStateOf(true)
-    var error by mutableStateOf<String?>(null)
-    var end by mutableStateOf(false)
-    var pages = 0
+    var state by mutableStateOf(SearchPageState<T>())
+        private set
 
     fun reload() {
-        grid = LazyGridState()
-        revision++
-        items = emptyList()
-        header = null
-        page = 1
-        pages = 0
-        error = null
-        loading = true
-        end = false
+        state = SearchPageState(refreshing = true)
+    }
+
+    fun request(previous: SearchPageState<T>) {
+        if (state !== previous || previous.loading) return
+        val next = if (previous.error == null) previous.page + 1 else previous.page
+        state = previous.copy(page = next, error = null, loading = true)
+    }
+
+    suspend fun load(
+        request: SearchPageState<T>, itemKey: (T) -> String, fetch: suspend (Int) -> SearchBatch<T>,
+        firstAid: (Long) -> Unit,
+    ) = withContext(Dispatchers.Main.immediate) {
+        // Each fetch delegates blocking calls to Bili.guest on IO. Publish the whole
+        // result on the UI thread, never from a network continuation during layout.
+        if (state !== request || !request.loading) return@withContext
+        val batch = try {
+            fetch(request.page)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ensureActive()
+            if (state === request) state = request.copy(error = e.readable(), loading = false, refreshing = false)
+            return@withContext
+        }
+        ensureActive()
+        if (state !== request) return@withContext
+        val pages = batch.pages.takeIf { it > 0 } ?: request.pages
+        val merged = (request.items + batch.items).distinctBy(itemKey)
+        state = request.copy(
+            items = merged,
+            header = if (request.page == 1) batch.header else request.header,
+            pages = pages,
+            end = merged.size == request.items.size || pages in 1..request.page,
+            loading = false,
+            refreshing = false,
+        )
+        if (request.page == 1) firstAid(batch.firstAid)
     }
 }
 
@@ -60,55 +98,30 @@ internal fun <T> SearchGrid(
     pager: SearchPager<T>, cell: Dp, itemKey: (T) -> String,
     fetch: suspend (Int) -> SearchBatch<T>, modifier: Modifier = Modifier,
     firstAid: (Long) -> Unit = {}, skeleton: Boolean = false,
-    prefix: LazyGridScope.(SearchAllPage?) -> Unit = {},
+    prefix: LazyGridScope.(SearchAllPage?, Boolean) -> Unit = { _, _ -> },
     content: @Composable (T) -> Unit,
 ) {
-    val revision = pager.revision
-    key(pager, revision) {
-        val page = pager.page
-        LaunchedEffect(page, pager.loading) {
-            // Leaving the tab cancels a pending request. Resume only that request on return.
-            if (!pager.loading) return@LaunchedEffect
-            val batch = try {
-                fetch(page)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                ensureActive()
-                if (pager.revision == revision) {
-                    pager.error = e.readable()
-                    pager.loading = false
-                }
-                return@LaunchedEffect
-            }
-            ensureActive()
-            if (pager.revision != revision) return@LaunchedEffect
-            if (page == 1) pager.header = batch.header
-            if (batch.pages > 0) pager.pages = batch.pages
-            val merged = (pager.items + batch.items).distinctBy(itemKey)
-            pager.end = merged.size == pager.items.size || pager.pages in 1..page
-            pager.items = merged
-            pager.loading = false
-            if (page == 1) firstAid(batch.firstAid)
+    val state = pager.state
+    key(pager, state.grid) {
+        // Leaving the tab cancels a pending request. Resume only that request on return.
+        LaunchedEffect(state.page, state.loading) {
+            if (state.loading) pager.load(state, itemKey, fetch, firstAid)
         }
-        val visible = pager.items
-        val header = pager.header
-        val empty = visible.isEmpty() && header?.groups.isNullOrEmpty()
-        PullToRefreshBox(pager.loading && page == 1 && revision > 0, pager::reload, Modifier.fillMaxSize()) {
-            LazyVerticalGrid(GridCells.Adaptive(cell), modifier.fillMaxSize(), state = pager.grid,
+        val empty = state.items.isEmpty() && state.header?.groups.isNullOrEmpty()
+        PullToRefreshBox(state.refreshing, pager::reload, Modifier.fillMaxSize()) {
+            LazyVerticalGrid(GridCells.Adaptive(cell), modifier.fillMaxSize(), state = state.grid,
                 contentPadding = PaddingValues(7.dp)) {
-                prefix(header)
-                items(visible, key = itemKey) { content(it) }
-                val placeholders = skeleton && pager.loading && empty
+                prefix(state.header, state.items.isNotEmpty())
+                items(state.items, key = itemKey) { content(it) }
+                val placeholders = skeleton && state.loading && empty
                 if (placeholders) items(10, key = { "skeleton:$it" }) { SkeletonCover() }
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    val error = pager.error
                     when {
-                        error != null -> Failure(error) { pager.error = null; pager.loading = true }
+                        state.error != null -> Failure(state.error) { pager.request(state) }
                         placeholders -> Spacer(Modifier.height(1.dp))
-                        pager.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        state.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                         empty -> Failure("没有找到相关结果", pager::reload)
-                        !pager.end -> TextButton({ pager.page = page + 1; pager.loading = true }) { Text("加载更多") }
+                        !state.end -> TextButton({ pager.request(state) }) { Text("加载更多") }
                         else -> TextButton(pager::reload) { Text("刷新") }
                     }
                 }

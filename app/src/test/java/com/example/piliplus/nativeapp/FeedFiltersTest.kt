@@ -253,7 +253,12 @@ class FeedFiltersTest {
         // Digits equal to the first result's aid open that video once.
         rule.onNode(hasSetTextAction()).performTextReplacement("170001")
         rule.onNodeWithText("搜索").performClick()
-        rule.waitUntil(UI_WAIT) { opened.size == 2 }
+        rule.waitUntil(UI_WAIT) {
+            // The numeric jump arrives on the main thread after the search response.
+            rule.waitForIdle()
+            opened.size == 2
+        }
+        assertTrue(app.calls.any { "/search/all/v2" in it && "keyword=170001" in it })
         assertEquals("BV17x411w7KC", opened.last())
     }
 

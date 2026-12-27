@@ -48,7 +48,7 @@ internal fun SearchAllResults(keyword: String, open: Open, filter: SearchVideoFi
                 SearchBatch(data.videos, data.pages, data.firstAid, data)
             } else searchVideos(keyword, page, filter).batch()
         }
-    }, modifier = Modifier.testTag("searchAll"), firstAid = firstAid, skeleton = true, prefix = { head ->
+    }, modifier = Modifier.testTag("searchAll"), firstAid = firstAid, skeleton = true, prefix = { head, hasVideos ->
         head?.groups?.forEach { group ->
             item(key = "group:" + group.type, span = { GridItemSpan(maxLineSpan) }) {
                 Column(Modifier.fillMaxWidth()) {
@@ -59,7 +59,7 @@ internal fun SearchAllResults(keyword: String, open: Open, filter: SearchVideoFi
                 }
             }
         }
-        if (pager.items.isNotEmpty()) {
+        if (hasVideos) {
             item(key = "videos", span = { GridItemSpan(maxLineSpan) }) {
                 SearchAllHeader("相关视频", head?.counts?.get("video")) { showType(0) }
             }

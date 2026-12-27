@@ -230,6 +230,8 @@ class SearchJourneyTest {
         assertEquals("live:72", items.single { it.title == "房间乙" }.id)
         assertEquals("BV17x411w7KC", items.single { it.title == "测试投稿" }.id)
         start()
+        // Wait for the first group before asking the lazy grid to scroll past it.
+        shown("相关番剧")
         rule.onNodeWithTag("searchAll").performScrollToNode(hasText("房间乙"))
         press("房间乙")
         shown("房间详情72")
@@ -465,6 +467,9 @@ class SearchJourneyTest {
             press("筛选")
             rule.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
             shown(result)
+            rule.onNodeWithText("没有找到相关结果").assertDoesNotExist()
+            rule.onAllNodesWithTag("skeleton").assertCountEquals(0)
+            rule.onNodeWithText("加载更多").assertDoesNotExist()
             assertEquals(count + 1, app.queries.size)
             assertEquals("1", app.queries.last().queryParameter("page"))
         }
