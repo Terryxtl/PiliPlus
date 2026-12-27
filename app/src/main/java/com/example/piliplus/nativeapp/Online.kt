@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -41,7 +42,7 @@ fun OnlineLibrary(open: Open, active: Active) {
     Action("空间隐私", Icons.Default.Settings) { open("spaceSettings") }
     ListItem({ Text("同步播放进度") }, supportingContent = {
         Text(if (private) "无痕模式下不上传" else "仅本次登录有效，只上传开始播放后产生的新进度")
-    }, trailingContent = { Switch(enabled && !private, { active.reportHistory.value = it }, enabled = !private) })
+    }, trailingContent = { Switch(enabled && !private, active::setReporting, Modifier.testTag("reportHistory"), enabled = !private) })
     HorizontalDivider(Modifier.padding(12.dp))
     Text("本机资料", Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.primary)
 }

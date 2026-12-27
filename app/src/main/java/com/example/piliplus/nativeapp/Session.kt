@@ -192,7 +192,23 @@ class Expired : IOException()
 class Profile(val mid: Long, val name: String, val face: String, internal val webKey: String = "")
 class Active(val profile: Profile, internal val session: Session) {
     // A fresh login or process restart always requires a new opt-in.
-    val reportHistory = MutableStateFlow(false)
+    private val reporting = MutableStateFlow(false)
+    val reportHistory: StateFlow<Boolean> = reporting
+    private var consent: Any? = null
+
+    // Switching off invalidates even queued work that wakes up after a new opt-in.
+    @Synchronized internal fun setReporting(enabled: Boolean) {
+        consent = if (enabled) Any() else null
+        reporting.value = enabled
+    }
+
+    @Synchronized internal fun reportConsent() = consent
+
+    @Synchronized internal fun stopReporting(expected: Any): Boolean {
+        if (consent !== expected) return false
+        setReporting(false)
+        return true
+    }
     internal val unread = Unread()
 }
 
@@ -219,7 +235,7 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
 
     private fun change(identity: Identity) {
         generation++
-        (current.value as? Identity.Signed)?.account?.reportHistory?.value = false
+        (current.value as? Identity.Signed)?.account?.setReporting(false)
         current.value = identity
     }
 

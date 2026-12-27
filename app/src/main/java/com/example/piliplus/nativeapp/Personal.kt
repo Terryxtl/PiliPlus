@@ -194,7 +194,8 @@ fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit, blockRules: (() 
     val general = @Composable {
         Text("主题模式", Modifier.padding(16.dp).settingFocus("theme", focus))
         Choices(listOf("跟随系统", "亮色", "暗色"), mode, theme)
-        for ((key, title) in listOf("auto" to "自动播放", "dm" to "显示弹幕", "resume" to "记忆播放", "private" to "无痕模式（不新增观看和搜索记录）")) {
+        for ((key, title) in listOf("auto" to "自动播放", "dm" to "显示弹幕", "resume" to "记忆播放",
+            "continuePlayingPart" to "续播上次分P", "private" to "无痕模式（不新增观看和搜索记录）")) {
             var checked by remember(key) { mutableStateOf(app.prefs.getBoolean(key, key != "private")) }
             ListItem({ Text(title) }, Modifier.settingFocus(key, focus), trailingContent = {
                 Switch(checked, {

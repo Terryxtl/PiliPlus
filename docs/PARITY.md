@@ -153,7 +153,7 @@
 |[sponsor_block](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/sponsor_block/view.dart)|跳过片段、标记|部分 · 默认关闭，按类别跳过或提示，可提交片段，未做投票|
 |[subscription](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/subscription/view.dart)|订阅列表|部分 · 订阅列表分页、宽屏两栏，确认后取消订阅|
 |[subscription_detail](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/subscription_detail/view.dart)|订阅内容、取消|部分 · 订阅收藏夹或合集的视频分页，确认后取消订阅|
-|[video](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/view.dart)|播放暂停、进度、手势、倍速、画质、字幕、弹幕、全屏、画中画|部分 · Media3 单时间轴、变速、手势、全屏、循环、前台媒体控制、公开 AVC/AAC 切换与 BCC 字幕。0.3.1 增加手动画中画、长按恢复与退后台暂停。缺自动小窗、后台音频服务和双架构验证，见[播放器记录](PLAYBACK.md)|
+|[video](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/view.dart)|播放暂停、进度、手势、倍速、画质、字幕、弹幕、全屏、画中画|部分 · Media3 单时间轴、变速、手势、全屏、循环、前台媒体控制、公开 AVC/AAC 切换与 BCC 字幕、互动视频结束选项与分支回退、按账号续播和可选心跳。0.3.1 增加手动画中画、长按恢复与退后台暂停。缺自动小窗、后台音频服务和双架构验证，见[播放器记录](PLAYBACK.md)|
 |[video/ai_conclusion](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/ai_conclusion/view.dart)|AI摘要与跳转|部分 · 摘要与提纲跳转，游客可能无权限|
 |[video/download_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/download_panel/view.dart)|选集、清晰度、缓存|部分 · 普通投稿选 P 与画质、重复检查与许可提示，缺分轨、批量合集和音质|
 |[video/introduction/local](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/video/introduction/local/view.dart)|离线详情、切换分集|部分 · 分集列表进入本地回放与续播，缺播放器内切集和完整离线详情|

@@ -63,7 +63,7 @@ class MultiAccountTest {
     @Test fun freshOwnerAfterSwitchRejectsOldHeartbeatAndQueuedLogout() {
         val first = f.signIn()
         val previous = accounts.state.value
-        first.reportHistory.value = true
+        first.setReporting(true)
         add()
         assertFalse(first.reportHistory.value)
         assertFalse(current.reportHistory.value)

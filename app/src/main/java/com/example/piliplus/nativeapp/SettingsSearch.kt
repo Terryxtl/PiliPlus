@@ -66,6 +66,8 @@ internal val SETTING_ENTRIES: List<SettingEntry> = listOf(
     SettingEntry("自动播放", SET_GENERAL, "settings", "auto", listOf("播放", "打开视频"), toggle = true),
     SettingEntry("显示弹幕", SET_GENERAL, "settings", "dm", listOf("弹幕", "开关"), toggle = true),
     SettingEntry("记忆播放", SET_GENERAL, "settings", "resume", listOf("进度", "续播", "断点", "上次播放"), toggle = true),
+    SettingEntry("续播上次分P", SET_GENERAL, "settings", "continuePlayingPart", listOf("记忆播放", "选集"),
+        "登录后记忆播放开启时生效", toggle = true),
     SettingEntry("无痕模式", SET_GENERAL, "settings", "private", listOf("隐私", "历史", "观看记录", "搜索记录", "搜索历史"),
         "不新增观看和搜索记录", toggle = false),
     SettingEntry("弹幕屏蔽", SET_GENERAL, "danmakuBlock", null,

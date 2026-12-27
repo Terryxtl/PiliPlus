@@ -177,7 +177,12 @@ internal fun HistoryHome(active: Active, open: Open, back: () -> Unit) {
                     if (pending.pause) "暂停后，账号不再记录新的观看历史" else "恢复后，账号继续记录观看历史",
                     if (pending.pause) "确认暂停" else "确认恢复", { write = null },
                     { app.accounts.scoped(active) { pauseHistory(it, pending.pause) } },
-                    { write = null; pausedNow = pending.pause; app.note(if (pending.pause) "已暂停观看记录" else "已恢复观看记录") })
+                    {
+                        write = null
+                        pausedNow = pending.pause
+                        if (pending.pause) active.setReporting(false)
+                        app.note(if (pending.pause) "已暂停观看记录" else "已恢复观看记录")
+                    })
             }
         }
     }

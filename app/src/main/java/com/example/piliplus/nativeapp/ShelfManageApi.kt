@@ -199,7 +199,7 @@ internal fun AccountApi.historySearch(session: Session, keyword: String, page: I
 
 /** Whether recording is paused (upstream historyStatus). */
 internal fun AccountApi.historyPaused(session: Session): Boolean =
-    signedRoot(HISTORY_SHADOW, session, mapOf("jsonp" to "jsonp")).optBoolean("data", false)
+    signedRoot(HISTORY_SHADOW, session, mapOf("jsonp" to "jsonp")).getBoolean("data")
 
 // ---- signed-in writes (only after ConfirmWrite) ----
 

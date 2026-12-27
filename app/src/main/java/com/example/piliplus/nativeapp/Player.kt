@@ -49,7 +49,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
     var current by rememberSaveable(route) { mutableStateOf(routeId) }
     val id = current
     val fromRoute = id == routeId
-    var chosenPart by rememberSaveable(id) { mutableIntStateOf(-1) }
+    var chosenPart by rememberSaveable(id, account) { mutableIntStateOf(-1) }
     var initialPart by remember(id, account) { mutableIntStateOf(0) }
     val sharePart = chosenPart.takeIf { it >= 0 } ?: initialPart
     var full by rememberSaveable { mutableStateOf(false) }
@@ -81,7 +81,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
         }
     }
     val quality = app.prefs.getInt("quality", 32)
-    val pip = (LocalActivity.current as? MainActivity)?.inPip == true
+    val pip by rememberUpdatedState((LocalActivity.current as? MainActivity)?.inPip == true)
     // Side by side only while the page chrome shows; fullscreen and PiP keep the single player.
     val wide = rememberWindowLayout().twoPane && !full && !pip
     BackHandler(full) { full = false }
@@ -104,23 +104,37 @@ fun Video(route: String, open: Open, back: () -> Unit) {
         }
         Load(id to account, {
             val detail = app.api.guest { detail(id) }
-            detail to app.videoStart(detail, if (fromRoute) route else id, account)
+            detail to app.loadVideoStart(detail, if (fromRoute) route else id, account)
         }) { (detail, start) ->
             SideEffect { initialPart = start.part }
+            val index = chosenPart.takeIf { it in detail.parts.indices } ?: start.part
+            val story = remember(index) {
+                if (detail.interactive) SteinPath(SteinNode(detail.parts[index].cid)) else null
+            }
+            val visit = story?.current
+            BackHandler(!full && visit?.node?.edgeId != null) { story?.previous() }
+            if (visit != null) LaunchedEffect(visit, visit.attempt) { visit.load(app.api, id) }
+            val activeCid = visit?.node?.cid ?: detail.parts[index].cid
             // Chapters, AI summary and segment skipping shared by the player and the 简介 tab.
             val extras = remember { VideoExtrasState() }
             // Movable so switching between the stacked and side-by-side layouts (rotation, fold,
             // fullscreen) moves the player and tab content with their state instead of rebuilding them.
             // Keyed on the video: picking another 合集 episode changes [id] in place.
             val player = remember(id) {
-                movableContentOf { video: Detail, index: Int, sideBySide: Boolean ->
+                movableContentOf { video: Detail, index: Int, sideBySide: Boolean, path: SteinPath? ->
                     val item = video.video
-                    val cid = video.parts[index].cid
+                    val step = path?.current
+                    val cid = step?.node?.cid ?: video.parts[index].cid
+                    val loop = rememberSaveable(index) { mutableStateOf(false) }
+                    if (step?.node?.edgeId != null && !pip) {
+                        TextButton(path::previous) { Text("上一节点") }
+                    }
                     val history = if (video.parts.size == 1) item else
                         item.copy(id = "$id#$index", title = "${item.title} · P${index + 1}")
-                    key(cid) {
+                    key(cid, step) {
                         Load(cid, {
                             val position = when {
+                                step != null && !step.initial -> 0L
                                 index == start.part && chosenPart < 0 && start.position != null -> start.position
                                 !app.prefs.getBoolean("resume", true) || app.prefs.getBoolean("private", false) -> 0L
                                 account != null -> 0L
@@ -142,14 +156,14 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                                     after != null -> ({ switchTo(after.bvid) })
                                     else -> null
                                 },
-                                wide = sideBySide, extras = extras,
+                                wide = sideBySide, extras = extras, story = path, visit = step, loop = loop,
                                 owner = account, audioOnly = audioOnly, toggleAudioOnly = { audioOnly = !audioOnly })
                         }
                     }
                 }
             }
             val tabs = remember(id) {
-                movableContentOf { video: Detail, index: Int, navigate: Open ->
+                movableContentOf { video: Detail, index: Int, navigate: Open, cid: Long ->
                     val item = video.video
                     TabRow(tab) {
                         listOf("简介", "评论", "相关推荐").forEachIndexed { i, value ->
@@ -167,7 +181,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 VideoLikeButton(video.aid, known?.likes?.takeIf { it >= 0 }, navigate)
-                                CacheButton(video, index, navigate)
+                                if (cid == video.parts[index].cid) CacheButton(video, index, navigate)
                                 Toggle(Shelf.FAVORITE, item, if (active == null) "收藏" else "本机收藏")
                                 Toggle(Shelf.LATER, item, if (active == null) "稍后再看" else "本机稍后再看")
                                 CoinButton(video.aid, navigate, known?.copyright)
@@ -185,10 +199,10 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                                 }
                             }
                             season?.let { s -> SeasonBar(s, id) { bvid -> switchTo(bvid) } }
-                            VideoExtrasPanel(id, video.parts[index].cid, item.mid, extras)
+                            VideoExtrasPanel(id, cid, item.mid, extras)
                             VideoNotesPanel(video.aid, { ms -> if (!extras.seek(ms)) app.note("播放器尚未就绪") }, navigate)
                             Text(video.description, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodyMedium)
-                            VideoTagRow(id, video.parts[index].cid, navigate)
+                            VideoTagRow(id, cid, navigate)
                         }
                         1 -> ReplyList(video.aid, 1, navigate, Modifier.fillMaxSize(),
                             route.option("root").takeIf { fromRoute }, route.option("reply").takeIf { fromRoute })
@@ -196,14 +210,13 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                     }
                 }
             }
-            val index = chosenPart.takeIf { it in detail.parts.indices } ?: start.part
             if (wide) Row(Modifier.fillMaxSize()) {
-                Column(Modifier.weight(.62f).fillMaxHeight()) { player(detail, index, true) }
+                Column(Modifier.weight(.62f).fillMaxHeight()) { player(detail, index, true, story) }
                 VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                Column(Modifier.weight(.38f).fillMaxHeight()) { tabs(detail, index, open) }
+                Column(Modifier.weight(.38f).fillMaxHeight()) { tabs(detail, index, open, activeCid) }
             } else {
-                player(detail, index, false)
-                if (!full && !pip) tabs(detail, index, open)
+                player(detail, index, false, story)
+                if (!full && !pip) tabs(detail, index, open, activeCid)
             }
         }
     }
@@ -247,7 +260,8 @@ internal suspend fun PiliApp.resumePosition(shelf: Shelf, id: String): Long {
 private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, full: Boolean,
                      fullscreen: () -> Unit, previous: (() -> Unit)? = null, next: (() -> Unit)? = null,
                      cacheKey: String? = null, wide: Boolean = false, extras: VideoExtrasState? = null,
-                     owner: Active? = null, audioOnly: Boolean = false, toggleAudioOnly: (() -> Unit)? = null) {
+                     owner: Active? = null, audioOnly: Boolean = false, toggleAudioOnly: (() -> Unit)? = null,
+                     story: SteinPath? = null, visit: SteinVisit? = null, loop: MutableState<Boolean>? = null) {
     val app = LocalApp.current
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -280,7 +294,9 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
     val selected = stream.select(quality.takeIf { it in stream.options } ?: stream.quality,
         audio.takeIf { it in stream.audioTracks.indices } ?: 0)
     var resize by rememberSaveable { mutableIntStateOf(0) }
-    var repeat by rememberSaveable { mutableStateOf(false) }
+    val repeatState: MutableState<Boolean> = loop ?: rememberSaveable { mutableStateOf(false) }
+    var repeat by repeatState
+    var endedAtChoice by remember { mutableStateOf(false) }
     var autoNext by rememberSaveable { mutableStateOf(app.prefs.getBoolean("autoNext", false)) }
     val advance by rememberUpdatedState(if (autoNext && !repeat) next else null)
     val player = remember(stream) {
@@ -301,7 +317,7 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
         initialized = true
     }
     LaunchedEffect(repeat) {
-        player.repeatMode = if (repeat) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        player.repeatMode = if (repeat && story == null) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
     // 听视频: the video track is switched off, so only the sound plays.
     LaunchedEffect(player, audioOnly) {
@@ -309,7 +325,8 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
     }
     DisposableEffect(player, lifecycle) {
-        var lastReport = Long.MIN_VALUE
+        val progress = if (owner != null && item != null && cid != null)
+            PlaybackReports(app, owner, item.id.substringBefore('#'), cid) else null
         var started = false
         fun save() {
             if (!started || app.prefs.getBoolean("private", false)) return
@@ -321,27 +338,19 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
                 return
             }
             if (owner == null) {
-                if (app.accounts.state.value is Identity.Guest)
+                // Branch offsets cannot be restored from the guest shelf's root part route.
+                if (visit?.node?.edgeId == null && app.accounts.state.value is Identity.Guest)
                     app.writes.launch { app.library.put(Shelf.HISTORY, item, offset) }
                 return
             }
-            val seconds = if (ended) -1 else offset / 1000
-            if (cid == null || lastReport == seconds || !owner.reportHistory.value) return
-            lastReport = seconds
-            app.reports.launch {
-                if (!owner.reportHistory.value || app.prefs.getBoolean("private", false)) return@launch
-                runCatching {
-                    app.accounts.scoped(owner) { heartbeat(it, item.id.substringBefore('#'), cid, seconds) }
-                }.onFailure {
-                    if (owner.reportHistory.compareAndSet(true, false)) app.note("同步失败，已暂停上传播放进度")
-                }
-            }
+            progress?.save(if (ended) -1 else offset / 1000)
         }
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED && started) {
+                if (playbackState != Player.STATE_ENDED) endedAtChoice = false
+                else if (started || story != null) {
                     save()
-                    advance?.invoke()
+                    if (story != null) endedAtChoice = true else advance?.invoke()
                 }
             }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
@@ -367,7 +376,7 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
         player.addListener(listener)
         val periodic = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
             while (true) {
-                delay(if (owner == null || item == null) 5000 else 30000)
+                delay(5000)
                 if (player.isPlaying) save()
             }
         }
@@ -436,6 +445,8 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
             if (error && !pip) Button({ error = false; player.prepare(); player.play() }, Modifier.align(Alignment.Center)) {
                 Text("播放失败，重试")
             }
+            if (!error && endedAtChoice && story != null && visit != null)
+                SteinEnd(story, visit, player, pip, repeat, advance)
         }
         if (!pip) Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             TextButton(fullscreen) { Text(if (full) "退出全屏" else "全屏") }
@@ -485,44 +496,5 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
                 }, { Text("自动连播") })
             }
         }
-    }
-}
-
-internal data class VideoStart(val part: Int, val position: Long?)
-
-// An explicit part or CID constrains the account history lookup. Never carry an offset
-// from another part, a different account, or the guest library into signed playback.
-internal fun PiliApp.videoStart(detail: Detail, route: String, account: Active?): VideoStart {
-    val path = route.substringBefore('?')
-    if ('@' in path && (account == null || account.profile.mid != route.option("historyMid"))) {
-        return VideoStart(0, 0)
-    }
-    val page = path.substringAfter('#', "").substringBefore('@').toIntOrNull()
-    val cid = route.option("cid")
-    val requested = cid?.let { value -> detail.parts.indexOfFirst { it.cid == value }.takeIf { it >= 0 } }
-        ?: page?.takeIf { it in detail.parts.indices }
-    val index = requested ?: 0
-    if (requested == null && (page != null || cid != null)) return VideoStart(0, 0)
-    if (cid != null && detail.parts[index].cid != cid) return VideoStart(index, 0)
-    route.option("seek")?.let { return VideoStart(index, it) }
-    if (!prefs.getBoolean("resume", true) || prefs.getBoolean("private", false)) return VideoStart(index, 0)
-    path.substringAfter('@', "").toLongOrNull()?.let { return VideoStart(index, it.coerceIn(0, MAX_POSITION)) }
-    if (account == null) return VideoStart(index, null)
-    val fallback = VideoStart(index, 0)
-    val key = account.profile.webKey
-    if (key.length < 59) return fallback
-    return try {
-        val params = mapOf("bvid" to detail.video.id, "cid" to detail.parts[index].cid)
-        val query = signedQuery(params, key, System.currentTimeMillis() / 1000)
-        val info = accounts.scoped(account) { signed("/x/player/wbi/v2?$query", it) }
-        val last = info.str("last_play_cid").positiveId() ?: return fallback
-        val match = detail.parts.indexOfFirst { it.cid == last }
-        if (match < 0 || (requested != null && requested != match)) return fallback
-        val ms = info.str("last_play_time").toLongOrNull()?.takeIf { it in 0..MAX_POSITION } ?: return fallback
-        VideoStart(match, ms)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        fallback
     }
 }

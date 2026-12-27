@@ -28,13 +28,15 @@ data class RemoteVideo(val entry: Entry, val aid: Long, val historyKey: String? 
 data class Cursor(val max: Long = 0, val viewAt: Long = 0)
 data class Videos(val videos: List<RemoteVideo>, val next: Cursor? = null)
 
-class AccountApi private constructor(private val client: OkHttpClient, private val validate: () -> Unit) {
+class AccountApi private constructor(private val client: OkHttpClient, private val validate: () -> Unit,
+                                             private val onCall: (okhttp3.Call) -> Unit = {}) {
     // Separate from public API, image and media clients. No redirects or implicit mutation retries.
     constructor(transport: OkHttpClient = OkHttpClient()) : this(transport.newBuilder().cookieJar(CookieJar.NO_COOKIES)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .callTimeout(16, TimeUnit.SECONDS).build(), {})
 
-    internal fun guarded(validate: () -> Unit) = AccountApi(client, validate)
+    internal fun guarded(validate: () -> Unit) = AccountApi(client, validate, onCall)
+    internal fun observing(started: (okhttp3.Call) -> Unit) = AccountApi(client, validate, started)
 
     private fun send(
         path: String,
@@ -100,7 +102,7 @@ class AccountApi private constructor(private val client: OkHttpClient, private v
             builder.post(json.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
         }
         validate()
-        client.newCall(builder.build()).execute().use { response ->
+        client.newCall(builder.build()).also(onCall).execute().use { response ->
             if (!response.isSuccessful) throw AccountFailure("服务返回 HTTP ${response.code}")
             val root = JSONObject(response.body?.string() ?: throw AccountFailure("服务响应为空"))
             when (val code = root.getInt("code")) {

@@ -28,7 +28,7 @@ data class Entry(
 )
 data class Part(val cid: Long, val name: String)
 data class Detail(val video: Entry, val aid: Long, val description: String, val parts: List<Part>,
-                  val offlineAllowed: Boolean = false)
+                  val offlineAllowed: Boolean = false, val interactive: Boolean = false)
 data class Comment(val author: String, val message: String, val likes: Int, val replies: List<Comment>)
 fun JSONArray?.objects() = (0 until (this?.length() ?: 0)).mapNotNull { this?.optJSONObject(it) }
 fun JSONObject.obj(key: String) = optJSONObject(key) ?: JSONObject()
@@ -197,7 +197,8 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
         val parts = data.list("pages").map { Part(it.getLong("cid"), it.str("part")) }
         return Detail(entry, data.getLong("aid"), data.str("desc"),
             parts.ifEmpty { listOf(Part(data.getLong("cid"), entry.title)) },
-            entry.id == id && data.permitsOffline())
+            entry.id == id && data.permitsOffline(),
+            entry.id == id && data.obj("rights").optInt("is_stein_gate") == 1)
     }
     fun related(id: String) = api("/x/web-interface/archive/related", "bvid" to id).list("data").mapNotNull { it.video() }
     fun comments(aid: Long, sort: Int, page: Int): List<Comment> {

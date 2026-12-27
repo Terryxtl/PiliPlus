@@ -91,7 +91,7 @@ class SettingsSearchTest {
             val target = entry.target ?: continue
             assertTrue(target, target in pages || prefixes.any { target.startsWith(it) })
         }
-        assertEquals(setOf("theme", "auto", "dm", "resume", "private", "separateTracks", "quality", "about"),
+        assertEquals(setOf("theme", "auto", "dm", "resume", "continuePlayingPart", "private", "separateTracks", "quality", "about"),
             SETTING_ENTRIES.filter { it.route == "settings" }.mapNotNull { it.key }.toSet())
         assertTrue(SETTING_ENTRIES.filter { it.toggle != null }.all { it.route == "settings" && it.key != null })
         assertEquals("settings:auto", SETTING_ENTRIES.first { it.key == "auto" }.target)
