@@ -78,7 +78,7 @@ internal fun ConfirmWrite(title: String, text: String, ok: String, dismiss: () -
         dismissButton = { TextButton(dismiss, enabled = !busy) { Text("取消") } },
         confirmButton = { TextButton({
             busy = true
-            scope.launch {
+            scope.launch(Dispatchers.Main.immediate) {
                 val result = withContext(Dispatchers.IO) { runCatching(submit) }
                 busy = false
                 result.onSuccess { done() }.onFailure { error = it.readable() + "，请刷新确认结果" }

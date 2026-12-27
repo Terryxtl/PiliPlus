@@ -1,5 +1,6 @@
 package com.example.piliplus.nativeapp
 
+import android.os.Looper
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
@@ -209,6 +210,26 @@ class FavExtrasEntryTest {
     }
 
     private fun posts() = app.portal.calls.filter { it.method == "POST" }
+
+    @Test fun feedAndConfirmationPublishOnMainLooper() {
+        val feedOnMain = java.util.concurrent.atomic.AtomicReference<Boolean>()
+        val doneOnMain = java.util.concurrent.atomic.AtomicReference<Boolean>()
+        show { _, _ ->
+            signedIn()?.let { active ->
+                rememberFavFeed<Int>(active, 0, {
+                    feedOnMain.set(Looper.myLooper() == Looper.getMainLooper())
+                    it
+                }) { _, _ -> FavPage(listOf(1, 2), false) }
+                ConfirmWrite("确认操作", "测试内容", "提交", {}, {}) {
+                    doneOnMain.set(Looper.myLooper() == Looper.getMainLooper())
+                }
+            }
+        }
+        shown("提交").performClick()
+        rule.waitUntil(UI_WAIT) { feedOnMain.get() != null && doneOnMain.get() != null }
+        assertEquals(true, feedOnMain.get())
+        assertEquals(true, doneOnMain.get())
+    }
 
     @Test fun topicRemovalOnlyAfterConfirmation() {
         show { open, back -> FavTopicsPage(open, back) }

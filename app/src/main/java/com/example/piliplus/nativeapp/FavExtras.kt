@@ -86,8 +86,10 @@ internal fun <T> rememberFavFeed(
         val result = withContext(Dispatchers.IO) {
             runCatching { accounts.scoped(active) { session -> fetch(this, session, page) } }
         }
-        result.onSuccess { feed.accept(it) }.onFailure { feed.error = it.readable() }
-        feed.loading = false
+        withContext(Dispatchers.Main.immediate) {
+            result.onSuccess { feed.accept(it) }.onFailure { feed.error = it.readable() }
+            feed.loading = false
+        }
     }
     return feed
 }
