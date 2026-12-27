@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.*
 import java.io.IOException
@@ -93,12 +95,14 @@ internal fun ShortLinkPage(route: String, back: () -> Unit, replace: Open) {
     var error by remember(route) { mutableStateOf<String?>(null) }
     var attempt by remember(route) { mutableIntStateOf(0) }
     LaunchedEffect(route, attempt) {
-        try {
-            replaceNow(resolveShortLink(route, app.linkClient))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: IOException) {
-            error = e.message ?: "短链接解析失败"
+        withContext(Dispatchers.Main.immediate) {
+            try {
+                replaceNow(resolveShortLink(route, app.linkClient))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                error = e.message ?: "短链接解析失败"
+            }
         }
     }
     Column {

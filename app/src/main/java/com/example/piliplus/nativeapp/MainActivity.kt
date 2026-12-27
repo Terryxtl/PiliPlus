@@ -308,7 +308,11 @@ fun <T : Any> Load(id: Any, fetch: suspend () -> T, content: @Composable (T) -> 
     key(id, attempt) {
         var result by remember { mutableStateOf<Result<T>?>(null) }
         LaunchedEffect(Unit) {
-            result = withContext(Dispatchers.IO) { runCatching { fetch() } }
+            // Keep the return from IO on Android's main looper even when a test
+            // composition uses an unconfined frame clock. Playback builds its player here.
+            withContext(Dispatchers.Main.immediate) {
+                result = withContext(Dispatchers.IO) { runCatching { fetch() } }
+            }
         }
         val response = result
         when {

@@ -26,6 +26,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.*
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import androidx.media3.ui.PlayerView
 import androidx.core.view.WindowCompat
@@ -63,17 +65,19 @@ fun Video(route: String, open: Open, back: () -> Unit) {
     var meta by remember { mutableStateOf<VideoMeta?>(null) }
     var season by remember { mutableStateOf<UgcSeason?>(null) }
     LaunchedEffect(id) {
-        meta = null
-        val fresh = try {
-            app.api.guest { videoMeta(id) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
+        withContext(Dispatchers.Main.immediate) {
+            meta = null
+            val fresh = try {
+                app.api.guest { videoMeta(id) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            meta = fresh
+            // A failed read keeps the 合集 being browsed when it holds this video.
+            season = if (fresh != null) fresh.season else season?.takeIf { it.contains(id) }
         }
-        meta = fresh
-        // A failed read keeps the 合集 being browsed when it holds this video.
-        season = if (fresh != null) fresh.season else season?.takeIf { it.contains(id) }
     }
     val quality = app.prefs.getInt("quality", 32)
     val pip = (LocalActivity.current as? MainActivity)?.inPip == true

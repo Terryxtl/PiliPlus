@@ -70,8 +70,11 @@ class IncomingApp : TestApp() {
         super.onCreate()
         prefs.edit().putBoolean("auto", false).putBoolean("dm", false).apply()
     }
-    override fun createPlayer() = TestExoPlayerBuilder(this).setClock(androidx.media3.common.util.Clock.DEFAULT)
-        .build().also { player = it }
+    override fun createPlayer(): ExoPlayer {
+        check(Looper.myLooper() == Looper.getMainLooper()) { "Player created off the main thread" }
+        return TestExoPlayerBuilder(this).setClock(androidx.media3.common.util.Clock.DEFAULT)
+            .build().also { player = it }
+    }
     override fun sourceFor(stream: Stream, item: Entry?) = mapMedia(stream).source(this, item)
     override val api = Bili { raw ->
         val url = raw.toHttpUrl()
