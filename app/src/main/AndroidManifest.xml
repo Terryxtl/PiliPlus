@@ -8,7 +8,7 @@
     <application android:name=".PiliApp" android:label="${appLabel}" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name=".MainActivity" android:exported="true"
+        <activity android:name=".MainActivity" android:launchMode="singleTop" android:exported="true"
             android:supportsPictureInPicture="true"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation">
             <intent-filter>
@@ -19,17 +19,49 @@
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="http"/>
                 <data android:scheme="https"/>
+                <data android:host="bilibili.com"/>
                 <data android:host="www.bilibili.com"/>
                 <data android:host="m.bilibili.com"/>
                 <data android:pathPrefix="/video/"/>
+                <data android:pathPrefix="/read/"/>
+                <data android:pathPrefix="/space/"/>
+                <data android:pathPrefix="/dynamic/"/>
+                <data android:pathPrefix="/opus/"/>
+                <data android:pathPrefix="/topic-detail"/>
+                <data android:pathPrefix="/v/topic/detail"/>
+                <data android:pathPrefix="/audio/"/>
+                <data android:pathPrefix="/h5/comment/sub"/>
                 <data android:pathPrefix="/bangumi/play/"/>
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="https" android:host="live.bilibili.com" android:pathPrefix="/"/>
+                <data android:scheme="http"/>
+                <data android:scheme="https"/>
+                <data android:host="live.bilibili.com"/>
+                <data android:host="space.bilibili.com"/>
+                <data android:host="t.bilibili.com"/>
+                <data android:host="b23.tv"/>
+                <data android:host="bili2233.cn"/>
+                <data android:pathPrefix="/"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="bilibili"/>
+                <data android:host="video"/>
+                <data android:host="space"/>
+                <data android:host="live"/>
+                <data android:host="pgc"/>
+                <data android:host="bangumi"/>
+                <data android:host="opus"/>
+                <data android:host="following"/>
+                <data android:host="article"/>
+                <data android:host="comment"/>
             </intent-filter>
         </activity>
         <service android:name=".AudioPlaybackService" android:exported="true"

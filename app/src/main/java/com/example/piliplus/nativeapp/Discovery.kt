@@ -185,7 +185,7 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
             open(video)
             return
         }
-        val id = contentRoute(text)
+        val id = incomingRoute(text) ?: contentRoute(text)
         if (id != null) open(id) else term = text
     }
     // Upstream onPushDetail: digits equal to the first result's aid open that video once per keyword.

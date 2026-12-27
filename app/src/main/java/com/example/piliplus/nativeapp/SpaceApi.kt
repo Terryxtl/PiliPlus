@@ -224,22 +224,7 @@ internal fun spaceDynamicRoute(id: String): String? =
     id.trim().takeIf { it.isNotEmpty() && it.length <= 20 && it.all(Char::isDigit) && it.any { c -> c != '0' } }
         ?.let { "dynamic:$it" }
 
-private const val BV_TABLE = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
-
-/** av to BV, as upstream IdUtils.av2bv; App-shaped lists give only the aid. */
-internal fun aidToBvid(aid: Long): String {
-    require(aid > 0)
-    val chars = "BV1000000000".toCharArray()
-    var index = chars.size - 1
-    var rest = ((1L shl 51) or aid) xor 23442827791579L
-    while (rest > 0 && index >= 0) {
-        chars[index--] = BV_TABLE[(rest % 58).toInt()]
-        rest /= 58
-    }
-    chars[3] = chars[9].also { chars[9] = chars[3] }
-    chars[4] = chars[7].also { chars[7] = chars[4] }
-    return String(chars)
-}
+internal fun aidToBvid(aid: Long): String = requireNotNull(dynamicAvToBv(aid))
 
 private fun privateList(error: IOException) = error.message?.startsWith("接口 $SPACE_PRIVATE_CODE ") == true
 
@@ -293,7 +278,7 @@ internal fun parseSpaceOpus(data: JSONObject, by: String = "", mid: String = "")
 private fun JSONObject.spaceArc(): Entry? {
     spaceVideo()?.let { return it }
     val aid = optLong("aid").takeIf { it > 0 } ?: str("param").toLongOrNull()?.takeIf { it > 0 } ?: return null
-    return JSONObject(toString()).put("bvid", aidToBvid(aid)).spaceVideo()
+    return JSONObject(toString()).put("bvid", dynamicAvToBv(aid) ?: return null).spaceVideo()
 }
 
 /** 投币 / 点赞 videos: web data is a list or {list}, App data is {item}. Removed videos are left out. */

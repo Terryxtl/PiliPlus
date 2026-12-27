@@ -59,7 +59,7 @@ internal fun DynamicPage(route: String, open: Open, back: () -> Unit) {
         return
     }
     val app = LocalApp.current
-    val id = route.substringAfter(':').takeIf(::validDynamicId)
+    val id = route.substringAfter(':').substringBefore('?').takeIf(::validDynamicId)
     var title by remember(route) { mutableStateOf("") }
     val url = "https://t.bilibili.com/${id.orEmpty()}"
     Column(Modifier.fillMaxSize()) {
@@ -83,7 +83,7 @@ internal fun DynamicPage(route: String, open: Open, back: () -> Unit) {
         else Load(id to active, { loadDynamic(app, active, id) }) { loaded ->
             var post by remember(loaded) { mutableStateOf(loaded) }
             LaunchedEffect(post) { title = post.shareTitle }
-            DynamicContent(post, open) {
+            DynamicContent(post, open, route) {
                 if (active != null) DynamicLikeButton(active, post) { post = it }
             }
         }
@@ -118,32 +118,32 @@ private fun statsText(post: DynamicPost) =
 
 // Body and 评论/转发/点赞 sit side by side on two-pane windows; compact windows switch with chips.
 @Composable
-private fun DynamicContent(post: DynamicPost, open: Open, actions: @Composable () -> Unit = {}) {
+private fun DynamicContent(post: DynamicPost, open: Open, route: String, actions: @Composable () -> Unit = {}) {
     val layout = rememberWindowLayout()
     val labels = listOf("评论" to post.comments, "转发" to post.forwards, "点赞" to post.likes)
         .map { (name, count) -> if (count > 0) "$name ${countText(count)}" else name }
     // 0 is 正文, 1..3 are the lists; kept across rotation, where 正文 maps to 评论 beside the body.
-    var tab by rememberSaveable(post.id) { mutableIntStateOf(0) }
+    var tab by rememberSaveable(post.id) { mutableIntStateOf(if (route.option("root") == null) 0 else 1) }
     if (layout.twoPane) TwoPane(layout, Modifier.fillMaxSize(), primaryWeight = .58f,
         primary = { DynamicBody(post, open, it, actions) }) { pane ->
         Column(pane) {
             val side = (tab - 1).coerceAtLeast(0)
             Choices(labels, side) { tab = it + 1 }
-            DynamicTab(post, side, open, Modifier.weight(1f))
+            DynamicTab(post, side, open, Modifier.weight(1f), route)
         }
     }
     else Column(Modifier.fillMaxSize()) {
         Choices(listOf("正文") + labels, tab) { tab = it }
         if (tab == 0) DynamicBody(post, open, Modifier.weight(1f), actions)
-        else DynamicTab(post, tab - 1, open, Modifier.weight(1f))
+        else DynamicTab(post, tab - 1, open, Modifier.weight(1f), route)
     }
 }
 
 @Composable
-private fun DynamicTab(post: DynamicPost, tab: Int, open: Open, modifier: Modifier) {
+private fun DynamicTab(post: DynamicPost, tab: Int, open: Open, modifier: Modifier, route: String) {
     when (tab) {
         0 -> if (post.commentId > 0 && post.commentType > 0) {
-            ReplyList(post.commentId, post.commentType, open, modifier)
+            ReplyList(post.commentId, post.commentType, open, modifier, route.option("root"), route.option("reply"))
         } else {
             Box(modifier.fillMaxWidth()) { Text("评论区不可用", Modifier.padding(16.dp)) }
         }

@@ -46,7 +46,7 @@ internal fun ArticlePage(route: String, open: Open, back: () -> Unit) {
         return
     }
     val app = LocalApp.current
-    val cvid = route.substringAfter(':').toLongOrNull()?.takeIf { it > 0 }
+    val cvid = route.substringAfter(':').substringBefore('?').toLongOrNull()?.takeIf { it > 0 }
     var title by remember(route) { mutableStateOf("") }
     val url = "https://www.bilibili.com/read/cv${cvid ?: 0}"
     Column(Modifier.fillMaxSize()) {
@@ -61,7 +61,7 @@ internal fun ArticlePage(route: String, open: Open, back: () -> Unit) {
         else Load(cvid, { app.api.guest { article(cvid) } }) { article ->
             LaunchedEffect(article) { title = article.title }
             Column(Modifier.fillMaxSize()) {
-                Box(Modifier.weight(1f).fillMaxWidth()) { ArticleContent(article, open) }
+                Box(Modifier.weight(1f).fillMaxWidth()) { ArticleContent(article, open, route) }
                 ArticleActions(article, open)
             }
         }
@@ -193,16 +193,16 @@ private fun dateText(seconds: Long): String? = if (seconds <= 0) null
 
 // 正文 and 评论 sit side by side on two-pane windows; compact windows switch between them with chips.
 @Composable
-private fun ArticleContent(article: Article, open: Open) {
+private fun ArticleContent(article: Article, open: Open, route: String) {
     val layout = rememberWindowLayout()
     if (layout.twoPane) TwoPane(layout, Modifier.fillMaxSize(), primaryWeight = .6f,
-        primary = { ArticleBody(article, open, it) }) { ReplyList(article.id, 12, open, it) }
+        primary = { ArticleBody(article, open, it) }) { ReplyList(article.id, 12, open, it, route.option("root"), route.option("reply")) }
     else {
-        var tab by rememberSaveable(article.id) { mutableIntStateOf(0) }
+        var tab by rememberSaveable(article.id) { mutableIntStateOf(if (route.option("root") == null) 0 else 1) }
         Column(Modifier.fillMaxSize()) {
             Choices(listOf("正文", "评论"), tab) { tab = it }
             if (tab == 0) ArticleBody(article, open, Modifier.weight(1f))
-            else ReplyList(article.id, 12, open, Modifier.weight(1f))
+            else ReplyList(article.id, 12, open, Modifier.weight(1f), route.option("root"), route.option("reply"))
         }
     }
 }

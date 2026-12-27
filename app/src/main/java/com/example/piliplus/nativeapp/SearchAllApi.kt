@@ -124,40 +124,19 @@ private fun JSONObject.resultAid(): Long =
     if (str("type") == "live_room" || videoId(str("bvid")) == null) 0
     else optLong("aid", optLong("id")).coerceAtLeast(0)
 
-private const val AV_TABLE = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
-private val avKeyword = Regex("""av(\d{1,16})""", RegexOption.IGNORE_CASE)
-private val bvKeyword = Regex("""bv1[0-9a-zA-Z]{9}""", RegexOption.IGNORE_CASE)
-
-/** av to BV, as upstream IdUtils.av2bv. */
-internal fun searchAvToBv(aid: Long): String? {
-    if (aid <= 0 || aid >= (1L shl 51)) return null
-    val chars = "BV1000000000".toCharArray()
-    var index = chars.lastIndex
-    var rest = ((1L shl 51) or aid) xor 23442827791579L
-    while (rest > 0 && index >= 0) {
-        chars[index--] = AV_TABLE[(rest % 58).toInt()]
-        rest /= 58
-    }
-    chars[3] = chars[9].also { chars[9] = chars[3] }
-    chars[4] = chars[7].also { chars[7] = chars[4] }
-    return String(chars)
-}
-
 /**
  * Upstream SearchVideoController.jump2Video: a keyword that is exactly an av or BV number opens that
  * video (the results stay below it). Returns the video route or null.
  */
 internal fun searchJumpRoute(keyword: String): String? {
     val text = keyword.trim()
-    avKeyword.matchEntire(text)?.let { return searchAvToBv(it.groupValues[1].toLong()) }
-    if (bvKeyword.matchEntire(text) != null) return videoId("BV" + text.substring(2))
-    return null
+    return externalVideoId(if (text.startsWith("bv", ignoreCase = true)) "BV" + text.drop(2) else text)
 }
 
 /** Upstream onPushDetail: a digits-only keyword equal to the first result's aid opens it. */
 internal fun searchAidRoute(keyword: String, firstAid: Long): String? {
     val aid = keyword.trim().takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }?.toLongOrNull() ?: return null
-    return if (aid == firstAid) searchAvToBv(aid) else null
+    return if (aid == firstAid) dynamicAvToBv(aid) else null
 }
 
 internal fun parseSearchAll(data: JSONObject): SearchAllPage {

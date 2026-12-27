@@ -54,6 +54,7 @@ open class PiliApp : Application() {
 
     internal open val mediaClient by lazy { okhttp3.OkHttpClient() }
 
+    internal open val linkClient get() = shortLinkClient
     open val api by lazy { Bili() }
     open val library by lazy {
         Library(BundledSQLiteDriver().open(filesDir.resolve("library.db").absolutePath))
@@ -70,7 +71,10 @@ open class PiliApp : Application() {
         val uri = Uri.parse(url)
         if (uri.scheme != "https" || uri.host?.endsWith(".bilibili.com") != true) return
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val view = Intent(Intent.ACTION_VIEW, uri)
+            val target = if (incomingRoute(url) == null) view else Intent.createChooser(view, "在浏览器打开")
+                .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(android.content.ComponentName(this, MainActivity::class.java)))
+            startActivity(target.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: ActivityNotFoundException) { note("未找到浏览器") }
     }
 }
@@ -79,13 +83,24 @@ class MainActivity : ComponentActivity() {
     var inPip by mutableStateOf(false)
         private set
 
+    private val links = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    private fun destination(intent: Intent) =
+        intent.takeIf { it.action == Intent.ACTION_VIEW }?.dataString?.let(::incomingRoute)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // A warm link is a one-shot navigation event. Leave the launch intent intact.
+        destination(intent)?.let { links.trySend(it) }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         inPip = isInPictureInPictureMode
         addOnPictureInPictureModeChangedListener { inPip = it.isInPictureInPictureMode }
         enableEdgeToEdge()
-        val initial = intent.dataString?.let(::contentRoute)
-        setContent { App(application as PiliApp, initial) }
+        val initial = if (savedInstanceState == null) destination(intent) else null
+        setContent { App(application as PiliApp, initial, links) }
     }
 }
 
@@ -93,7 +108,7 @@ typealias Open = (String) -> Unit
 val LocalApp = staticCompositionLocalOf<PiliApp> { error("No application") }
 
 @Composable
-private fun App(app: PiliApp, initial: String?) {
+private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channels.ReceiveChannel<String>) {
     var mode by remember { mutableIntStateOf(app.prefs.getInt("theme", 0)) }
     val dark = when (mode) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
     val colors = if (dark) darkColorScheme(primary = Color(0xff80d89e), secondaryContainer = Color(0xff225039),
@@ -109,14 +124,30 @@ private fun App(app: PiliApp, initial: String?) {
     val searches = remember { mutableMapOf<String, SearchSession>() }
     val screen = stack.lastOrNull()
     val stateKey = if (screen == null) "root$root" else "${stack.size}:$screen"
+    fun push(next: String) {
+        val top = stack.lastOrNull()
+        // A short link is transient. Back should go directly to the page it came from.
+        if (top?.startsWith("short:") == true && next != top) {
+            holder.removeState("${stack.size}:$top")
+            stack = ArrayList(stack.dropLast(1))
+        }
+        if (next != stack.lastOrNull()) stack = ArrayList(stack + next)
+    }
+    LaunchedEffect(links) { for (next in links) push(next) }
     val open: Open = { target ->
         // Links with a native page open it; other bilibili.com pages go to the system browser (which keeps the
         // user's sign-in), and pages on other sites open in the in-app browser, which never gets account cookies.
-        val next = if (!target.startsWith("https:")) target else contentRoute(target)
-            ?: if (Uri.parse(target).host.let { it == "bilibili.com" || it?.endsWith(".bilibili.com") == true }) null
-            else webRouteFor(target)
-        if (next == null) app.external(target)
-        else if (next != screen) stack = ArrayList(stack + next)
+        when {
+            target.startsWith("https:") || target.startsWith("http:") || target.startsWith("bilibili:") -> {
+                val native = incomingRoute(target)
+                val host = Uri.parse(target).host
+                if (native != null) push(native)
+                else if (host == "bilibili.com" || host?.endsWith(".bilibili.com") == true) app.external(target.https())
+                else if (target.https().isNotEmpty()) push(webRouteFor(target.https()))
+            }
+            target.startsWith("av", ignoreCase = true) -> externalVideoId(target)?.let(::push)
+            else -> push(target)
+        }
     }
     val back = {
         if (stack.isNotEmpty()) {
@@ -155,6 +186,9 @@ private fun App(app: PiliApp, initial: String?) {
                                     0 -> Home(open, liveAreas, topBar = !layout.rail)
                                     1 -> Updates(open)
                                     else -> Mine(open)
+                                }
+                                screen.startsWith("short:") -> ShortLinkPage(screen, back) {
+                                    if (stack.lastOrNull() == screen) push(it)
                                 }
                                 screen.startsWith("ss:") || screen.startsWith("ep:") -> SeasonPage(screen, open, back)
                                 screen.startsWith("live:") -> LiveRoom(screen.substringAfter(':').toLong(), open, back)

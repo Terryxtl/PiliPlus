@@ -302,7 +302,7 @@ internal data class FavMedia(
         invalid -> if (upperMid > 0) "user:$upperMid" else null
         type == FavType.AUDIO -> "audio:$id"
         type == FavType.OGV -> "ep:$id"
-        else -> videoId(bvid) ?: if (id > 0) "av$id" else null
+        else -> externalVideoId(bvid) ?: dynamicAvToBv(id)
     }
 
     fun entry(): Entry {
@@ -356,7 +356,7 @@ internal fun parseFavFolders(data: JSONObject): FavPage<FavFolder> {
 }
 
 internal fun parseFavMedia(item: JSONObject): FavMedia? {
-    val id = item.optLong("id")
+    val id = item.str("id").positiveId() ?: return null
     val type = item.optInt("type", FavType.VIDEO)
     if (id <= 0 || !FavType.valid(type)) return null
     val upper = item.obj("upper")

@@ -69,8 +69,7 @@ private fun shelfWbi(params: Map<String, Any>, key: String): Map<String, Any> {
 internal fun parseLater(data: JSONObject, page: Int): LaterPage {
     val raw = data.list("list")
     val items = raw.mapNotNull { item ->
-        val aid = item.optLong("aid")
-        if (aid <= 0) return@mapNotNull null
+        val aid = item.str("aid").positiveId() ?: return@mapNotNull null
         val duration = item.optLong("duration")
         val progress = item.optLong("progress")
         val bangumi = item.obj("bangumi")
@@ -79,7 +78,9 @@ internal fun parseLater(data: JSONObject, page: Int): LaterPage {
         val route = when {
             item.optBoolean("is_pugv") -> contentRoute(redirect) ?: redirect.takeIf { it.isNotEmpty() }
             item.optBoolean("is_pgc") -> if (epId > 0) "ep:$epId" else contentRoute(redirect)
-            else -> videoId(item.str("bvid")) ?: "av$aid"
+            else -> (externalVideoId(item.str("bvid")) ?: dynamicAvToBv(aid))?.let { bv ->
+                item.str("cid").positiveId()?.let { "$bv?cid=$it" } ?: bv
+            }
         }
         val label = when {
             item.optJSONObject("charging_pay")?.has("level") == true -> "充电专属"
@@ -106,7 +107,7 @@ internal fun parseLater(data: JSONObject, page: Int): LaterPage {
 internal fun parseHistoryRecord(item: JSONObject): HistoryRecord? {
     val h = item.obj("history")
     val business = h.str("business").ifBlank { return null }
-    val oid = h.optLong("oid")
+    val oid = h.str("oid").positiveId() ?: 0L
     val kidNumber = item.optLong("kid").takeIf { it > 0 } ?: oid
     val kid = "${business}_$kidNumber"
     if (!historyKid.matches(kid) || kidNumber <= 0) return null
@@ -124,14 +125,11 @@ internal fun parseHistoryRecord(item: JSONObject): HistoryRecord? {
     var notice: String? = null
     val route: String? = when (business) {
         "archive" -> {
-            val bv = videoId(h.str("bvid"))
-            val part = (h.optInt("page", 1) - 1).coerceAtLeast(0)
+            val bv = externalVideoId(h.str("bvid")) ?: dynamicAvToBv(oid)
+            val part = (h.str("page").toIntOrNull()?.coerceAtLeast(1) ?: 1) - 1
             val millis = progress.coerceIn(0, 604800) * 1000
-            when {
-                bv != null -> "$bv#$part@$millis"
-                oid > 0 -> "av$oid"
-                else -> null
-            }
+            val cid = h.str("cid").positiveId()
+            bv?.let { "$it#$part@$millis" + (cid?.let { value -> "?cid=$value" } ?: "") }
         }
         "pgc" -> h.optLong("epid").takeIf { it > 0 }?.let { "ep:$it" } ?: contentRoute(item.str("uri").https())
         "article" -> oid.takeIf { it > 0 }?.let { "article:$it" }

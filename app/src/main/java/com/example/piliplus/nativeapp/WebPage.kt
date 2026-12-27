@@ -57,18 +57,9 @@ internal fun webAddress(route: String): String? {
 
 private val bilibiliHosts = listOf("bilibili.com", "b23.tv")
 private fun isBilibiliHost(host: String) = bilibiliHosts.any { host == it || host.endsWith(".$it") }
-private val avAddressPattern = Regex("""/video/av([1-9]\d{0,15})/?""", RegexOption.IGNORE_CASE)
-private val bvPattern = Regex("""BV[a-zA-Z0-9]{10}""")
 private val digitsPattern = Regex("""/([1-9]\d{0,17})(?=/|$)""")
 
 private fun firstNumber(path: String): Long? = digitsPattern.find(path)?.groupValues?.get(1)?.toLongOrNull()
-
-private fun queryValue(uri: URI, name: String): String? = uri.rawQuery.orEmpty().split('&').firstNotNullOfOrNull {
-    val pair = it.split('=', limit = 2)
-    if (pair[0] == name && pair.size == 2) runCatching { URLDecoder.decode(pair[1], "UTF-8") }.getOrNull() else null
-}
-
-private fun avRoute(aid: Long?): String? = aid?.takeIf { it > 0 }?.let(::dynamicAvToBv)
 
 /** Classifies [raw] for the in-app browser: a native page, an https page to load, or blocked. */
 internal fun webTarget(raw: String): WebTarget {
@@ -94,7 +85,7 @@ internal fun webTarget(raw: String): WebTarget {
  */
 internal fun webRoute(input: String): String? {
     val parsed = runCatching { URI(input.trim()) }.getOrNull() ?: return null
-    if (parsed.scheme?.lowercase() != "https" || parsed.rawUserInfo != null) return null
+    if (parsed.scheme?.lowercase() != "https" || parsed.rawUserInfo != null || parsed.port != -1) return null
     // bilibili.com without www behaves like www.bilibili.com.
     val url = if (parsed.host?.lowercase() == "bilibili.com") "https://www.bilibili.com" + input.trim()
         .substringAfter("://").dropWhile { it != '/' && it != '?' && it != '#' } else input.trim()
@@ -102,17 +93,14 @@ internal fun webRoute(input: String): String? {
     val host = uri.host?.lowercase() ?: return null
     val path = uri.rawPath.orEmpty()
     videoRoute(url)?.let { return it }
-    dynamicRoute(url)?.let { return it }
-    topicRoute(url)?.let { return it }
-    articleRoute(url)?.let { return it }
-    contentRoute(url)?.let { return it }
+    contentRoute(url)?.let { return it.withLinkOptions(uri) }
     val segments = path.split('/').filter { it.isNotEmpty() }
     when {
         host == "live.bilibili.com" -> return firstNumber(path)?.let { "live:$it" }
         host == "space.bilibili.com" -> {
             if (path.startsWith("/h5/follow")) {
-                val mid = queryValue(uri, "mid")?.toLongOrNull()?.takeIf { it > 0 } ?: return null
-                return spaceRelationRoute(mid, queryValue(uri, "type"))
+                val mid = uri.parameter("mid")?.toLongOrNull()?.takeIf { it > 0 } ?: return null
+                return spaceRelationRoute(mid, uri.parameter("type"))
             }
             val mid = segments.firstOrNull()?.toLongOrNull()?.takeIf { it > 0 } ?: return null
             val relation = Regex("""relation/([a-z]+)""").find(path)?.groupValues?.get(1)
@@ -123,20 +111,16 @@ internal fun webRoute(input: String): String? {
     }
     val area = if (segments.firstOrNull() in listOf("mobile", "h5", "v")) segments.getOrNull(1) else segments.firstOrNull()
     return when (area) {
-        "video" -> {
-            avAddressPattern.find(path)?.groupValues?.get(1)?.toLongOrNull()?.let(::avRoute)
-                ?: bvPattern.find(path)?.value
-        }
-        "note", "note-app" -> queryValue(uri, "cvid")?.toLongOrNull()?.takeIf { it > 0 }?.let { "article:$it" }
+        "note", "note-app" -> uri.parameter("cvid")?.toLongOrNull()?.takeIf { it > 0 }?.let { "article:$it" }
         "dynamic", "opus" -> segments.lastOrNull()?.takeIf(::validDynamicId)?.let { "dynamic:$it" }
         "space" -> firstNumber(path)?.let { "user:$it" }
         "read" -> Regex("""cv([1-9]\d{0,17})""", RegexOption.IGNORE_CASE).find(path)?.groupValues?.get(1)?.let { "article:$it" }
             ?: Regex("""rl([1-9]\d{0,17})""", RegexOption.IGNORE_CASE).find(path)?.groupValues?.get(1)?.let { "readlist:$it" }
         "bangumi" -> Regex("""/(ss|ep)([1-9]\d{0,17})""").find(path)?.let { "${it.groupValues[1]}:${it.groupValues[2]}" }
-        "topic", "topic-detail" -> queryValue(uri, "topic_id")?.toLongOrNull()?.takeIf { it > 0 }?.let { "topic:$it" }
+        "topic", "topic-detail" -> uri.parameter("topic_id")?.toLongOrNull()?.takeIf { it > 0 }?.let { "topic:$it" }
         "bubble", "tribee" -> if (segments.getOrNull(1) == "home") firstNumber(path)?.let { "bubble:$it" } else null
         else -> null
-    }
+    }?.withLinkOptions(uri)
 }
 
 private fun spaceRelationRoute(mid: Long, type: String?) = when (type) {
@@ -148,9 +132,10 @@ private fun spaceRelationRoute(mid: Long, type: String?) = when (type) {
 
 /** bilibili:// links that pages use for "open in app", mapped as upstream PiliScheme.routePush does. */
 internal fun bilibiliSchemeRoute(uri: URI): String? {
+    if (uri.rawUserInfo != null || uri.port != -1 || !uri.scheme.equals("bilibili", true)) return null
     val path = uri.rawPath.orEmpty()
     return when (uri.host?.lowercase()) {
-        "video" -> bvPattern.find(path)?.value ?: avRoute(firstNumber(path))
+        "video" -> return videoRoute(uri.toString())
         "space" -> if (path.startsWith("/realname")) null else firstNumber(path)?.let { "user:$it" }
         "live" -> firstNumber(path)?.let { "live:$it" }
         "pgc" -> firstNumber(path)?.let { if ("/ep/" in path) "ep:$it" else "ss:$it" }
@@ -158,7 +143,7 @@ internal fun bilibiliSchemeRoute(uri: URI): String? {
         "opus", "following" -> path.split('/').lastOrNull { it.isNotEmpty() }?.takeIf(::validDynamicId)?.let { "dynamic:$it" }
         "article" -> firstNumber(path)?.let { "article:$it" }
         else -> null
-    }
+    }?.withLinkOptions(uri)
 }
 
 /** Requests the in-app browser answers with an empty response: the web password login (upstream does the same). */

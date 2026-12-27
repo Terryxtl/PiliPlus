@@ -44,9 +44,10 @@ import kotlinx.coroutines.withContext
  * a comment (楼中楼) as a second level: in place on narrow panes, beside the list on wide ones.
  */
 @Composable
-fun ReplyList(oid: Long, type: Int, open: Open, modifier: Modifier = Modifier) {
+fun ReplyList(oid: Long, type: Int, open: Open, modifier: Modifier = Modifier,
+              initialRoot: Long? = null, initialReply: Long? = null) {
     var sort by rememberSaveable(oid, type) { mutableIntStateOf(0) }
-    var thread by rememberSaveable(oid, type) { mutableStateOf<Long?>(null) }
+    var thread by rememberSaveable(oid, type, initialRoot) { mutableStateOf(initialRoot) }
     // The tapped comment, shown at the top of the thread until the thread itself has loaded.
     var tapped by remember(oid, type) { mutableStateOf<Reply?>(null) }
     BackHandler(thread != null) { thread = null }
@@ -77,6 +78,7 @@ fun ReplyList(oid: Long, type: Int, open: Open, modifier: Modifier = Modifier) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val sideBySide = layout.twoPane && maxWidth >= 600.dp
             val root = thread
+            val anchor = initialReply.takeIf { root == initialRoot }
             val main = @Composable { pane: Modifier ->
                 ReplyMainPane(oid, type, order, pager, scroll, { sort = it.ordinal }, open, show, root, answer, pane)
             }
@@ -86,10 +88,10 @@ fun ReplyList(oid: Long, type: Int, open: Open, modifier: Modifier = Modifier) {
                     main(Modifier.weight(.55f).fillMaxHeight())
                     VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                     ReplyThreadPane(oid, type, root, tapped?.takeIf { it.id == root }, open, true,
-                        { thread = null }, answer, sentInThreads, Modifier.weight(.45f).fillMaxHeight())
+                        { thread = null }, answer, sentInThreads, anchor, Modifier.weight(.45f).fillMaxHeight())
                 }
                 else -> ReplyThreadPane(oid, type, root, tapped?.takeIf { it.id == root }, open, false,
-                    { thread = null }, answer, sentInThreads, Modifier.fillMaxSize())
+                    { thread = null }, answer, sentInThreads, anchor, Modifier.fillMaxSize())
             }
         }
         if (signed) ReplyComposer(oid, type, null, { sent ->
@@ -265,7 +267,7 @@ private fun ReplyMainPane(oid: Long, type: Int, sort: ReplySort, pager: ReplyPag
 
 @Composable
 private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, open: Open, beside: Boolean,
-                            close: () -> Unit, answer: ((Reply) -> Unit)?, sent: List<Reply>, modifier: Modifier) {
+                            close: () -> Unit, answer: ((Reply) -> Unit)?, sent: List<Reply>, anchor: Long?, modifier: Modifier) {
     val app = LocalApp.current
     val active = signedIn()
     val votes = LocalReplyVoting.current?.votes
@@ -278,7 +280,17 @@ private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, op
         ReplyChunk(thread.replies, thread.next, thread.total, head = thread.root)
     }
     val more = { scope.launch { pager.more(fetch) }; Unit }
-    LaunchedEffect(pager) { if (!pager.loaded) pager.more(fetch) }
+    val scroll = rememberSaveable(root, saver = LazyListState.Saver) { LazyListState() }
+    LaunchedEffect(pager) {
+        if (!pager.loaded) pager.more(fetch)
+        // Bound automatic paging on a deleted or inaccessible secondary comment.
+        if (anchor != null && anchor != root) {
+            repeat(4) {
+                if (pager.next == null || pager.error != null || pager.items.any { it.id == anchor }) return@LaunchedEffect
+                pager.more(fetch)
+            }
+        }
+    }
     Column(modifier) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -293,9 +305,17 @@ private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, op
         val head = pager.head ?: tapped
         val error = pager.error
         val mine = sent.filter { r -> r.root == root && pager.items.none { it.id == r.id } }
-        LazyColumn(Modifier.fillMaxSize()) {
+        val match = if (anchor == null) -1 else pager.items.indexOfFirst { it.id == anchor }
+        LaunchedEffect(pager, match) {
+            if (match >= 0) scroll.scrollToItem(match + mine.size + if (head != null) 2 else 0)
+        }
+        if (anchor != null && anchor != root && match < 0 && pager.loaded && !pager.loading && error == null) {
+            Text(if (pager.next == null) "未找到这条回复" else "尚未找到这条回复，可继续加载",
+                modifier = Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.bodySmall)
+        }
+        LazyColumn(Modifier.fillMaxSize(), state = scroll) {
             if (head != null) {
-                item { ReplyRow(head, open, null, answer = answer) }
+                item { ReplyRow(head, open, null, selected = anchor == root, answer = answer) }
                 item { HorizontalDivider(thickness = 6.dp, color = MaterialTheme.colorScheme.surfaceVariant) }
             }
             items(mine) { ReplyRow(it, open, null, answer = answer) }
@@ -304,7 +324,7 @@ private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, op
                 !pager.loaded -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 pager.items.isEmpty() -> if (mine.isEmpty()) item { Text("暂无回复", Modifier.padding(16.dp)) }
                 else -> {
-                    items(pager.items) { ReplyRow(it, open, null, answer = answer) }
+                    items(pager.items) { ReplyRow(it, open, null, selected = it.id == anchor, answer = answer) }
                     item { ReplyFooter(pager.loading, error, pager.next != null, more) }
                 }
             }

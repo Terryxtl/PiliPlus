@@ -22,7 +22,7 @@ internal fun SeasonPage(route: String, open: Open, back: () -> Unit) {
         // Load sits outside both layouts, and the episode panel is movable, so rotating between
         // them keeps the season, the selected episode and its player.
         Box(Modifier.padding(horizontal = 14.dp)) {
-            Load(refresh, { app.api.guest { season(route) } }) { season ->
+            Load(refresh, { app.api.guest { season(route.substringBefore('?')) } }) { season ->
                 val episodes = remember {
                     movableContentOf { current: Season ->
                         if (current.chapters.isEmpty()) Failure("暂无分集") { refresh++ }
@@ -86,9 +86,8 @@ private fun SeasonSummary(season: Season) {
 private fun EpisodePanel(season: Season, route: String) {
     val app = LocalApp.current
     val groups = season.chapters
-    var selected by rememberSaveable {
-        mutableLongStateOf(if (route.startsWith("ep:")) route.substringAfter(':').toLong() else groups.first().episodes.first().id)
-    }
+    val initial = if (route.startsWith("ep:")) route.substringAfter(':').substringBefore('?').toLong() else groups.first().episodes.first().id
+    var selected by rememberSaveable { mutableLongStateOf(initial) }
     var reversed by rememberSaveable { mutableStateOf(false) }
     val index = groups.indexOfFirst { group -> group.episodes.any { it.id == selected } }.coerceAtLeast(0)
     val group = groups[index]
@@ -113,7 +112,8 @@ private fun EpisodePanel(season: Season, route: String) {
             var playing by rememberSaveable { mutableStateOf(true) }
             if (request == 0) Button({ request++ }) { Text("播放本集") }
             else Load(request, { app.api.guest { episodeUrl(current) } }) { url ->
-                GuestPlayer(url, "mp4", playing, { playing = it }, { request++ })
+                GuestPlayer(url, "mp4", playing, { playing = it }, { request++ },
+                    startMs = if (current.id == initial) route.option("seek") ?: 0L else 0L)
                 CastTarget.pgc(current.id, current.cid, current.title)?.let { DlnaButton(it) }
             }
         }

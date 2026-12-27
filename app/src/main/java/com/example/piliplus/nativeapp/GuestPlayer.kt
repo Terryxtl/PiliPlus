@@ -45,7 +45,7 @@ private fun PiliApp.guestSource(url: String, format: String) = run {
 @Composable
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlaying: (Boolean) -> Unit,
-                         retry: () -> Unit, onBlocked: () -> Unit = {}) {
+                         retry: () -> Unit, startMs: Long = 0, onBlocked: () -> Unit = {}) {
     val app = LocalApp.current
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -79,6 +79,7 @@ internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlayi
         player.setAudioAttributes(AudioAttributes.DEFAULT, true)
         player.setHandleAudioBecomingNoisy(true)
         player.setMediaSource(app.guestSource(url, format))
+        if (!live && startMs > 0) player.seekTo(startMs)
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             player.prepare()
             player.playWhenReady = playing

@@ -22,12 +22,6 @@ fun videoId(input: String): String? = bv.matchEntire(input)?.value
     ?: Regex("""https://(?:www|m)\.bilibili\.com/video/(BV[a-zA-Z0-9]{10})(?:[/?#].*)?""")
         .matchEntire(input)?.groupValues?.get(1)
 
-fun videoRoute(input: String): String? {
-    val id = videoId(input) ?: return null
-    val number = android.net.Uri.parse(input).takeIf { it.isHierarchical }?.getQueryParameter("p")?.toIntOrNull()
-    return if (number != null && number > 1) "$id#${number - 1}" else id
-}
-
 data class Entry(
     val id: String, val title: String, val image: String = "", val by: String = "",
     val mid: String = "", val info: String = ""
