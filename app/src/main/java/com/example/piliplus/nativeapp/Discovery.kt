@@ -146,17 +146,19 @@ internal fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.
  * as upstream SSearchController.submit.
  */
 @Composable
-fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: String = SearchDefaultWord.value) {
+internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: String = SearchDefaultWord.value,
+                    session: SearchSession = remember { SearchSession() }) {
     val app = LocalApp.current
     val keyboard = LocalSoftwareKeyboardController.current
     val layout = rememberWindowLayout()
     var input by rememberSaveable { mutableStateOf(keyword) }
     var term by rememberSaveable { mutableStateOf(keyword) }
     var category by rememberSaveable { mutableIntStateOf(0) }
-    var liveTab by rememberSaveable { mutableIntStateOf(0) }
+    var liveTab by rememberSaveable(term) { mutableIntStateOf(0) }
     // The keyword whose video was already opened automatically (upstream hasJump2Video).
     var jumped by rememberSaveable { mutableStateOf("") }
-    val filters = rememberSearchFilter()
+    val filters = rememberSearchFilter(term)
+    session.select(term)
     var revision by remember { mutableIntStateOf(0) }
     val types = mapOf("综合" to "all", "视频" to "video", "番剧" to "media_bangumi", "影视" to "media_ft",
         "直播间" to "live_room", "用户" to "bili_user", "专栏" to "article")
@@ -165,6 +167,7 @@ fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: String = Se
         if (text.isEmpty()) return
         keyboard?.hide()
         input = text
+        if (term != text) jumped = ""
         // The wide layout keeps the history visible beside the results, so reload it after the write.
         val reload = layout.twoPane
         if (!app.prefs.getBoolean("private", false)) app.writes.launch {
@@ -191,7 +194,12 @@ fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: String = Se
             open(route)
         }
     }
-    Column {
+    var showFilters by remember(term, category) { mutableStateOf(false) }
+    val dismiss = { showFilters = false }
+    val onFilter = { keyboard?.hide(); showFilters = true }
+    SearchLayout(showFilters, dismiss, filters = {
+        SearchFilterSheet(filters, category == 1, dismiss)
+    }) {
         Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
             OutlinedTextField(input, { input = it.take(200); if (input.isEmpty()) term = "" },
@@ -250,34 +258,30 @@ fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: String = Se
         val results: @Composable () -> Unit = {
             Choices(types.keys.toList(), category) { category = it }
             val current = term
-            val filter = filters.filter
-            when (category) {
-                0 -> {
-                    SearchFilterBar(filters, withDuration = false)
-                    SearchAllResults(current, open, filter, firstAid) { category = it + 1 }
+            val type = types.values.elementAt(category)
+            if (type == "all" || type == "video") SearchFilterBar(filters, onFilter)
+            if (type == "live_room") Choices(LiveSearchType.entries.map { it.label }, liveTab) { liveTab = it }
+            when {
+                type == "all" -> {
+                    val filter = filters.filter.copy(duration = 0)
+                    SearchAllResults(current, open, filter, firstAid, session.tab(type, filter)) { category = it + 1 }
                 }
-                1 -> {
-                    SearchFilterBar(filters, withDuration = true)
-                    Feed(listOf(current, "video", filter), open, cell = feedCell(layout)) { page ->
-                        val hits = app.api.guest { searchVideos(current, page, filter) }
-                        if (page == 1) withContext(Dispatchers.Main) { firstAid(hits.firstAid) }
-                        // Past the last page the service repeats results; an empty batch ends the feed.
-                        if (hits.pages in 1 until page) emptyList() else hits.videos
-                    }
-                }
-                4 -> {
-                    // Upstream live search splits rooms and anchors.
-                    Choices(LiveSearchType.entries.map { it.label }, liveTab) { liveTab = it }
-                    if (liveTab == 0) Feed(listOf(current, "live_room"), open, cell = feedCell(layout)) { page ->
-                        val hits = app.api.guest { liveSearch(current, LiveSearchType.ROOM, page) }
-                        if (hits.pages in 1 until page) emptyList() else hits.rooms
-                    } else AnchorResults(current, open) {}
-                }
+                type == "live_room" && liveTab == 1 -> AnchorResults(current, open, session.anchors) {}
                 else -> {
-                    val type = types.values.elementAt(category)
-                    Feed(listOf(current, category), open, cell = feedCell(layout)) { page ->
-                        app.api.guest { search(current, type, page, "", 0) }
-                    }
+                    val filter = if (type == "video") filters.filter else SearchVideoFilter()
+                    SearchGrid(session.tab(type, filter), feedCell(layout), Entry::id, fetch = { page ->
+                        app.api.guest {
+                            when (type) {
+                                "video" -> searchVideos(current, page, filter).let {
+                                    SearchBatch(it.videos, it.pages, it.firstAid)
+                                }
+                                "live_room" -> liveSearch(current, LiveSearchType.ROOM, page).let {
+                                    SearchBatch(it.rooms, it.pages)
+                                }
+                                else -> searchPage(current, type, page)
+                            }
+                        }
+                    }, firstAid = firstAid) { Cover(it, open) }
                 }
             }
         }

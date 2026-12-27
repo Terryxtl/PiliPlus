@@ -55,7 +55,7 @@ internal fun Bili.liveSearch(keyword: String, type: LiveSearchType, page: Int): 
     require(keyword.isNotBlank() && page >= 1)
     val data = api("/x/web-interface/wbi/search/type", "keyword" to keyword.trim(),
         "search_type" to type.searchType, "page" to page, "page_size" to LIVE_SEARCH_PAGE_SIZE,
-        "platform" to "pc").obj("data")
+        "platform" to "pc").searchData()
     return parseLiveSearch(data, type)
 }
 

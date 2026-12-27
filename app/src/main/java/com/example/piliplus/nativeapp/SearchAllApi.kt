@@ -1,6 +1,7 @@
 package com.example.piliplus.nativeapp
 
 import org.json.JSONObject
+import java.io.IOException
 
 // Port of upstream SearchHttp.searchAll (lib/http/search.dart) and SearchAllData (lib/models/search/result.dart).
 // The path is under /wbi/, so Bili.api() signs it already.
@@ -78,10 +79,27 @@ internal fun dayStart(day: java.util.Calendar, offsetDays: Int = 0): Long {
 /** Local 23:59:59 of [day], in Unix seconds. */
 internal fun dayEnd(day: java.util.Calendar): Long = dayStart(day, 1) - 1
 
+// The search service can return code=0 with a verification voucher instead of results.
+// Never log, display or replay it. Let the user retry the same page later.
+internal fun JSONObject.searchData(): JSONObject {
+    val data = getJSONObject("data")
+    if (!data.isNull("v_voucher")) throw IOException("服务限制了本次访问，请稍后重试")
+    return data
+}
+
+internal fun JSONObject.searchPages(type: String): Int {
+    val info = obj("pageinfo").obj(type)
+    return listOf(info.optInt("pages"), info.optInt("numPages"), optInt("numPages"))
+        .firstOrNull { it > 0 } ?: 0
+}
+
+internal data class SearchBatch<T>(val items: List<T>, val pages: Int, val firstAid: Long = 0,
+                                   val header: SearchAllPage? = null)
+
 internal fun Bili.searchAll(keyword: String, page: Int, filter: SearchVideoFilter = SearchVideoFilter()): SearchAllPage {
     require(keyword.isNotBlank())
     return parseSearchAll(api("/x/web-interface/wbi/search/all/v2", "keyword" to keyword, "page" to page,
-        *filter.args(withDuration = false).toTypedArray(), "page_size" to 20, "platform" to "pc").obj("data"))
+        *filter.args(withDuration = false).toTypedArray(), "page_size" to 20, "platform" to "pc").searchData())
 }
 
 internal data class SearchVideoPage(val videos: List<Entry>, val firstAid: Long, val total: Int, val pages: Int)
@@ -91,16 +109,18 @@ internal fun Bili.searchVideos(keyword: String, page: Int, filter: SearchVideoFi
     require(keyword.isNotBlank() && page >= 1)
     return parseSearchVideos(api("/x/web-interface/wbi/search/type", "search_type" to "video", "keyword" to keyword,
         "page" to page, *filter.args(withDuration = true).toTypedArray(), "page_size" to 20, "platform" to "pc",
-        "web_location" to 1430654).obj("data"))
+        "web_location" to 1430654).searchData())
 }
 
 internal fun parseSearchVideos(data: JSONObject): SearchVideoPage {
     val items = data.list("result")
     return SearchVideoPage(items.mapNotNull { it.allResultVideo() }.distinctBy { it.id },
-        items.firstOrNull()?.resultAid() ?: 0L, data.optInt("numResults"), data.optInt("numPages"))
+        items.firstOrNull()?.resultAid() ?: 0L, data.optInt("numResults"), data.searchPages("video"))
 }
 
-private fun JSONObject.resultAid(): Long = optLong("aid", optLong("id")).coerceAtLeast(0)
+private fun JSONObject.resultAid(): Long =
+    if (str("type") == "live_room" || videoId(str("bvid")) == null) 0
+    else optLong("aid", optLong("id")).coerceAtLeast(0)
 
 private const val AV_TABLE = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
 private val avKeyword = Regex("""av(\d{1,16})""", RegexOption.IGNORE_CASE)
@@ -168,10 +188,11 @@ internal fun parseSearchAll(data: JSONObject): SearchAllPage {
     val firstAid = data.list("result").firstOrNull { it.str("result_type") == "video" }
         ?.list("data")?.firstOrNull()?.resultAid() ?: 0L
     return SearchAllPage(byType["video"].orEmpty().distinctBy { it.id }, groups, counts,
-        data.optInt("numPages", 0).coerceAtLeast(0), firstAid)
+        data.searchPages("video"), firstAid)
 }
 
-private fun JSONObject.allResultVideo(): Entry? {
+internal fun JSONObject.allResultVideo(): Entry? {
+    if (str("type") == "live_room") return liveEntry()
     val id = videoId(str("bvid")) ?: return null
     val play = optLong("play", -1)
     val info = listOfNotNull(if (play >= 0) "${countText(play)}播放" else null,
@@ -182,8 +203,8 @@ private fun JSONObject.allResultVideo(): Entry? {
         info)
 }
 
-private fun JSONObject.allResultUser(): Entry? {
-    val mid = optLong("mid").takeIf { it > 0 } ?: return null
+internal fun JSONObject.allResultUser(): Entry? {
+    val mid = str("mid").toLongOrNull()?.takeIf { it > 0 } ?: return null
     val fans = optLong("fans", -1)
     val videos = optLong("videos", -1)
     val info = listOfNotNull(if (fans >= 0) "${countText(fans)}粉丝" else null,

@@ -6,10 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -19,12 +16,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import kotlinx.coroutines.CancellationException
 
 // Port of upstream lib/pages/search_panel/all: the 综合 tab. The first page shows the
 // bangumi, film, user and live groups above the video results; later pages add videos only.
@@ -36,73 +34,31 @@ import kotlinx.coroutines.CancellationException
  */
 @Composable
 internal fun SearchAllResults(keyword: String, open: Open, filter: SearchVideoFilter = SearchVideoFilter(),
-                              firstAid: (Long) -> Unit = {}, showType: (Int) -> Unit) {
+                              firstAid: (Long) -> Unit = {},
+                              pager: SearchPager<Entry> = remember(keyword, filter) { SearchPager() },
+                              showType: (Int) -> Unit) {
     val app = LocalApp.current
     val cell = feedCell(rememberWindowLayout())
-    var refresh by remember { mutableIntStateOf(0) }
-    key(keyword, filter, refresh) {
-        var first by remember { mutableStateOf<SearchAllPage?>(null) }
-        var videos by remember { mutableStateOf(emptyList<Entry>()) }
-        var page by remember { mutableIntStateOf(1) }
-        var attempt by remember { mutableIntStateOf(0) }
-        var loading by remember { mutableStateOf(true) }
-        var error by remember { mutableStateOf<String?>(null) }
-        var end by remember { mutableStateOf(false) }
-        LaunchedEffect(page, attempt) {
-            loading = true
-            error = null
-            val requested = page
-            try {
-                val data = app.api.guest { searchAll(keyword, requested, filter) }
-                if (requested == 1) {
-                    first = data
-                    firstAid(data.firstAid)
-                }
-                val merged = (videos + data.videos).distinctBy { it.id }
-                end = merged.size == videos.size || (data.pages in 1..requested)
-                videos = merged
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = e.readable()
-            }
-            loading = false
-        }
-        val head = first
-        val shown = videos
-        LazyVerticalGrid(GridCells.Adaptive(cell), Modifier.fillMaxSize().testTag("searchAll"), contentPadding = PaddingValues(7.dp)) {
-            head?.groups?.forEach { group ->
-                item(key = "group:" + group.type, span = { GridItemSpan(maxLineSpan) }) {
-                    Column(Modifier.fillMaxWidth()) {
-                        SearchAllHeader(group.title, head?.counts?.get(group.type)) {
-                            showType(SEARCH_TYPE_ORDER.indexOf(group.type))
-                        }
-                        SearchAllGroup(group, cell, open)
+    SearchGrid(pager, cell, Entry::id, fetch = { page ->
+        val data = app.api.guest { searchAll(keyword, page, filter) }
+        SearchBatch(data.videos, data.pages, data.firstAid, data)
+    }, modifier = Modifier.testTag("searchAll"), firstAid = firstAid, skeleton = true, prefix = { head ->
+        head?.groups?.forEach { group ->
+            item(key = "group:" + group.type, span = { GridItemSpan(maxLineSpan) }) {
+                Column(Modifier.fillMaxWidth()) {
+                    SearchAllHeader(group.title, head.counts[group.type]) {
+                        showType(SEARCH_TYPE_ORDER.indexOf(group.type))
                     }
-                }
-            }
-            if (shown.isNotEmpty()) {
-                item(key = "videos", span = { GridItemSpan(maxLineSpan) }) {
-                    SearchAllHeader("相关视频", head?.counts?.get("video")) { showType(0) }
-                }
-                items(shown, key = { it.id }) { Cover(it, open) }
-            }
-            // Upstream shows card skeletons until the first page arrives.
-            if (loading && head == null && shown.isEmpty() && error == null) {
-                items(SKELETON_COUNT, key = { "skeleton:$it" }) { SkeletonCover() }
-            }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                when {
-                    error != null -> Failure(error!!) { attempt++ }
-                    loading && head == null && shown.isEmpty() -> Spacer(Modifier.height(1.dp))
-                    loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                    shown.isEmpty() && head?.groups.isNullOrEmpty() -> Failure("没有找到相关结果") { refresh++ }
-                    !end -> TextButton({ page++ }) { Text("加载更多") }
-                    else -> TextButton({ refresh++ }) { Text("刷新") }
+                    SearchAllGroup(group, cell, open)
                 }
             }
         }
-    }
+        if (pager.items.isNotEmpty()) {
+            item(key = "videos", span = { GridItemSpan(maxLineSpan) }) {
+                SearchAllHeader("相关视频", head?.counts?.get("video")) { showType(0) }
+            }
+        }
+    }) { Cover(it, open) }
 }
 
 @Composable
@@ -162,8 +118,6 @@ private fun SearchAllUser(entry: Entry, open: Open) {
         })
 }
 
-private const val SKELETON_COUNT = 10
-
 /** Grey placeholder in the shape of [Cover], shown while the first results load. */
 @Composable
 internal fun SkeletonCover() {
@@ -202,73 +156,94 @@ internal class SearchFilterState(order: Int = 0, duration: Int = 0, zone: Int = 
 }
 
 @Composable
-internal fun rememberSearchFilter(): SearchFilterState = rememberSaveable(saver = SearchFilterState.Saver) { SearchFilterState() }
+internal fun rememberSearchFilter(term: String): SearchFilterState = rememberSaveable(term, saver = SearchFilterState.Saver) { SearchFilterState() }
 
 /** Sort chips with the 筛选 button, as upstream SearchVideoPanel's header. */
 @Composable
-internal fun SearchFilterBar(state: SearchFilterState, withDuration: Boolean) {
-    var sheet by remember { mutableStateOf(false) }
+internal fun SearchFilterBar(state: SearchFilterState, onFilter: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
             Choices(SEARCH_ORDERS.map { it.second }, state.order) { state.order = it }
         }
-        TextButton({ sheet = true }) { Text("筛选") }
+        TextButton(onFilter) { Text("筛选") }
     }
-    if (sheet) SearchFilterSheet(state, withDuration) { sheet = false }
+}
+
+// Keep the scrim, draggable sheet and results in one window. The sheet spans both
+// panes on large screens, with the same bounded width as other Material sheets.
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SearchLayout(showFilters: Boolean, dismiss: () -> Unit, filters: @Composable () -> Unit,
+                          content: @Composable ColumnScope.() -> Unit) {
+    Box(Modifier.fillMaxSize()) {
+        Column(if (showFilters) Modifier.clearAndSetSemantics {} else Modifier, content = content)
+        if (showFilters) {
+            BackHandler(onBack = dismiss)
+            val sheet = rememberStandardBottomSheetState(initialValue = SheetValue.Expanded, skipHiddenState = false)
+            LaunchedEffect(sheet.currentValue) {
+                if (sheet.currentValue != SheetValue.Expanded) dismiss()
+            }
+            BottomSheetScaffold(
+                scaffoldState = rememberBottomSheetScaffoldState(sheet),
+                sheetPeekHeight = 0.dp, containerColor = MaterialTheme.colorScheme.scrim.copy(alpha = .32f),
+                sheetContent = { filters() }
+            ) {
+                Box(Modifier.fillMaxSize().clickable(onClickLabel = "关闭筛选", onClick = dismiss))
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun SearchFilterSheet(state: SearchFilterState, withDuration: Boolean, dismiss: () -> Unit) {
+internal fun SearchFilterSheet(state: SearchFilterState, withDuration: Boolean, dismiss: () -> Unit) {
     val app = LocalApp.current
     // 0 none, 1 begin, 2 end
     var picking by remember { mutableIntStateOf(0) }
-    ModalBottomSheet(onDismissRequest = dismiss) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
-            .padding(bottom = 32.dp)) {
-            Text("发布时间", style = MaterialTheme.typography.titleMedium)
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+        .padding(bottom = 32.dp)) {
+        Text("发布时间", style = MaterialTheme.typography.titleMedium)
+        FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SEARCH_PUB_TIMES.forEachIndexed { i, label ->
+                FilterChip(state.pubTime == i, {
+                    val (begin, end) = pubTimeRange(i)
+                    state.pubTime = i
+                    state.begin = begin
+                    state.end = end
+                    dismiss()
+                }, { Text(label) })
+            }
+        }
+        // Default custom range, as upstream: the first day of this month to today.
+        val today = java.util.Calendar.getInstance()
+        val monthStart = (today.clone() as java.util.Calendar).apply { set(java.util.Calendar.DAY_OF_MONTH, 1) }
+        val shownBegin = if (state.pubTime == -1) state.begin else dayStart(monthStart)
+        val shownEnd = if (state.pubTime == -1) state.end else dayEnd(today)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton({ picking = 1 }, Modifier.weight(1f)) { Text(dateText(shownBegin)) }
+            Text("至", style = MaterialTheme.typography.bodySmall)
+            OutlinedButton({ picking = 2 }, Modifier.weight(1f)) { Text(dateText(shownEnd)) }
+        }
+        if (withDuration) {
+            Text("内容时长", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium)
             FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SEARCH_PUB_TIMES.forEachIndexed { i, label ->
-                    FilterChip(state.pubTime == i, {
-                        val (begin, end) = pubTimeRange(i)
-                        state.pubTime = i
-                        state.begin = begin
-                        state.end = end
-                        dismiss()
-                    }, { Text(label) })
-                }
-            }
-            // Default custom range, as upstream: the first day of this month to today.
-            val today = java.util.Calendar.getInstance()
-            val monthStart = (today.clone() as java.util.Calendar).apply { set(java.util.Calendar.DAY_OF_MONTH, 1) }
-            val shownBegin = if (state.pubTime == -1) state.begin else dayStart(monthStart)
-            val shownEnd = if (state.pubTime == -1) state.end else dayEnd(today)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton({ picking = 1 }, Modifier.weight(1f)) { Text(dateText(shownBegin)) }
-                Text("至", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton({ picking = 2 }, Modifier.weight(1f)) { Text(dateText(shownEnd)) }
-            }
-            if (withDuration) {
-                Text("内容时长", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium)
-                FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SEARCH_DURATIONS.forEachIndexed { i, label ->
-                        FilterChip(state.duration == i, {
-                            state.duration = i
-                            app.note("「$label」的筛选结果")
-                            dismiss()
-                        }, { Text(label) })
-                    }
-                }
-            }
-            Text("内容分区", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium)
-            FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SEARCH_ZONES.forEachIndexed { i, (label, _) ->
-                    FilterChip(state.zone == i, {
-                        state.zone = i
+                SEARCH_DURATIONS.forEachIndexed { i, label ->
+                    FilterChip(state.duration == i, {
+                        state.duration = i
                         app.note("「$label」的筛选结果")
                         dismiss()
                     }, { Text(label) })
                 }
+            }
+        }
+        Text("内容分区", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium)
+        FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SEARCH_ZONES.forEachIndexed { i, (label, _) ->
+                FilterChip(state.zone == i, {
+                    state.zone = i
+                    app.note("「$label」的筛选结果")
+                    dismiss()
+                }, { Text(label) })
             }
         }
     }

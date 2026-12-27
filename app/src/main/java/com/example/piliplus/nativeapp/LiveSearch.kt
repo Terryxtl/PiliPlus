@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -81,46 +80,15 @@ internal fun LiveSearchPage(open: Open, back: () -> Unit) {
 }
 
 @Composable
-internal fun AnchorResults(term: String, open: Open, found: (Int) -> Unit) {
+internal fun AnchorResults(term: String, open: Open,
+                           pager: SearchPager<LiveAnchor> = remember(term) { SearchPager() },
+                           found: (Int) -> Unit) {
     val app = LocalApp.current
-    var refresh by remember { mutableIntStateOf(0) }
-    key(term, refresh) {
-        var anchors by remember { mutableStateOf(emptyList<LiveAnchor>()) }
-        var page by remember { mutableIntStateOf(1) }
-        var attempt by remember { mutableIntStateOf(0) }
-        var loading by remember { mutableStateOf(true) }
-        var end by remember { mutableStateOf(false) }
-        var error by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(page, attempt) {
-            loading = true
-            error = null
-            try {
-                val hits = app.api.guest { liveSearch(term, LiveSearchType.USER, page) }
-                val merged = (anchors + hits.anchors).distinctBy { it.route }
-                end = merged.size == anchors.size || (hits.pages > 0 && page >= hits.pages)
-                anchors = merged
-                found(hits.total)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = e.readable()
-            }
-            loading = false
-        }
-        val visible = anchors
-        LazyVerticalGrid(GridCells.Adaptive(300.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
-            items(visible, key = { it.route }) { AnchorRow(it, open) }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                when {
-                    error != null -> Failure(error!!) { attempt++ }
-                    loading -> LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 14.dp))
-                    visible.isEmpty() -> Failure("暂无内容") { refresh++ }
-                    !end -> TextButton({ page++ }) { Text("加载更多") }
-                    else -> TextButton({ refresh++ }) { Text("刷新") }
-                }
-            }
-        }
-    }
+    SearchGrid(pager, 300.dp, LiveAnchor::route, fetch = { page ->
+        val hits = app.api.guest { liveSearch(term, LiveSearchType.USER, page) }
+        found(hits.total)
+        SearchBatch(hits.anchors, hits.pages)
+    }) { AnchorRow(it, open) }
 }
 
 @Composable

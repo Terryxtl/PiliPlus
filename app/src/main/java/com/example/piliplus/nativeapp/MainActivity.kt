@@ -106,6 +106,7 @@ private fun App(app: PiliApp, initial: String?) {
     val holder = rememberSaveableStateHolder()
     // Keep public room pages above the destination switch, out of the saved-state Bundle.
     val liveAreas = remember { LiveAreaState() }
+    val searches = remember { mutableMapOf<String, SearchSession>() }
     val screen = stack.lastOrNull()
     val stateKey = if (screen == null) "root$root" else "${stack.size}:$screen"
     val open: Open = { target ->
@@ -120,6 +121,7 @@ private fun App(app: PiliApp, initial: String?) {
     val back = {
         if (stack.isNotEmpty()) {
             stack = ArrayList(stack.dropLast(1))
+            searches.remove(stateKey)
             holder.removeState(stateKey)
         } else root = 0
     }
@@ -156,7 +158,9 @@ private fun App(app: PiliApp, initial: String?) {
                                 }
                                 screen.startsWith("ss:") || screen.startsWith("ep:") -> SeasonPage(screen, open, back)
                                 screen.startsWith("live:") -> LiveRoom(screen.substringAfter(':').toLong(), open, back)
-                                screen == "search" || screen.startsWith("search:") -> Search(open, back, searchKeyword(screen).orEmpty())
+                                screen == "search" || screen.startsWith("search:") ->
+                                    Search(open, back, searchKeyword(screen).orEmpty(),
+                                        session = searches.getOrPut(stateKey) { SearchSession() })
                                 screen == "login" -> Login(back)
                                 screen == "accounts" -> ManageAccounts(open, back)
                                 screen == "messages" -> Messages(open, back)

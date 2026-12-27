@@ -163,24 +163,25 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
     fun trending(): List<String> = api("/x/v2/search/trending/ranking", "limit" to 20)
         .obj("data").list("list").map { it.str("keyword") }.filter(String::isNotBlank)
 
-    fun search(term: String, type: String, page: Int, order: String, duration: Int): List<Entry> {
+    fun search(term: String, type: String, page: Int, order: String, duration: Int): List<Entry> =
+        searchPage(term, type, page, order, duration).items
+
+    internal fun searchPage(term: String, type: String, page: Int, order: String = "", duration: Int = 0): SearchBatch<Entry> {
         val data = api("/x/web-interface/wbi/search/type", "keyword" to term, "search_type" to type,
-            "page" to page, "order" to order, "duration" to duration, "page_size" to 20, "platform" to "pc").obj("data")
-        return data.list("result").mapNotNull {
+            "page" to page, "order" to order, "duration" to duration, "page_size" to 20, "platform" to "pc").searchData()
+        val entries = data.list("result").mapNotNull {
             val title = it.str("title").clean()
             when (type) {
-                "bili_user" -> user(it, "uname", "upic")
+                "bili_user" -> it.allResultUser()
                 "media_bangumi", "media_ft" -> it.seasonEntry()
                 "live_room" -> it.liveEntry()
                 "article" -> it.optLong("id").takeIf { cv -> cv > 0 }?.let { cv -> Entry("article:$cv", title,
                     it.optJSONArray("image_urls")?.optString(0).orEmpty().https(), it.str("author")) }
-                else -> it.video()
+                else -> it.allResultVideo()
             }
         }
+        return SearchBatch(entries, data.searchPages(type))
     }
-
-    private fun user(it: JSONObject, name: String, face: String) = Entry("user:" + it.str("mid"),
-        it.str(name).clean(), it.str(face).https(), "UID " + it.str("mid"), it.str("mid"))
 
     fun detail(id: String): Detail {
         require(videoId(id) == id)
