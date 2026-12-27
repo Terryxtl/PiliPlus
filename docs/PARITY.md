@@ -137,14 +137,14 @@
 |[rcmd](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/rcmd/view.dart)|推荐双列、刷新、翻页、屏蔽|部分 · 公开推荐、下拉刷新和分页；本机过滤：点赞率、标题关键词、时长、播放量、已关注豁免、屏蔽UP主、不感兴趣（仅本机隐藏）；缺服务端不感兴趣反馈（原版只有需 access_key 的 App 接口）|
 |[save_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/save_panel/view.dart)|保存图文、评论|部分 · 动态生成带二维码的图片，可隐藏二维码，保存到相册或系统分享；评论卡片已实现但未接入口|
 |[search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search/view.dart)|默认词、热搜、历史、联想|部分 · 热搜、联想、历史、BV/av 号和网页链接、搜索默认词（设置开启，空输入按默认词搜索），功能齐全，待真机对照|
-|[search_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/view.dart)|搜索分类切换|部分 · 综合与六类检索，综合分组可切到对应分类|
-|[search_panel/all](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/all/view.dart)|综合结果分组|部分 · 番剧、影视、用户、直播分组与视频分页，“查看全部”切到对应分类；av/BV 号自动打开视频、视频筛选（排序、发布时间、分区）、骨架屏，功能齐全，待真机对照|
-|[search_panel/article](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/article/view.dart)|专栏搜索结果|部分 · 结果列表，原生专栏详情|
+|[search_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/view.dart)|搜索分类切换|部分 · 综合与六类检索，分组切换，标签独立保留分页与滚动，换词复位筛选和页码|
+|[search_panel/all](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/all/view.dart)|综合结果分组|部分 · 首屏番剧、影视、用户、直播分组，筛选和后续页走视频分类，混合直播卡进房，受限时原页重试。缺赛事、活动卡与真机对照|
+|[search_panel/article](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/article/view.dart)|专栏搜索结果|部分 · 排序、分区、分页，进原生专栏详情后返回原位置。待真机对照|
 |[search_panel/live](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/live/view.dart)|直播搜索结果|部分 · 直播间与主播两个分类，进原生房间或空间，支持直播间链接，功能齐全，待真机对照|
 |[search_panel/pgc](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/pgc/view.dart)|番剧影视搜索|部分 · 番剧与影视结果进原生剧集页，支持 ss 和 ep 链接|
-|[search_panel/user](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/user/view.dart)|用户搜索与关注|部分 · 公开用户及本机关注|
-|[search_panel/video](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/video/view.dart)|视频检索、排序、时长、翻页|部分 · 六种排序、时长、分区、发布时间（预设与自定义日期）、翻页，功能齐全，待真机对照|
-|[search_result](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_result/view.dart)|关键词修改与结果恢复|部分 · 综合与六类检索|
+|[search_panel/user](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/user/view.dart)|用户搜索与关注|部分 · 有效 UID 进空间，按粉丝数或等级排序并筛选用户类型。关注交互待对照|
+|[search_panel/video](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/video/view.dart)|视频检索、排序、时长、翻页|部分 · 六种排序、时长、分区、发布时间（预设与自定义日期），分页去重与末页识别。待真机对照|
+|[search_result](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_result/view.dart)|关键词修改与结果恢复|部分 · 详情返回保留列表、页码与滚动，关键词变化取消旧请求。进程重建会重载，待真机对照|
 |[search_trending](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_trending/view.dart)|热搜榜进入搜索|部分 · 热搜、联想、历史、BV 和网页链接、搜索默认词|
 |[setting](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/setting/view.dart)|分类、修改、持久化、重启验证|部分 · 主题、自动播放、弹幕、无痕、续播、画质|
 |[settings_search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/settings_search/view.dart)|搜索设置并定位|部分 · 搜索全部原生设置项与账号设置页，本机开关可直接切换，其余打开对应页并高亮定位；原版多数设置项原生尚未实现|

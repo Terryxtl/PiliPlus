@@ -48,7 +48,7 @@ internal data class SearchVideoFilter(
     val order: String = "", val duration: Int = 0, val tids: Int = 0,
     val pubBegin: Long = 0, val pubEnd: Long = 0,
 ) {
-    /** Upstream sends no duration for 综合. */
+    /** Only video search accepts a duration. */
     fun args(withDuration: Boolean): List<Pair<String, Any>> = buildList {
         if (order.isNotEmpty()) add("order" to order)
         if (withDuration && duration > 0) add("duration" to duration)
@@ -102,7 +102,9 @@ internal fun Bili.searchAll(keyword: String, page: Int, filter: SearchVideoFilte
         *filter.args(withDuration = false).toTypedArray(), "page_size" to 20, "platform" to "pc").searchData())
 }
 
-internal data class SearchVideoPage(val videos: List<Entry>, val firstAid: Long, val total: Int, val pages: Int)
+internal data class SearchVideoPage(val videos: List<Entry>, val firstAid: Long, val total: Int, val pages: Int) {
+    fun batch() = SearchBatch(videos, pages, firstAid)
+}
 
 /** 视频 tab with the upstream filters (SearchHttp.searchByType, search_type=video). */
 internal fun Bili.searchVideos(keyword: String, page: Int, filter: SearchVideoFilter): SearchVideoPage {

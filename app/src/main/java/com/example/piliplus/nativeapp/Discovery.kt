@@ -157,7 +157,10 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
     var liveTab by rememberSaveable(term) { mutableIntStateOf(0) }
     // The keyword whose video was already opened automatically (upstream hasJump2Video).
     var jumped by rememberSaveable { mutableStateOf("") }
-    val filters = rememberSearchFilter(term)
+    val allFilters = rememberSearchFilter(term)
+    val videoFilters = rememberSearchFilter(term)
+    val userFilters = rememberTypeFilters(term)
+    val articleFilters = rememberTypeFilters(term)
     session.select(term)
     var revision by remember { mutableIntStateOf(0) }
     val types = mapOf("综合" to "all", "视频" to "video", "番剧" to "media_bangumi", "影视" to "media_ft",
@@ -198,7 +201,12 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
     val dismiss = { showFilters = false }
     val onFilter = { keyboard?.hide(); showFilters = true }
     SearchLayout(showFilters, dismiss, filters = {
-        SearchFilterSheet(filters, category == 1, dismiss)
+        when (types.values.elementAt(category)) {
+            "all" -> SearchFilterSheet(allFilters, dismiss)
+            "video" -> SearchFilterSheet(videoFilters, dismiss)
+            "article" -> SearchTypeFilterSheet(articleFilters, users = false, dismiss)
+            "bili_user" -> SearchTypeFilterSheet(userFilters, users = true, dismiss)
+        }
     }) {
         Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
@@ -259,29 +267,38 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
             Choices(types.keys.toList(), category) { category = it }
             val current = term
             val type = types.values.elementAt(category)
-            if (type == "all" || type == "video") SearchFilterBar(filters, onFilter)
+            when (type) {
+                "all" -> SearchFilterBar(allFilters, onFilter)
+                "video" -> SearchFilterBar(videoFilters, onFilter)
+            }
             if (type == "live_room") Choices(LiveSearchType.entries.map { it.label }, liveTab) { liveTab = it }
             when {
                 type == "all" -> {
-                    val filter = filters.filter.copy(duration = 0)
+                    val filter = allFilters.filter
                     SearchAllResults(current, open, filter, firstAid, session.tab(type, filter)) { category = it + 1 }
                 }
                 type == "live_room" && liveTab == 1 -> AnchorResults(current, open, session.anchors) {}
                 else -> {
-                    val filter = if (type == "video") filters.filter else SearchVideoFilter()
-                    SearchGrid(session.tab(type, filter), feedCell(layout), Entry::id, fetch = { page ->
+                    val typed = when (type) {
+                        "article" -> SearchTypeFilterBar(articleFilters, users = false, onFilter)
+                        "bili_user" -> SearchTypeFilterBar(userFilters, users = true, onFilter)
+                        else -> null
+                    }
+                    val video = if (type == "video") videoFilters.filter else null
+                    val cell = if (type == "bili_user") 300.dp else feedCell(layout)
+                    SearchGrid(session.tab(type, video ?: typed), cell, Entry::id, fetch = { page ->
                         app.api.guest {
-                            when (type) {
-                                "video" -> searchVideos(current, page, filter).let {
-                                    SearchBatch(it.videos, it.pages, it.firstAid)
-                                }
-                                "live_room" -> liveSearch(current, LiveSearchType.ROOM, page).let {
+                            when {
+                                video != null -> searchVideos(current, page, video).batch()
+                                type == "live_room" -> liveSearch(current, LiveSearchType.ROOM, page).let {
                                     SearchBatch(it.rooms, it.pages)
                                 }
-                                else -> searchPage(current, type, page)
+                                else -> searchPage(current, type, page, filter = typed)
                             }
                         }
-                    }, firstAid = firstAid) { Cover(it, open) }
+                    }, firstAid = firstAid, skeleton = type == "article" || type == "video") {
+                        if (type == "bili_user") SearchAllUser(it, open) else Cover(it, open)
+                    }
                 }
             }
         }

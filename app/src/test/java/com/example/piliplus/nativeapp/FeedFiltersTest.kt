@@ -272,10 +272,24 @@ class FeedFiltersTest {
         see("最近一周")
         rule.onNodeWithText("最近一周").performSemanticsAction(SemanticsActions.OnClick)
         waitCall { "search_type=video" in it && "pubtime_begin_s=" in it && "tids=188" in it }
-        // The 综合 tab keeps zone and time but never sends a duration.
+        // Each tab owns its filters. An unfiltered 综合 tab resumes the original groups.
+        val searches = app.calls.count { "/wbi/search/" in it }
         rule.onNodeWithText("综合").performClick()
-        waitCall { "/search/all/v2" in it && "tids=188" in it && "pubtime_end_s=" in it }
-        assertTrue(app.calls.filter { "/search/all/v2" in it }.none { "duration=" in it })
+        see("测试投稿")
+        rule.onNodeWithText("默认排序").assertIsSelected()
+        assertEquals(searches, app.calls.count { "/wbi/search/" in it })
+        assertTrue(app.calls.filter { "/search/all/v2" in it }.none {
+            "duration=" in it || "tids=" in it || "pubtime_end_s=" in it
+        })
+        rule.onNodeWithText("筛选").performClick()
+        rule.onNodeWithText("0-10分钟").performSemanticsAction(SemanticsActions.OnClick)
+        waitCall { "search_type=video" in it && "duration=1" in it && "page=1" in it }
+        rule.onNodeWithText("视频").performClick()
+        rule.onNodeWithText("播放多").assertIsSelected()
+        rule.onNodeWithText("筛选").performClick()
+        rule.onNodeWithText("科技").assertIsSelected()
+        rule.onNodeWithText("最近一周").assertIsSelected()
+        rule.onNodeWithText("全部时长").assertIsSelected()
     }
 
     @Test fun liveCategoryHasAnchorTab() {

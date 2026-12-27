@@ -113,6 +113,7 @@ class SearchJourneyTest {
 
     private fun page(rows: String, pages: Int = 2) =
         """{"numPages":$pages,"result":[{"result_type":"video","data":[$rows]}]}"""
+    private fun videos(rows: String, pages: Int = 2) = """{"numPages":$pages,"result":[$rows]}"""
     private val first = """{"bvid":"BV17x411w7KD","title":"第一页"}"""
     private fun pages() = app.queries.map { it.queryParameter("page") }
 
@@ -120,7 +121,7 @@ class SearchJourneyTest {
         app.respond = { url ->
             if (url.queryParameter("page") == "1") page(first) else {
                 val rows = (1..14).joinToString { """{"bvid":"BV${it.toString().padStart(10,'0')}","title":"投稿$it"}""" }
-                page("$rows,$VIDEO")
+                videos("$rows,$VIDEO")
             }
         }
         start()
@@ -138,6 +139,7 @@ class SearchJourneyTest {
         shown("综合").assertIsSelected()
         rule.waitUntil(UI_WAIT) { rule.onAllNodes(hasText("第一页") or hasText("测试投稿")).fetchSemanticsNodes().isNotEmpty() }
         assertEquals(listOf("1", "2"), pages())
+        assertEquals(listOf(null, "video"), app.queries.map { it.queryParameter("search_type") })
         rule.onNodeWithText("加载更多").assertDoesNotExist()
         assertEquals(before, result.assertIsDisplayed().getUnclippedBoundsInRoot())
     }
@@ -150,7 +152,7 @@ class SearchJourneyTest {
         var reject = true
         app.respond = { url ->
             if (reject) throw IOException("服务连接失败")
-            if (url.queryParameter("page") == "1") page(first) else page("$first,$VIDEO")
+            if (url.queryParameter("page") == "1") page(first) else videos("$first,$VIDEO")
         }
         start()
         shown("服务连接失败")
@@ -186,7 +188,7 @@ class SearchJourneyTest {
                         release.await(UI_WAIT, TimeUnit.MILLISECONDS)
                     }
                     returned.countDown()
-                    page(VIDEO)
+                    videos(VIDEO)
                 }
             }
         }
@@ -322,7 +324,7 @@ class SearchJourneyTest {
         val returned = CountDownLatch(1)
         app.respond = { url ->
             when {
-                url.queryParameter("order") == "click" -> page("""{"bvid":"BV17x411w7KE","title":"新排序"}""",1)
+                url.queryParameter("order") == "click" -> videos("""{"bvid":"BV17x411w7KE","title":"新排序"}""", 1)
                 url.queryParameter("page") == "1" -> page(first)
                 else -> {
                     started.countDown()
@@ -331,7 +333,7 @@ class SearchJourneyTest {
                         release.await(UI_WAIT, TimeUnit.MILLISECONDS)
                     }
                     returned.countDown()
-                    page(VIDEO)
+                    videos(VIDEO)
                 }
             }
         }
@@ -391,15 +393,17 @@ class SearchJourneyTest {
         val article = app.queries.last()
         assertNull(article.queryParameter("tids"))
         assertNull(article.queryParameter("pubtime_begin_s"))
-        assertEquals("0",article.queryParameter("duration"))
-        assertEquals("",article.queryParameter("order"))
+        assertNull(article.queryParameter("duration"))
+        assertNull(article.queryParameter("order"))
+        assertEquals("0", article.queryParameter("category_id"))
+        val requests = app.queries.size
         press("综合")
         shown("第一页")
-        val all = app.queries.last()
-        assertNull(all.queryParameter("duration"))
-        assertEquals("188", all.queryParameter("tids"))
+        shown("默认排序").assertIsSelected()
         press("视频")
         shown("测试投稿")
+        shown("播放多").assertIsSelected()
+        assertEquals(requests, app.queries.size)
         rule.onNode(hasSetTextAction()).performTextReplacement("另一词")
         rule.onNode(hasSetTextAction()).performImeAction()
         shown("测试投稿")
@@ -422,7 +426,7 @@ class SearchJourneyTest {
             when {
                 url.queryParameter("page") == "1" -> page(first)
                 denied -> """{"v_voucher":"private"}"""
-                else -> page(VIDEO)
+                else -> videos(VIDEO)
             }
         }
         start()
@@ -446,5 +450,53 @@ class SearchJourneyTest {
         press("视频")
         shown("测试投稿")
         rule.onNodeWithText("加载更多").assertDoesNotExist()
+    }
+
+    @Test fun articleAndUserFiltersUseIndependentParametersAndResetForNextTerm() {
+        app.respond = { url ->
+            when (url.queryParameter("search_type")) {
+                "article" -> """{"result":[{"id":2,"title":"专栏结果"}],"numPages":1}"""
+                "bili_user" -> """{"result":[{"mid":42,"uname":"用户结果"}],"numPages":1}"""
+                else -> page(first)
+            }
+        }
+        fun choose(label: String, result: String) {
+            val count = app.queries.size
+            press("筛选")
+            rule.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            shown(result)
+            assertEquals(count + 1, app.queries.size)
+            assertEquals("1", app.queries.last().queryParameter("page"))
+        }
+        start()
+        press("专栏")
+        shown("专栏结果")
+        choose("最多评论", "专栏结果")
+        choose("笔记", "专栏结果")
+        val article = app.queries.last()
+        assertEquals("41", article.queryParameter("category_id"))
+        assertEquals("scores", article.queryParameter("order"))
+        assertNull(article.queryParameter("user_type"))
+        press("用户")
+        shown("用户结果")
+        choose("粉丝数由低到高", "用户结果")
+        choose("认证用户", "用户结果")
+        val user = app.queries.last()
+        assertEquals("fans", user.queryParameter("order"))
+        assertEquals("1", user.queryParameter("order_sort"))
+        assertEquals("3", user.queryParameter("user_type"))
+        assertNull(user.queryParameter("category_id"))
+        press("专栏")
+        shown("分区：笔记")
+        shown("排序：最多评论")
+        rule.onNode(hasSetTextAction()).performTextReplacement("文学")
+        rule.onNode(hasSetTextAction()).performImeAction()
+        shown("专栏结果")
+        assertNull(app.queries.last().queryParameter("order"))
+        assertEquals("0", app.queries.last().queryParameter("category_id"))
+        press("用户")
+        shown("用户结果")
+        assertNull(app.queries.last().queryParameter("order"))
+        assertEquals("0", app.queries.last().queryParameter("user_type"))
     }
 }

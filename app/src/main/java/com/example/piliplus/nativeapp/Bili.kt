@@ -166,9 +166,21 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
     fun search(term: String, type: String, page: Int, order: String, duration: Int): List<Entry> =
         searchPage(term, type, page, order, duration).items
 
-    internal fun searchPage(term: String, type: String, page: Int, order: String = "", duration: Int = 0): SearchBatch<Entry> {
+    internal fun searchPage(term: String, type: String, page: Int, order: String = "", duration: Int = 0,
+                            filter: SearchTypeFilter? = null): SearchBatch<Entry> {
+        val args = buildList<Pair<String, Any>> {
+            val sort = filter?.order ?: order
+            if (sort.isNotEmpty()) add("order" to sort)
+            if (type == "video" && duration > 0) add("duration" to duration)
+            if (type == "article") add("category_id" to (filter?.category ?: 0))
+            if (type == "bili_user") {
+                add("order_sort" to (filter?.direction ?: 0))
+                add("user_type" to (filter?.category ?: 0))
+            }
+        }
         val data = api("/x/web-interface/wbi/search/type", "keyword" to term, "search_type" to type,
-            "page" to page, "order" to order, "duration" to duration, "page_size" to 20, "platform" to "pc").searchData()
+            "page" to page, *args.toTypedArray(), "page_size" to 20, "platform" to "pc",
+            "web_location" to 1430654).searchData()
         val entries = data.list("result").mapNotNull {
             val title = it.str("title").clean()
             when (type) {

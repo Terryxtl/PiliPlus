@@ -54,7 +54,8 @@ class SearchAllApp : TestApp() {
         calls.add(url)
         when {
             "/nav" in url -> ALL_NAV
-            "/search/all/v2" in url && "page=2" in url -> """{"code":0,"data":$ALL_PAGE_2}"""
+            "/search/type" in url && "search_type=video" in url && "page=2" in url ->
+                """{"code":0,"data":{"numPages":2,"result":[{"bvid":"BV1xx411c7mD","title":"第二页视频"}]}}"""
             "/search/all/v2" in url -> """{"code":0,"data":$ALL_PAGE_1}"""
             else -> """{"code":-352}"""
         }.toByteArray()
@@ -228,7 +229,11 @@ class SettingsSearchTest {
         rule.onNodeWithTag("searchAll").performScrollToNode(hasText("加载更多"))
         press("加载更多")
         see("第二页视频")
-        assertTrue(app.calls.any { "/search/all/v2" in it && "page=2" in it })
+        assertEquals(1, app.calls.count { "/search/all/v2" in it })
+        assertTrue(app.calls.any { "/search/type" in it && "page=2" in it && "search_type=video" in it })
+        rule.onNodeWithText("加载更多").assertDoesNotExist()
+        rule.onNodeWithTag("searchAll").performScrollToNode(hasText("合成用户"))
+        see("合成用户")
         rule.onNodeWithText("无效视频").assertDoesNotExist()
         rule.onNodeWithText("无效用户").assertDoesNotExist()
     }

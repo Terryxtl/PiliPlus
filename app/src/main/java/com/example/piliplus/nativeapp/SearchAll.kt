@@ -40,8 +40,14 @@ internal fun SearchAllResults(keyword: String, open: Open, filter: SearchVideoFi
     val app = LocalApp.current
     val cell = feedCell(rememberWindowLayout())
     SearchGrid(pager, cell, Entry::id, fetch = { page ->
-        val data = app.api.guest { searchAll(keyword, page, filter) }
-        SearchBatch(data.videos, data.pages, data.firstAid, data)
+        // Upstream SearchAllController uses the aggregate endpoint only for an unfiltered
+        // first page. Video pages append below the retained first-page groups.
+        app.api.guest {
+            if (page == 1 && filter == SearchVideoFilter()) {
+                val data = searchAll(keyword, page)
+                SearchBatch(data.videos, data.pages, data.firstAid, data)
+            } else searchVideos(keyword, page, filter).batch()
+        }
     }, modifier = Modifier.testTag("searchAll"), firstAid = firstAid, skeleton = true, prefix = { head ->
         head?.groups?.forEach { group ->
             item(key = "group:" + group.type, span = { GridItemSpan(maxLineSpan) }) {
@@ -106,7 +112,7 @@ private fun SearchAllPoster(entry: Entry, modifier: Modifier) {
 }
 
 @Composable
-private fun SearchAllUser(entry: Entry, open: Open) {
+internal fun SearchAllUser(entry: Entry, open: Open) {
     ListItem({ Text(entry.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }, Modifier.clickable { open(entry.id) },
         supportingContent = {
             Text(listOf(entry.info, entry.by).filter { it.isNotEmpty() }.joinToString("\n"),
@@ -185,6 +191,7 @@ internal fun SearchLayout(showFilters: Boolean, dismiss: () -> Unit, filters: @C
             }
             BottomSheetScaffold(
                 scaffoldState = rememberBottomSheetScaffoldState(sheet),
+                sheetShape = androidx.compose.ui.graphics.RectangleShape,
                 sheetPeekHeight = 0.dp, containerColor = MaterialTheme.colorScheme.scrim.copy(alpha = .32f),
                 sheetContent = { filters() }
             ) {
@@ -196,7 +203,7 @@ internal fun SearchLayout(showFilters: Boolean, dismiss: () -> Unit, filters: @C
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-internal fun SearchFilterSheet(state: SearchFilterState, withDuration: Boolean, dismiss: () -> Unit) {
+internal fun SearchFilterSheet(state: SearchFilterState, dismiss: () -> Unit) {
     val app = LocalApp.current
     // 0 none, 1 begin, 2 end
     var picking by remember { mutableIntStateOf(0) }
@@ -224,16 +231,14 @@ internal fun SearchFilterSheet(state: SearchFilterState, withDuration: Boolean, 
             Text("至", style = MaterialTheme.typography.bodySmall)
             OutlinedButton({ picking = 2 }, Modifier.weight(1f)) { Text(dateText(shownEnd)) }
         }
-        if (withDuration) {
-            Text("内容时长", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium)
-            FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SEARCH_DURATIONS.forEachIndexed { i, label ->
-                    FilterChip(state.duration == i, {
-                        state.duration = i
-                        app.note("「$label」的筛选结果")
-                        dismiss()
-                    }, { Text(label) })
-                }
+        Text("内容时长", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium)
+        FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SEARCH_DURATIONS.forEachIndexed { i, label ->
+                FilterChip(state.duration == i, {
+                    state.duration = i
+                    app.note("「$label」的筛选结果")
+                    dismiss()
+                }, { Text(label) })
             }
         }
         Text("内容分区", Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleMedium)
