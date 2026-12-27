@@ -238,9 +238,14 @@ class FeedFiltersTest {
         show { Search({ opened += it }, {}, hint = "默认搜索词") }
         see("默认搜索词")
         rule.onNodeWithText("搜索").performClick()
-        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithTag("skeleton").fetchSemanticsNodes().isNotEmpty() }
-        assertTrue(app.calls.any { "/search/all/v2" in it && "keyword=默认搜索词" in it })
-        app.gate!!.countDown()
+        try {
+            rule.waitUntil(UI_WAIT) { rule.onAllNodesWithTag("skeleton").fetchSemanticsNodes().isNotEmpty() }
+            // The skeleton can render before the IO dispatcher starts the request.
+            waitCall { "/search/all/v2" in it && "keyword=默认搜索词" in it }
+            rule.onAllNodesWithTag("skeleton").onFirst().assertExists()
+        } finally {
+            app.gate!!.countDown()
+        }
         see("测试投稿")
         rule.waitUntil(UI_WAIT) { rule.onAllNodesWithTag("skeleton").fetchSemanticsNodes().isEmpty() }
         assertTrue(opened.isEmpty())
