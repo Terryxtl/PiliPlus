@@ -124,14 +124,7 @@ internal fun DynamicAuthorMenu(mid: String, name: String, hidden: () -> Unit) {
     }
 }
 
-/** 不感兴趣 and 屏蔽 for recommend covers. Both only change local rules. */
-internal fun recommendActions(app: PiliApp): List<CoverAction> = listOf(
-    CoverAction({ "不感兴趣" }) { entry ->
-        RcmdRules.dislike(app.prefs, entry.id)
-        app.note("已隐藏，之后的推荐不再显示此视频（仅本机）")
-        val hidden: (Entry) -> Boolean = { it.id == entry.id }
-        hidden
-    },
+internal fun blockUploaderAction(app: PiliApp) =
     CoverAction({ entry ->
         if (entry.mid.toLongOrNull()?.let { it > 0 } == true && entry.by.isNotBlank()) "屏蔽：${entry.by}" else null
     }) { entry ->
@@ -142,20 +135,25 @@ internal fun recommendActions(app: PiliApp): List<CoverAction> = listOf(
         }
         val hidden: (Entry) -> Boolean = { mid > 0 && it.mid == entry.mid }
         hidden
-    },
-)
+    }
 
 /**
  * Recommend page with the local filters applied. A page that is filtered empty is fetched again
  * (the service returns a fresh batch each time), at most three times, as upstream keeps loading.
  */
-internal suspend fun filteredRecommend(app: PiliApp, page: Int): List<Entry> {
-    val rules = withContext(Dispatchers.IO) { RcmdRules.read(app.prefs) }
+internal suspend fun filteredRecommend(app: PiliApp, page: Int, source: RecommendSource,
+                                       reasons: MutableMap<String, List<FeedReason>>): List<Entry> {
     repeat(3) {
-        val batch = app.api.guest { recommendVideos(page) }
+        val batch = app.api.guest { recommendVideos(page, source) }
         if (batch.isEmpty()) return emptyList()
-        val kept = batch.filterNot(rules::blocks).map { it.entry }
-        if (kept.isNotEmpty()) return kept
+        // Apply hides made during pagination to the incoming page too.
+        val rules = withContext(Dispatchers.IO) { RcmdRules.read(app.prefs) }
+        val kept = batch.filterNot(rules::blocks)
+        if (kept.isNotEmpty()) return kept.map { card ->
+            if (page == 1) reasons[card.entry.id] = card.reasons
+            else if (card.reasons.isNotEmpty()) reasons.putIfAbsent(card.entry.id, card.reasons)
+            card.entry
+        }
     }
     return emptyList()
 }
@@ -179,8 +177,10 @@ internal fun FeedSettingsPage(open: Open, back: () -> Unit) {
                         }
                     }
                     item { Section("首页推荐") }
+                    item { SourceSetting() }
                     item { PrefChoice("点赞率", "%", PREF_RCMD_LIKE_RATIO, RCMD_LIKE_RATIOS) }
                     item { BanWords("标题关键词过滤", PREF_RCMD_BAN_WORDS) }
+                    item { BanWords("分区关键词过滤", PREF_ZONE_WORDS) }
                     item { PrefChoice("视频时长", "s", PREF_RCMD_DURATION, RCMD_DURATIONS) }
                     item { PrefChoice("播放量", "", PREF_RCMD_PLAY, RCMD_PLAYS) }
                     item {
@@ -190,7 +190,7 @@ internal fun FeedSettingsPage(open: Open, back: () -> Unit) {
                     val ups = RcmdRules.blockedUps(prefs)
                     item {
                         ListItem({ Text("屏蔽的UP主") }, supportingContent = {
-                            Text(if (ups.isEmpty()) "在推荐视频的“更多操作”里选择“屏蔽”添加" else "共 ${ups.size} 位，仅作用于首页推荐")
+                            Text(if (ups.isEmpty()) "在推荐视频的“更多操作”里选择“屏蔽”添加" else "共 ${ups.size} 位，用于推荐、热门和分区投稿榜")
                         })
                     }
                     items(ups.size) { i ->
@@ -215,6 +215,8 @@ internal fun FeedSettingsPage(open: Open, back: () -> Unit) {
                                 }) { Text("清空") }
                             })
                     }
+                    item { PrefSwitch("保留首页推荐刷新", "下拉刷新时保留上次内容", KEEP_RECOMMENDATIONS, true) }
+                    item { PrefSwitch("显示上次看到位置提示", "保留上次推荐时，在上次刷新位置显示提示", MARK_RECOMMENDATIONS, true) }
                     item { Section("动态") }
                     item { BanWords("动态关键词过滤", PREF_DYN_BAN_WORDS) }
                     item { PrefSwitch("屏蔽带货动态", "隐藏带商品卡片的动态", PREF_DYN_ANTI_GOODS, false) }

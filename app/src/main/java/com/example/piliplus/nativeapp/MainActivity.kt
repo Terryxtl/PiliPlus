@@ -121,6 +121,9 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
     val holder = rememberSaveableStateHolder()
     // Keep public room pages above the destination switch, out of the saved-state Bundle.
     val liveAreas = remember { LiveAreaState() }
+    val ranks = remember { RankSession() }
+    // As in bar_set.dart, edits apply next launch, never halfway through a restored pager.
+    val homeTabs = rememberSaveable { readHomeTabs(app.prefs).map { it.name } }
     val searches = remember { mutableMapOf<String, SearchSession>() }
     val screen = stack.lastOrNull()
     val stateKey = if (screen == null) "root$root" else "${stack.size}:$screen"
@@ -183,7 +186,8 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
                         holder.SaveableStateProvider(stateKey) {
                             when {
                                 screen == null -> when (root) {
-                                    0 -> Home(open, liveAreas, topBar = !layout.rail)
+                                    0 -> Home(open, liveAreas, topBar = !layout.rail, ranks = ranks,
+                                        tabs = homeTabs.map(HomeTab::valueOf))
                                     1 -> Updates(open)
                                     else -> Mine(open)
                                 }
@@ -205,7 +209,8 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
                                     app.prefs.edit().putInt("theme", it).apply()
                                 }, back, blockRules = { open("danmakuBlock") }, sponsorBlock = { open("sponsorBlock") },
                                     webDav = { open("webdav") }, focus = settingsFocus(screen), search = { open("settingsSearch") },
-                                    feedFilters = { open("feedSettings") })
+                                    feedFilters = { open("feedSettings") }, homeTabs = { open("homeTabs") })
+                                screen == "homeTabs" -> HomeTabsEditor(back)
                                 screen == "settingsSearch" -> SettingsSearchPage(open, back)
                                 screen == "webdav" -> WebDavPage(back)
                                 screen.startsWith("dlna:") -> DlnaPage(screen, back)
@@ -328,18 +333,16 @@ fun <T : Any> Load(id: Any, fetch: suspend () -> T, content: @Composable (T) -> 
  * navigation rail carries [RailHeader] passes false, as upstream hides the bar beside its side bar.
  */
 @Composable
-internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true) {
+internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true,
+                  ranks: RankSession = remember { RankSession() }, tabs: List<HomeTab> = HomeTab.entries) {
     val app = LocalApp.current
     val api = app.api
     val scope = rememberCoroutineScope()
-    val rcmdActions = remember(app) { recommendActions(app) }
     SearchDefaultWordEffect()
     val layout = rememberWindowLayout()
     val cell = feedCell(layout)
-    var zone by rememberSaveable { mutableIntStateOf(0) }
-    val names = listOf("直播", "推荐", "热门", "分区", "番剧", "影视")
-    val pager = rememberPagerState(initialPage = 1) { names.size }
-    val zones = mapOf("全站" to 0, "动画" to 1, "音乐" to 3, "游戏" to 4, "科技" to 188, "生活" to 160, "知识" to 36)
+    val names = tabs.map { it.label }
+    val pager = rememberPagerState(initialPage = tabs.indexOf(HomeTab.RECOMMEND).coerceAtLeast(0)) { names.size }
     Column {
         if (topBar) Row(Modifier.padding(start = 14.dp, top = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             // On wide windows the pill keeps a phone-like width at the start; the buttons stay at the end.
@@ -358,31 +361,33 @@ internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true) 
             HomeMailButton(open)
             IconButton({ open("profile") }) { Icon(Icons.Default.AccountCircle, "个人中心") }
         }
-        val tabs: @Composable () -> Unit = {
+        val tabRow: @Composable () -> Unit = {
             names.forEachIndexed { i, name ->
-                Tab(i == pager.currentPage, { scope.launch { pager.animateScrollToPage(i) } }) {
+                Tab(i == pager.currentPage, {
+                    if (i == pager.settledPage && tabs[i] == HomeTab.RANK) ranks.reselect?.invoke()
+                    else scope.launch { pager.animateScrollToPage(i) }
+                }) {
                     Text(name, Modifier.padding(vertical = 12.dp), maxLines = 1)
                 }
             }
         }
         // Six short labels spread over a tablet's width read poorly, so wide windows start-align them.
-        if (layout.rail) ScrollableTabRow(pager.currentPage, edgePadding = 14.dp, divider = {}, tabs = tabs)
-        else TabRow(pager.currentPage, divider = {}, tabs = tabs)
+        if (layout.rail) ScrollableTabRow(pager.currentPage, edgePadding = 14.dp, divider = {}, tabs = tabRow)
+        else TabRow(pager.currentPage, divider = {}, tabs = tabRow)
         HorizontalPager(pager, Modifier.weight(1f)) { section ->
             Column(Modifier.fillMaxSize()) {
-                if (section == 3) Choices(zones.keys.toList(), zone) { zone = it }
                 val label = names[section]
-                if (label == "直播") LiveHome(open, liveAreas)
-                else if (label == "番剧" || label == "影视") {
-                    TextButton({ open(if (label == "番剧") "pgcIndex:1" else "pgcIndex:102") },
-                        Modifier.align(Alignment.End).padding(end = 8.dp)) { Text("索引") }
-                    Feed(label, open, cell = cell) { page -> api.guest { feed(label, page, 0) } }
+                when (tabs[section]) {
+                    HomeTab.LIVE -> LiveHome(open, liveAreas)
+                    HomeTab.ANIME, HomeTab.CINEMA -> {
+                        TextButton({ open(if (tabs[section] == HomeTab.ANIME) "pgcIndex:1" else "pgcIndex:102") },
+                            Modifier.align(Alignment.End).padding(end = 8.dp)) { Text("索引") }
+                        Feed(label, open, cell = cell) { page -> api.guest { feed(label, page, 0) } }
+                    }
+                    HomeTab.HOT -> Hot(open)
+                    HomeTab.RECOMMEND -> Recommendations(open, cell)
+                    HomeTab.RANK -> Rankings(open, ranks)
                 }
-                else if (label == "热门") Hot(open)
-                else if (label == "推荐") Feed(label to zone, open, cell = cell, actions = rcmdActions) { page ->
-                    filteredRecommend(app, page)
-                }
-                else Feed(label to zone, open, false, cell) { page -> api.feed(label, page, zones.values.elementAt(zone)) }
             }
         }
     }
@@ -390,12 +395,18 @@ internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true) 
 
 @Composable
 private fun Hot(open: Open) {
-    val api = LocalApp.current.api
+    val app = LocalApp.current
+    val api = app.api
     val cell = feedCell(rememberWindowLayout())
     var tab by rememberSaveable { mutableIntStateOf(0) }
     Choices(listOf("综合热门", "每周必看", "入站必刷"), tab) { tab = it }
     when (tab) {
-        0 -> Feed("popular", open, cell = cell) { api.feed("热门", it, 0) }
+        0 -> Feed("popular", open, cell = cell) { page ->
+            api.guest {
+                rankedVideos(api("/x/web-interface/popular", "pn" to page, "ps" to 20).obj("data").list("list"),
+                    RcmdRules.read(app.prefs))
+            }
+        }
         1 -> Load("weekly", { api.weekly() }) { weeks ->
             var index by rememberSaveable { mutableIntStateOf(0) }
             val current = weeks.getOrNull(index)

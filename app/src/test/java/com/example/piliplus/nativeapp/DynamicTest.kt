@@ -13,6 +13,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 private const val FORWARD = """{"id_str":"900000000000000001","type":"DYNAMIC_TYPE_FORWARD",
     "basic":{"comment_id_str":"900000000000000001","comment_type":17,"rid_str":"900000000000000001"},
@@ -59,6 +61,7 @@ private const val TOPIC_TOP = """{"top_details":{"topic_item":{"id":55,"name":"�
 private const val DYN_NAV = """{"code":-101,"data":{"wbi_img":{"img_url":"https://example.org/0123456789abcdef0123456789abcdef.png","sub_url":"https://example.org/0123456789abcdef0123456789abcdef.png"}}}"""
 
 class DynamicApp : TestApp() {
+    @Volatile var headerGate: CountDownLatch? = null
     val calls = CopyOnWriteArrayList<String>()
     override val api = Bili { url ->
         calls.add(url)
@@ -67,8 +70,15 @@ class DynamicApp : TestApp() {
             "/detail/forward?" in url -> """{"code":0,"data":$REPOSTS}"""
             "/detail/reaction?" in url -> """{"code":0,"data":$LIKES}"""
             "/web-dynamic/v1/detail?" in url -> """{"code":0,"data":{"item":$FORWARD}}"""
+            "/feed/topic?" in url && "sort_by=3" in url -> {
+                val latest = TOPIC_FEED.replace("图文标题", "最新投稿").replace("\"show_sort_by\":2", "\"show_sort_by\":3")
+                """{"code":0,"data":{"topic_card_list":$latest}}"""
+            }
             "/feed/topic?" in url -> """{"code":0,"data":{"topic_card_list":$TOPIC_FEED}}"""
-            "/topic/web/details/top?" in url -> """{"code":0,"data":$TOPIC_TOP}"""
+            "/topic/web/details/top?" in url -> {
+                check(headerGate?.await(UI_WAIT, TimeUnit.MILLISECONDS) != false)
+                """{"code":0,"data":$TOPIC_TOP}"""
+            }
             "/topic/web/dynamic/rcmd?" in url -> """{"code":0,"data":{"topic_items":[{"id":55,"name":"合成话题","view":100,"discuss":2},{"id":0,"name":"坏"}]}}"""
             else -> """{"code":-352}"""
         }.toByteArray()
@@ -260,6 +270,26 @@ class DynamicTest {
         see("图文标题")
         rule.onNodeWithText("图文标题").performClick()
         assertEquals("dynamic:700000000000000003", opened.last())
+    }
+
+    @Test fun delayedTopicHeaderKeepsLatestSortAndFirstPostVisible() {
+        val app = RuntimeEnvironment.getApplication() as DynamicApp
+        val gate = CountDownLatch(1)
+        app.headerGate = gate
+        val opened = mutableListOf<String>()
+        try {
+            show("topic:55", opened)
+            see("图文标题")
+            rule.onNodeWithText("话题简介").assertDoesNotExist()
+            rule.onNodeWithText("最新").performClick()
+            see("最新投稿")
+        } finally { gate.countDown() }
+        see("话题简介")
+        rule.onNodeWithText("话题简介").assertIsDisplayed()
+        rule.onNodeWithText("图文标题").assertDoesNotExist()
+        rule.onNodeWithText("最新投稿").assertIsDisplayed().performClick()
+        assertEquals(listOf("dynamic:700000000000000003"), opened)
+        assertEquals(2, app.calls.count { "/feed/topic?" in it })
     }
 
     @Test fun recommendedTopicsOpenTopicPages() {

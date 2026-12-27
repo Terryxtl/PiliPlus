@@ -62,6 +62,8 @@ private const val SET_LIVE = "直播"
 
 /** Every native setting row that exists today (Personal.kt Settings, Online.kt account rows and the setting pages). */
 internal val SETTING_ENTRIES: List<SettingEntry> = listOf(
+    SettingEntry("首页标签页", SET_GENERAL, "homeTabs", keywords = listOf("标签", "排序", "分区", "隐藏")),
+    SettingEntry("首页推荐来源", SET_GENERAL, "feedSettings", keywords = listOf("推荐与动态过滤", "关键词", "Web", "App", "桌面端", "保留首页推荐刷新", "显示上次看到位置提示")),
     SettingEntry("主题模式", SET_GENERAL, "settings", "theme", listOf("跟随系统", "亮色", "暗色", "深色", "夜间", "外观", "主题")),
     SettingEntry("自动播放", SET_GENERAL, "settings", "auto", listOf("播放", "打开视频"), toggle = true),
     SettingEntry("显示弹幕", SET_GENERAL, "settings", "dm", listOf("弹幕", "开关"), toggle = true),

@@ -80,14 +80,16 @@ class PlaybackTest {
     }
 
     @Test fun updateLocalProgressNeverRecreatesDeletedVideos() {
-        val db = Library(AndroidSQLiteDriver().open(":memory:"))
-        val item = Entry("content://files/a", "fixture")
-        db.put(Shelf.LOCAL, item)
-        db.updateLocalPosition(item.id, 3500)
-        assertEquals(3500L, db.progress(Shelf.LOCAL, item.id))
-        db.remove(Shelf.LOCAL, item.id)
-        db.updateLocalPosition(item.id, 0)
-        assertNull(db.progress(Shelf.LOCAL, item.id))
+        AndroidSQLiteDriver().open(":memory:").use { connection ->
+            val db = Library(connection)
+            val item = Entry("content://files/a", "fixture")
+            db.put(Shelf.LOCAL, item)
+            db.updateLocalPosition(item.id, 3500)
+            assertEquals(3500L, db.progress(Shelf.LOCAL, item.id))
+            db.remove(Shelf.LOCAL, item.id)
+            db.updateLocalPosition(item.id, 0)
+            assertNull(db.progress(Shelf.LOCAL, item.id))
+        }
     }
 
     private fun ExoPlayer.await(state: Int) {

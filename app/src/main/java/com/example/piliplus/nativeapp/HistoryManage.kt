@@ -63,23 +63,25 @@ internal fun HistoryHome(active: Active, open: Open, back: () -> Unit) {
             LaunchedEffect(attempt) {
                 val current = cursor ?: return@LaunchedEffect
                 val wanted = page
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        app.accounts.scoped(active) {
-                            if (query.isEmpty()) historyPage(it, type, current).let { p -> Triple(p.records, p.tabs, p.next) }
-                            else historySearch(it, query, wanted).let { (found, more) ->
-                                Triple(found, emptyList<HistoryTab>(), if (more) HistoryCursor(wanted + 1L) else null)
+                withContext(Dispatchers.Main.immediate) {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            app.accounts.scoped(active) {
+                                if (query.isEmpty()) historyPage(it, type, current).let { p -> Triple(p.records, p.tabs, p.next) }
+                                else historySearch(it, query, wanted).let { (found, more) ->
+                                    Triple(found, emptyList<HistoryTab>(), if (more) HistoryCursor(wanted + 1L) else null)
+                                }
                             }
                         }
                     }
+                    result.onSuccess { (found, foundTabs, next) ->
+                        records = (records + found).distinctBy { it.kid }
+                        cursor = next
+                        page = wanted + 1
+                        if (tabs.isEmpty() && foundTabs.isNotEmpty()) tabs = foundTabs
+                    }.onFailure { error = it.readable() }
+                    loading = false
                 }
-                result.onSuccess { (found, foundTabs, next) ->
-                    records = (records + found).distinctBy { it.kid }
-                    cursor = next
-                    page = wanted + 1
-                    if (tabs.isEmpty() && foundTabs.isNotEmpty()) tabs = foundTabs
-                }.onFailure { error = it.readable() }
-                loading = false
             }
             BackHandler(selecting) { selecting = false; checked = emptySet() }
             fun drop(gone: Set<String>) {
@@ -126,8 +128,9 @@ internal fun HistoryHome(active: Active, open: Open, back: () -> Unit) {
                         keyboardActions = KeyboardActions(onSearch = { query = input.trim() }))
                     TextButton({ query = input.trim() }) { Text("搜索") }
                 }
+                val visibleRecords = records
                 LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                    items(records, key = { it.kid }) { record ->
+                    items(visibleRecords, key = { it.kid }) { record ->
                         ManageRow(record.entry, selecting, record.kid in checked,
                             click = {
                                 val route = record.route
@@ -151,7 +154,7 @@ internal fun HistoryHome(active: Active, open: Open, back: () -> Unit) {
                             loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                             failure != null -> Failure(failure) { error = null; loading = true; attempt++ }
                             cursor != null -> TextButton({ loading = true; attempt++ }, Modifier.fillMaxWidth()) { Text("加载更多") }
-                            records.isEmpty() -> Text(if (query.isEmpty()) "暂无观看记录" else "未找到相关记录", Modifier.padding(18.dp))
+                            visibleRecords.isEmpty() -> Text(if (query.isEmpty()) "暂无观看记录" else "未找到相关记录", Modifier.padding(18.dp))
                         }
                     }
                 }

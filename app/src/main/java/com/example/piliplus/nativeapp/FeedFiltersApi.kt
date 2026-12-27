@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 // ---- 推荐过滤 ----
 
-/** One web recommend card with the fields the filter needs. */
+/** One recommend card with the fields the filter needs. */
 internal data class RcmdVideo(
     val entry: Entry,
     val aid: Long,
@@ -22,19 +22,14 @@ internal data class RcmdVideo(
     val view: Long,
     val like: Long,
     val followed: Boolean,
+    val zone: String = "",
+    val reasons: List<FeedReason> = emptyList(),
 )
 
 /**
  * Web recommend feed (upstream VideoHttp.rcmdVideoList). Upstream keeps only `goto == "av"`
  * cards with an owner; cards without a `goto` field are kept so older payloads still parse.
  */
-internal fun Bili.recommendVideos(page: Int): List<RcmdVideo> {
-    require(page >= 1)
-    val data = api("/x/web-interface/wbi/index/top/feed/rcmd", "fresh_idx" to page - 1, "version" to 1,
-        "homepage_ver" to 1, "brush" to page - 1, "fresh_type" to 4, "ps" to 20, "feed_version" to "V8").obj("data")
-    return parseRecommend(data)
-}
-
 internal fun parseRecommend(data: JSONObject): List<RcmdVideo> = data.list("item").mapNotNull { item ->
     val goto = item.str("goto")
     if (goto.isNotEmpty() && goto != "av") return@mapNotNull null
@@ -58,6 +53,7 @@ internal val RCMD_PLAYS = listOf(0, 50, 100, 500, 1000)
 
 internal const val PREF_RCMD_LIKE_RATIO = "rcmdMinLikeRatio"
 internal const val PREF_RCMD_BAN_WORDS = "rcmdBanWords"
+internal const val PREF_ZONE_WORDS = "banWordForZone"
 internal const val PREF_RCMD_DURATION = "rcmdMinDuration"
 internal const val PREF_RCMD_PLAY = "rcmdMinPlay"
 internal const val PREF_RCMD_EXEMPT_FOLLOWED = "rcmdExemptFollowed"
@@ -80,7 +76,7 @@ internal data class BlockedUp(val mid: Long, val name: String) {
 internal fun banPattern(words: String): Regex? = words.trim().takeIf { it.isNotEmpty() }
     ?.let { runCatching { Regex(it, RegexOption.IGNORE_CASE) }.getOrNull() }
 
-internal class RcmdRules(
+internal data class RcmdRules(
     val minLikeRatio: Int = 0,
     val banWords: String = "",
     val minDuration: Int = 0,
@@ -88,12 +84,22 @@ internal class RcmdRules(
     val exemptFollowed: Boolean = true,
     val blockedUps: Set<Long> = emptySet(),
     val disliked: Set<String> = emptySet(),
+    val zoneWords: String = "",
 ) {
     private val pattern = banPattern(banWords)
 
+    private val zonePattern = banPattern(zoneWords)
+
+    fun blocksZone(name: String) = name.isNotEmpty() && zonePattern?.containsMatchIn(name) == true
+
+    // VideoHttp._filterHotAndRank excludes duration and followed exemptions.
+    fun blocksRank(mid: Long, title: String, zone: String, like: Long, view: Long) =
+        mid in blockedUps || pattern?.containsMatchIn(title) == true ||
+            filterLikeRatio(like, view) || blocksZone(zone)
+
     /** Upstream RecommendFilter.filter, plus the local uploader block list and 不感兴趣 marks. */
     fun blocks(video: RcmdVideo): Boolean {
-        if (video.entry.id in disliked) return true
+        if (video.entry.id in disliked || blocksZone(video.zone)) return true
         if (video.entry.mid.toLongOrNull()?.let { it in blockedUps } == true) return true
         if (video.followed && exemptFollowed) return false
         return (video.duration > 0 && video.duration < minDuration) ||
@@ -103,7 +109,7 @@ internal class RcmdRules(
 
     private fun filterLikeRatio(like: Long, view: Long): Boolean {
         if (view < 0) return false
-        return view < minPlay || (like > -1 && like * 100 < minLikeRatio.toLong() * view)
+        return view < minPlay || (like > -1 && like.toDouble() * 100 < minLikeRatio * view.toDouble())
     }
 
     companion object {
@@ -115,6 +121,7 @@ internal class RcmdRules(
             prefs.getBoolean(PREF_RCMD_EXEMPT_FOLLOWED, true),
             blockedUps(prefs).map { it.mid }.toSet(),
             prefs.getStringSet(PREF_RCMD_DISLIKED, emptySet()).orEmpty().toSet(),
+            prefs.getString(PREF_ZONE_WORDS, "").orEmpty(),
         )
 
         fun blockedUps(prefs: SharedPreferences): List<BlockedUp> =
@@ -133,7 +140,7 @@ internal class RcmdRules(
 
         /** 不感兴趣: hide this video from later recommend pages. Keeps at most [DISLIKED_LIMIT] marks. */
         fun dislike(prefs: SharedPreferences, id: String) {
-            if (videoId(id) == null) return
+            if (videoId(id) == null && !Regex("""(?:ep|ss):[1-9][0-9]{0,18}""").matches(id)) return
             val current = prefs.getStringSet(PREF_RCMD_DISLIKED, emptySet()).orEmpty().toMutableList()
             current.remove(id)
             current += id

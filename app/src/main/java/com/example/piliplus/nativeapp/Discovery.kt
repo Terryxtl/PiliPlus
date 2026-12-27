@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -35,8 +36,6 @@ class CoverAction(val label: (Entry) -> String?, val apply: (Entry) -> ((Entry) 
 
 @Composable
 fun Cover(entry: Entry, open: Open, actions: List<CoverAction> = emptyList(), hide: ((Entry) -> Boolean) -> Unit = {}) {
-    val app = LocalApp.current
-    var menu by remember { mutableStateOf(false) }
     Column(Modifier.clickable { open(entry.id) }.padding(5.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1.65f).clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)) {
@@ -54,24 +53,31 @@ fun Cover(entry: Entry, open: Open, actions: List<CoverAction> = emptyList(), hi
             Text(entry.by, Modifier.weight(1f).padding(start = 2.dp), maxLines = 1,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (videoId(entry.id) != null) Box {
-                IconButton({ menu = true }, Modifier.size(32.dp)) { Icon(Icons.Default.MoreVert, "更多操作", Modifier.size(18.dp)) }
-                DropdownMenu(menu, { menu = false }) {
-                    for (shelf in listOf(Shelf.LATER, Shelf.FAVORITE)) {
-                        DropdownMenuItem({ Text(shelf.label) }, {
-                            menu = false
-                            app.writes.launch { app.library.put(shelf, entry) }
-                            app.note("已加入本机${shelf.label}")
-                        })
-                    }
-                    actions.forEach { action ->
-                        val label = action.label(entry)
-                        if (label != null) DropdownMenuItem({ Text(label) }, {
-                            menu = false
-                            hide(action.apply(entry))
-                        })
-                    }
-                }
+            if (videoId(entry.id) != null || actions.isNotEmpty()) CoverMenu(entry, actions, hide)
+        }
+    }
+}
+
+@Composable
+internal fun CoverMenu(entry: Entry, actions: List<CoverAction>, hide: ((Entry) -> Boolean) -> Unit) {
+    val app = LocalApp.current
+    var menu by remember(entry.id) { mutableStateOf(false) }
+    Box {
+        IconButton({ menu = true }, Modifier.size(32.dp)) { Icon(Icons.Default.MoreVert, "更多操作", Modifier.size(18.dp)) }
+        DropdownMenu(menu, { menu = false }) {
+            if (videoId(entry.id) != null) for (shelf in listOf(Shelf.LATER, Shelf.FAVORITE)) {
+                DropdownMenuItem({ Text(shelf.label) }, {
+                    menu = false
+                    app.writes.launch { app.library.put(shelf, entry) }
+                    app.note("已加入本机${shelf.label}")
+                })
+            }
+            actions.forEach { action ->
+                val label = action.label(entry)
+                if (label != null) DropdownMenuItem({ Text(label) }, {
+                    menu = false
+                    hide(action.apply(entry))
+                })
             }
         }
     }
@@ -80,7 +86,10 @@ fun Cover(entry: Entry, open: Open, actions: List<CoverAction> = emptyList(), hi
 /** Minimum cover width for feed grids: a little larger on expanded windows, unchanged elsewhere. */
 fun feedCell(layout: WindowLayout): Dp = if (layout.width == WidthClass.EXPANDED) 180.dp else 150.dp
 
-internal class FeedState(val id: Any) {
+internal class FeedState(val id: Any, private val retainRefresh: Boolean = false,
+                         private val markRefresh: Boolean = false) {
+    var previous by mutableStateOf(emptySet<String>())
+        private set
     var entries by mutableStateOf(emptyList<Entry>())
     var end by mutableStateOf(false)
     var page by mutableIntStateOf(1)
@@ -88,9 +97,27 @@ internal class FeedState(val id: Any) {
     var error by mutableStateOf<String?>(null)
     var revision by mutableIntStateOf(0)
 
+    fun accept(batch: List<Entry>, paginate: Boolean) {
+        val refresh = retainRefresh && page == 1 && revision > 0
+        if (refresh) {
+            val fresh = batch.distinctBy { it.id }
+            val freshIds = fresh.mapTo(hashSetOf()) { it.id }
+            val old = if (entries.size > 200) entries.take(50) else entries
+            val kept = old.filterNot { it.id in freshIds }
+            previous = if (markRefresh && fresh.isNotEmpty()) kept.mapTo(hashSetOf()) { it.id } else emptySet()
+            entries = fresh + kept
+            end = !paginate || fresh.isEmpty()
+        } else {
+            val merged = (entries + batch).distinctBy { it.id }
+            end = !paginate || merged.size == entries.size
+            entries = merged
+        }
+    }
+
     fun reload() {
         revision++
-        entries = emptyList()
+        previous = emptySet()
+        if (!retainRefresh) entries = emptyList()
         end = false
         page = 1
         error = null
@@ -107,6 +134,7 @@ internal fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.
     val revision = state.revision
     key(id, revision) {
         val page = state.page
+        val grid = rememberLazyGridState()
         LaunchedEffect(page, state.loading) {
             // On back the retained list may already contain this page.
             if (!state.loading) return@LaunchedEffect
@@ -115,25 +143,42 @@ internal fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.
             withContext(Dispatchers.Main.immediate) {
                 val result = withContext(Dispatchers.IO) { runCatching { fetch(page) } }
                 if (revision != state.revision || page != state.page) return@withContext
-                result.onSuccess { batch ->
-                    val merged = (state.entries + batch).distinctBy { it.id }
-                    state.end = !paginate || merged.size == state.entries.size
-                    state.entries = merged
-                }.onFailure { state.error = it.readable() }
+                // Retained cards have stable keys. Do not let an existing first card
+                // anchor the viewport below the new recommendations or retry prompt.
+                if (page == 1 && revision > 0 && !grid.canScrollBackward) grid.requestScrollToItem(0)
+                result.onSuccess { batch -> state.accept(batch, paginate) }
+                    .onFailure { state.error = it.readable() }
                 state.loading = false
             }
         }
         // Capture the same immutable list for both the grid count and cell lookup.
         val visibleEntries = state.entries
+        val previous = state.previous
+        val boundary = if (previous.isEmpty()) -1 else visibleEntries.indexOfFirst { it.id in previous }
+        val error = state.error
+        val refreshError = error != null && page == 1 && visibleEntries.isNotEmpty()
+        fun retry() { state.error = null; state.loading = true }
         PullToRefreshBox(state.loading && page == 1 && revision > 0, { state.reload() }, Modifier.fillMaxSize()) {
-            LazyVerticalGrid(GridCells.Adaptive(cell), Modifier.fillMaxSize(), contentPadding = PaddingValues(7.dp)) {
-                items(visibleEntries, key = { it.id }) {
-                    Cover(it, open, actions) { hidden -> state.entries = state.entries.filterNot(hidden) }
+            LazyVerticalGrid(GridCells.Adaptive(cell), Modifier.fillMaxSize().testTag("feed-grid"), state = grid,
+                contentPadding = PaddingValues(7.dp)) {
+                if (refreshError) item(span = { GridItemSpan(maxLineSpan) }) {
+                    Failure(requireNotNull(error), ::retry)
                 }
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    val error = state.error
+                fun LazyGridScope.cards(rows: List<Entry>) {
+                    items(rows, key = { it.id }) {
+                        Cover(it, open, actions) { hidden -> state.entries = state.entries.filterNot(hidden) }
+                    }
+                }
+                if (boundary > 0) {
+                    cards(visibleEntries.subList(0, boundary))
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        TextButton({ state.reload() }, Modifier.fillMaxWidth()) { Text("上次看到这里 · 点击刷新") }
+                    }
+                    cards(visibleEntries.subList(boundary, visibleEntries.size))
+                } else cards(visibleEntries)
+                if (!refreshError) item(span = { GridItemSpan(maxLineSpan) }) {
                     when {
-                        error != null -> Failure(error) { state.error = null; state.loading = true }
+                        error != null -> Failure(error, ::retry)
                         state.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                         visibleEntries.isEmpty() -> Failure("暂无内容") { state.reload() }
                         !state.end -> TextButton({ state.page = page + 1; state.loading = true }) { Text("加载更多") }

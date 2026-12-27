@@ -305,6 +305,37 @@ class MessageGapsTest {
         assertEquals(1, posts().size)
     }
 
+    @Test fun lateInboxRefreshCannotRestoreAConfirmedDeletion() {
+        show { PrivateInbox(owner(), {}, {}, {}) {} }
+        shown("私信乙").assertExists()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        app.portal.onCall = { request ->
+            val response = app.gapFixture(request)
+            if (request.url.encodedPath.endsWith("/get_sessions")) {
+                started.countDown()
+                check(release.await(UI_WAIT, java.util.concurrent.TimeUnit.MILLISECONDS))
+            }
+            response
+        }
+        try {
+            shown("刷新").assertIsEnabled().performClick()
+            rule.waitUntil(UI_WAIT) { started.count == 0L }
+            rule.onAllNodesWithContentDescription("会话操作")[1].performClick()
+            shown("删除").performClick()
+            shown("确定删除该对话？")
+            assertTrue(posts().isEmpty())
+            shown("确定").performClick()
+            rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText("私信乙").fetchSemanticsNodes().isEmpty() }
+            assertEquals("88", posts().single().gapForm()["talker_id"])
+        } finally { release.countDown() }
+        rule.waitUntil(UI_WAIT) { rule.onAllNodes(hasText("刷新") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        shown("私信甲").assertExists()
+        rule.onNodeWithText("私信乙").assertDoesNotExist()
+        rule.onNodeWithText("重试").assertDoesNotExist()
+        assertEquals(1, posts().size)
+    }
+
     @Test fun feedDeleteNoticeAndReplyLocate() {
         val opened = mutableListOf<String>()
         show { Messages({ opened += it }, {}) }

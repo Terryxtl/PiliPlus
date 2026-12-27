@@ -225,17 +225,21 @@ internal fun <T, C> CoroutineScope.whisperFetch(
     page.error = null
     page.reset = reset
     val cursor = if (reset) null else page.next
-    launch {
+    // A read ack, confirmed delete, pin, mute or recall can replace the immutable
+    // rows during IO. Never restore the older list or advance its cursor in that case.
+    val initialRows = page.rows
+    launch(Dispatchers.Main.immediate) {
         try {
             val (rows, next) = withContext(Dispatchers.IO) { load(cursor) }
-            val old = if (reset) emptyList() else page.rows
+            if (page.rows !== initialRows) return@launch
+            val old = if (reset) emptyList() else initialRows
             page.rows = (old + rows).distinctBy(id)
             page.next = next?.takeIf { page.rows.size > old.size && it != cursor }
             page.loaded = true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            page.error = e.readable()
+            if (page.rows === initialRows) page.error = e.readable()
         } finally {
             page.busy = false
         }
@@ -308,8 +312,9 @@ private fun WhisperThreadList(
         Heading(kind.title, back) {
             TextButton({ fetch(true) }, enabled = !page.busy) { Text("刷新") }
         }
+        val threads = page.rows
         LazyColumn(state = page.scroll) {
-            items(page.rows, key = { "${it.group}:${it.talker}" }) { row ->
+            items(threads, key = { "${it.group}:${it.talker}" }) { row ->
                 val click = if (row.group) null else ({ pick(row) })
                 val shade = if (current == row.talker && !row.group)
                     ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)

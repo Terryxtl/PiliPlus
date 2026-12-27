@@ -84,7 +84,7 @@ class SettingsSearchTest {
     @Test fun registryCoversNativeSettingsWithValidRoutes() {
         val titles = SETTING_ENTRIES.map { it.title }
         assertEquals(titles.size, titles.toSet().size)
-        val pages = setOf("danmakuBlock", "sponsorBlock", "accounts", "login", "profile", "followGroups", "followTagSort",
+        val pages = setOf("homeTabs", "feedSettings", "danmakuBlock", "sponsorBlock", "accounts", "login", "profile", "followGroups", "followTagSort",
             "blacklist", "subscriptions", "fansMedals", "loginDevices", "spaceSettings", "favFolderSort", "whisperSettings", "webdav")
         val prefixes = listOf("settings:", "accountLogs:", "whisperFolded:")
         for (entry in SETTING_ENTRIES) {
@@ -94,6 +94,8 @@ class SettingsSearchTest {
         assertEquals(setOf("theme", "auto", "dm", "resume", "continuePlayingPart", "private", "separateTracks", "quality", "about"),
             SETTING_ENTRIES.filter { it.route == "settings" }.mapNotNull { it.key }.toSet())
         assertTrue(SETTING_ENTRIES.filter { it.toggle != null }.all { it.route == "settings" && it.key != null })
+        assertEquals("homeTabs", searchSettings("首页标签页").single().target)
+        assertEquals("feedSettings", searchSettings("推荐来源").single().target)
         assertEquals("settings:auto", SETTING_ENTRIES.first { it.key == "auto" }.target)
         assertNull(SETTING_ENTRIES.first { it.title == "直播弹幕屏蔽" }.target)
         assertEquals("auto", settingsFocus("settings:auto"))

@@ -24,6 +24,10 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n com.example.piliplus.nativeapp.livepreview/com.example.piliplus.nativeapp.MainActivity
 ```
 
+## 首页
+
+从“首页 → 分区”进入 21 个榜单。在“我的 → 设置”编辑首页标签页，或进入“推荐与动态过滤”切换推荐来源。反馈仅在本机生效。[操作、测试与限制](docs/HOME.md)
+
 ## 0.5.0 直播与剧集预览
 
 首页 → 直播，可选推荐直播或直播分区，按父、子分区看房间。搜索页也可选择直播间或输入完整直播间链接。进房后能手动切换服务返回的 AVC 线路与画质，近期文字弹幕在前台每 15 秒更新。下播后点“刷新房间”复查。游客推荐接口曾返回 -352，错误时保留提示，不自动换源。

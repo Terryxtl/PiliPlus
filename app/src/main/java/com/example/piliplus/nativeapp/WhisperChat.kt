@@ -124,9 +124,12 @@ private fun WhisperHomeList(
             WhisperSettingsButton(open)
         }
         tabs()
+        // The first response and later mutations must invalidate the item provider,
+        // even if the heading and the footer are already composed.
+        val threads = page.rows
         LazyColumn(state = page.scroll) {
             item { WhisperFoldedEntries(open) }
-            items(page.rows, key = { it.talker }) { row ->
+            items(threads, key = { it.talker }) { row ->
                 WhisperThreadRow(row, current == row.talker, open, { pick(row) }) { ask(row, it) }
                 HorizontalDivider()
             }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -519,13 +520,23 @@ private fun DynamicTopicPage(route: String, open: Open, back: () -> Unit) {
     val active = signedIn()
     val id = route.substringAfter(':').toLongOrNull()?.takeIf { it > 0 }
     var header by remember(route) { mutableStateOf<DynamicTopic?>(null) }
+    var sort by rememberSaveable(id) { mutableIntStateOf(0) }
+    val list = key(id, sort) { rememberLazyListState() }
+    val currentList by rememberUpdatedState(list)
     val url = "https://m.bilibili.com/topic-detail?topic_id=${id ?: 0}"
     LaunchedEffect(id) {
         if (id == null) return@LaunchedEffect
         // Optional: a failure only leaves out the name and description.
-        header = try { app.api.guest { topicHeader(id) } }
-        catch (e: CancellationException) { throw e }
-        catch (_: Exception) { null }
+        // The independent header and feed loads must both publish on Android's main
+        // looper, even when an unconfined frame clock resumes guest calls inline.
+        withContext(Dispatchers.Main.immediate) {
+            val details = try { app.api.guest { topicHeader(id) } }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+            // A late header must be visible at the top, without moving a reader already scrolling.
+            if (details != null && !currentList.canScrollBackward) currentList.requestScrollToItem(0)
+            header = details
+        }
     }
     Column(Modifier.fillMaxSize()) {
         Heading(header?.name?.let { "#$it" } ?: "话题", back) {
@@ -539,7 +550,6 @@ private fun DynamicTopicPage(route: String, open: Open, back: () -> Unit) {
             Text("无效的话题编号", Modifier.padding(20.dp))
             return@Column
         }
-        var sort by rememberSaveable(id) { mutableIntStateOf(0) }
         var sorts by remember(id) { mutableStateOf(emptyList<DynamicTopicSort>()) }
         var shown by remember(id) { mutableIntStateOf(0) }
         ContentWidth(Modifier.fillMaxSize()) {
@@ -551,40 +561,47 @@ private fun DynamicTopicPage(route: String, open: Open, back: () -> Unit) {
                 var count by remember { mutableIntStateOf(0) }
                 LaunchedEffect(count) {
                     val next = offset ?: return@LaunchedEffect
-                    try {
-                        val page = app.api.guest { topic(id, sort, next) }
-                        posts = (posts + page.posts).distinctBy { it.id }
-                        offset = page.next
-                        if (page.sorts.isNotEmpty()) sorts = page.sorts
-                        shown = page.sort
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        error = e.readable()
+                    withContext(Dispatchers.Main.immediate) {
+                        try {
+                            val page = app.api.guest { topic(id, sort, next) }
+                            posts = (posts + page.posts).distinctBy { it.id }
+                            offset = page.next
+                            if (page.sorts.isNotEmpty()) sorts = page.sorts
+                            shown = page.sort
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = e.readable()
+                        }
+                        loading = false
                     }
-                    loading = false
                 }
                 // The sort chips stay above the list so they never scroll away or wait on item composition.
                 Column(Modifier.fillMaxSize()) {
                     if (sorts.size > 1) Choices(sorts.map { it.name }, sorts.indexOfFirst { it.value == shown }) { index ->
                         sorts.getOrNull(index)?.let { sort = it.value }
                     }
-                    LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                        val about = header
+                    // Observe both independent loads during composition. The list provider and
+                    // its footer must describe the same snapshot when the sort chips appear.
+                    val about = header
+                    val visiblePosts = posts
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list) {
                         if (about != null && (about.description.isNotBlank() || about.views > 0 || about.discussions > 0))
                             item(key = "header") { DynamicTopicHeader(about) }
-                        items(posts, key = { it.id }) { post ->
+                        items(visiblePosts, key = { it.id }) { post ->
                             DynamicCard(post, open, active, { updated ->
                                 posts = posts.map { if (it.id == updated.id) updated else it }
                             })
                             HorizontalDivider()
                         }
-                        item(key = "footer") {
+                        // An initially visible keyed spinner would remain anchored *after*
+                        // all newly inserted posts, skipping the beginning of the topic.
+                        item {
                             when {
                                 loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                                 error != null -> Failure(error!!) { loading = true; error = null; count++ }
                                 offset != null -> TextButton({ loading = true; count++ }, Modifier.fillMaxWidth()) { Text("加载更多") }
-                                posts.isEmpty() -> Text("暂无动态", Modifier.padding(18.dp))
+                                visiblePosts.isEmpty() -> Text("暂无动态", Modifier.padding(18.dp))
                             }
                         }
                     }

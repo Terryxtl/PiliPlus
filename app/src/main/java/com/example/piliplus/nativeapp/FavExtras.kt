@@ -331,7 +331,7 @@ internal fun FavFolderSortPage(open: Open, back: () -> Unit) =
     }
 
 @Composable
-private fun MoveButtons(title: String, up: Boolean, down: Boolean, moveUp: () -> Unit, moveDown: () -> Unit) {
+internal fun MoveButtons(title: String, up: Boolean, down: Boolean, moveUp: () -> Unit, moveDown: () -> Unit) {
     Row {
         IconButton(moveUp, enabled = up) { Icon(Icons.Default.KeyboardArrowUp, "上移 $title") }
         IconButton(moveDown, enabled = down) { Icon(Icons.Default.KeyboardArrowDown, "下移 $title") }

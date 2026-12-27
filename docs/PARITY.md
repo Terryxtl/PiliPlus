@@ -70,7 +70,7 @@
 |[group_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/group_panel/view.dart)|新建修改分组、移动用户|部分 · 分组新建、改名、删除，为关注用户设置分组，均确认后保存|
 |[history](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/history/view.dart)|播放历史、续播、删除、清空|部分 · 服务端分类页签、视频/番剧/专栏/直播/课堂记录显示并跳转、多选删除、删除已看、清空、暂停/恢复记录、进度同步开关，功能齐全，待真机对照|
 |[history_search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/history_search/view.dart)|历史检索、跳转|部分 · 本机与在线检索，在线结果含全部内容类型，功能齐全，待真机对照|
-|[home](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/home/view.dart)|搜索框、消息、六页签、滑动刷新|部分 · 顶部搜索（含默认词）、六页签、滑动切换、消息中心；未读标记样式与类型可选，回到首页时检查（只在应用内检查，无后台推送）|
+|[home](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/home/view.dart)|搜索框、消息、六页签、滑动刷新|部分 · 顶部搜索（含默认词）、六页签可排序和隐藏、滑动切换、消息中心；未读标记样式与类型可选，回到首页时检查（只在应用内检查，无后台推送）|
 |[hot](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/hot/view.dart)|最热分页、每周必看、入站必刷|部分 · 热门、周榜、必刷列表|
 |[later](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/later/view.dart)|稍后再看、筛选、排序、批量移除|部分 · 全部/未看完页签含计数、最近/最早添加排序、多选复制/移动/删除、清空失效/看完/全部，功能齐全，待真机对照|
 |[later_search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/later_search/view.dart)|稍后再看检索|部分 · 在当前页签（含未看完）内关键词检索，功能齐全，待真机对照|
@@ -132,9 +132,9 @@
 |[pgc_review/post](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/pgc_review/post/view.dart)|评分与发评|部分 · 剧评页写短评：星级、正文、分享到动态，确认后发布；长评转浏览器，缺已发短评的编辑入口|
 |[popular_precious](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/popular_precious/view.dart)|入站必刷|部分 · 热门、周榜、必刷列表|
 |[popular_series](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/popular_series/view.dart)|每周必看、切换期数|部分 · 热门、周榜、必刷列表|
-|[rank](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/rank/view.dart)|分区排行、切换|部分 · 部分分区及排行|
-|[rank/zone](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/rank/zone/view.dart)|分区内列表、播放|部分 · 部分分区及排行|
-|[rcmd](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/rcmd/view.dart)|推荐双列、刷新、翻页、屏蔽|部分 · 公开推荐、下拉刷新和分页；本机过滤：点赞率、标题关键词、时长、播放量、已关注豁免、屏蔽UP主、不感兴趣（仅本机隐藏）；缺服务端不感兴趣反馈（原版只有需 access_key 的 App 接口）|
+|[rank](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/rank/view.dart)|分区排行、切换|部分 · [21 个榜单](HOME.md)、独立列表和位置、刷新、错误重试，待接口与真机核对|
+|[rank/zone](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/rank/zone/view.dart)|分区内列表、播放|部分 · 15 个投稿榜、6 个剧集榜，按来源解析，进入视频、季或分集并返回，待真机对照|
+|[rcmd](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/rcmd/view.dart)|推荐双列、刷新、翻页、屏蔽|部分 · [Web、桌面和 App 游客推荐](HOME.md)、本机撤销、刷新时保留旧推荐、上次位置提示和分页；本机过滤：点赞率、标题关键词、时长、播放量、已关注豁免、屏蔽UP主、不感兴趣（仅本机隐藏）；缺服务端不感兴趣反馈（原版只有需 access_key 的 App 接口）|
 |[save_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/save_panel/view.dart)|保存图文、评论|部分 · 动态生成带二维码的图片，可隐藏二维码，保存到相册或系统分享；评论卡片已实现但未接入口|
 |[search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search/view.dart)|默认词、热搜、历史、联想|部分 · 热搜、联想、历史、BV/av 号和网页链接、搜索默认词（设置开启，空输入按默认词搜索），功能齐全，待真机对照|
 |[search_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/view.dart)|搜索分类切换|部分 · 综合与六类检索，分组切换，标签独立保留分页与滚动，换词复位筛选和页码|

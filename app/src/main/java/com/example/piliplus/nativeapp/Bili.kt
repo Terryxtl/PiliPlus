@@ -103,7 +103,7 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
 
     internal fun api(path: String, vararg args: Pair<String, Any>): JSONObject {
         val now = System.currentTimeMillis() / 1000
-        val params = if ("/wbi/" in path || path == "/x/web-interface/ranking/v2" ||
+        val params = if ("/wbi/" in path || path in RANK_PATHS ||
             path.endsWith("/getRoomPlayInfo") || path in ARTICLE_SIGNED_PATHS ||
             path in VIDEO_EXTRAS_SIGNED_PATHS || path in LIVE_EXTRAS_SIGNED_PATHS || path in SPACE_SIGNED_PATHS || path in MUSIC_SIGNED_PATHS) signedQuery(mapOf(*args), key(now), now) else query(mapOf(*args))
         val url = if (path.startsWith("https://")) path else BASE + path
@@ -129,10 +129,9 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
 
     fun feed(section: String, page: Int, zone: Int): List<Entry> {
         val data = when (section) {
-            "推荐" -> api("/x/web-interface/wbi/index/top/feed/rcmd", "fresh_idx" to page - 1, "version" to 1, "homepage_ver" to 1,
-                "brush" to page - 1, "fresh_type" to 4, "ps" to 20, "feed_version" to "V8").obj("data").list("item")
+            "推荐" -> return recommendVideos(page).map { it.entry }
             "热门" -> api("/x/web-interface/popular", "pn" to page, "ps" to 20).obj("data").list("list")
-            "分区" -> api("/x/web-interface/ranking/v2", "rid" to zone, "type" to "all").obj("data").list("list")
+            "分区" -> return rank(Rank.entries.first { it.rid == zone }, RcmdRules())
             "直播" -> return api("https://api.live.bilibili.com/xlive/web-interface/v1/second/getUserRecommend",
                 "page" to page, "page_size" to 30, "platform" to "web").obj("data").list("list").mapNotNull { it.liveEntry() }
             else -> return api("/pgc/season/index/result", "st" to 1, "order" to 3,

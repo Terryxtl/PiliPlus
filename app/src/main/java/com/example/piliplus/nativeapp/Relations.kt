@@ -95,27 +95,31 @@ private fun PagedUsers(
         var count by remember { mutableIntStateOf(0) }
         LaunchedEffect(count) {
             if (!more) return@LaunchedEffect
-            val result: Result<RelationPage> = withContext(Dispatchers.IO) {
-                try { Result.success(fetch(page)) } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+            // Keep the page and loading flag on the same Android looper as the lazy list.
+            withContext(Dispatchers.Main.immediate) {
+                val result: Result<RelationPage> = withContext(Dispatchers.IO) {
+                    try { Result.success(fetch(page)) } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+                }
+                result.onSuccess {
+                    users = (users + it.users).distinctBy(RelationUser::mid)
+                    more = it.more
+                    page++
+                    if (it.total >= 0) onTotal(it.total)
+                }.onFailure { error = it.readable() }
+                loading = false
             }
-            result.onSuccess {
-                users = (users + it.users).distinctBy(RelationUser::mid)
-                more = it.more
-                page++
-                if (it.total >= 0) onTotal(it.total)
-            }.onFailure { error = it.readable() }
-            loading = false
         }
+        val visibleUsers = users
         LazyColumn(modifier) {
             header()
-            items(users, key = { it.mid }) { user ->
+            items(visibleUsers, key = { it.mid }) { user ->
                 RelationRow(user, open) { action?.invoke(user) { users = users.filter { it.mid != user.mid } } }
             }
             item {
                 when {
                     loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     error != null -> Failure(error!!) { loading = true; error = null; count++ }
-                    users.isEmpty() -> Text(empty, Modifier.padding(16.dp))
+                    visibleUsers.isEmpty() -> Text(empty, Modifier.padding(16.dp))
                     more -> TextButton({ loading = true; count++ }, Modifier.fillMaxWidth()) { Text("加载更多") }
                 }
             }

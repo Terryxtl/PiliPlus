@@ -56,20 +56,22 @@ internal fun LaterHome(active: Active, open: Open, back: () -> Unit) {
             LaunchedEffect(attempt) {
                 if (!more) return@LaunchedEffect
                 val wanted = page
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        app.accounts.scoped(active) {
-                            laterPage(it, wanted, current, asc, query, active.profile.webKey)
+                withContext(Dispatchers.Main.immediate) {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            app.accounts.scoped(active) {
+                                laterPage(it, wanted, current, asc, query, active.profile.webKey)
+                            }
                         }
                     }
+                    result.onSuccess { batch ->
+                        items = (items + batch.items).distinctBy { it.aid }
+                        more = batch.more
+                        page = wanted + 1
+                        if (query.isEmpty() && batch.count >= 0) counts = counts + (current to batch.count)
+                    }.onFailure { error = it.readable() }
+                    loading = false
                 }
-                result.onSuccess { batch ->
-                    items = (items + batch.items).distinctBy { it.aid }
-                    more = batch.more
-                    page = wanted + 1
-                    if (query.isEmpty() && batch.count >= 0) counts = counts + (current to batch.count)
-                }.onFailure { error = it.readable() }
-                loading = false
             }
             BackHandler(selecting) { selecting = false; checked = emptySet() }
             fun chosen() = items.filter { it.aid in checked }
@@ -117,8 +119,9 @@ internal fun LaterHome(active: Active, open: Open, back: () -> Unit) {
                         keyboardActions = KeyboardActions(onSearch = { query = input.trim() }))
                     TextButton({ query = input.trim() }) { Text("搜索") }
                 }
+                val visibleItems = items
                 LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                    items(items, key = { it.aid }) { item ->
+                    items(visibleItems, key = { it.aid }) { item ->
                         ManageRow(item.entry, selecting, item.aid in checked,
                             click = {
                                 when {
@@ -136,7 +139,7 @@ internal fun LaterHome(active: Active, open: Open, back: () -> Unit) {
                             loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                             failure != null -> Failure(failure) { error = null; loading = true; attempt++ }
                             more -> TextButton({ loading = true; attempt++ }, Modifier.fillMaxWidth()) { Text("加载更多") }
-                            items.isEmpty() -> Text(if (query.isEmpty()) "暂无视频" else "未找到相关视频", Modifier.padding(18.dp))
+                            visibleItems.isEmpty() -> Text(if (query.isEmpty()) "暂无视频" else "未找到相关视频", Modifier.padding(18.dp))
                         }
                     }
                 }

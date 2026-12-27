@@ -3,6 +3,8 @@ package com.example.piliplus.nativeapp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.sqlite.driver.AndroidSQLiteDriver
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -11,8 +13,35 @@ import org.robolectric.annotation.Config
 
 const val VIDEO = """{"bvid":"BV17x411w7KC","title":"测试投稿","aid":17,"cid":19,"owner":{"mid":42,"name":"测试作者"},"desc":"视频简介内容","pages":[{"cid":19,"part":"开场"},{"cid":20,"part":"结尾"}]}"""
 
-open class TestApp : PiliApp() {
-    override val library by lazy { Library(AndroidSQLiteDriver().open(":memory:")) }
+// Short API tests can finish while the background restore is still constructing
+// OkHttp. Finish client initialization before Robolectric resets its TLS providers.
+// Leave the actual account restore and credential reads on the production IO queue.
+open class RoboApp : PiliApp() {
+    override fun onCreate() {
+        accounts
+        super.onCreate()
+    }
+
+    override fun onTerminate() {
+        reports.cancel()
+        writes.cancel()
+        super.onTerminate()
+    }
+}
+
+open class TestApp : RoboApp() {
+    private val connection = lazy { AndroidSQLiteDriver().open(":memory:") }
+    override val library by lazy { Library(connection.value) }
+
+    // Robolectric terminates the application after each test, unlike activity recreation.
+    // Do not open a database just to close it. A final queued write may still own it.
+    override fun onTerminate() {
+        writes.coroutineContext.job.invokeOnCompletion {
+            if (connection.isInitialized()) synchronized(library) { connection.value.close() }
+        }
+        super.onTerminate()
+    }
+
     override val api = Bili { url ->
         when {
             "/nav" in url -> """{"code":-101,"data":{"wbi_img":{"img_url":"https://example.org/0123456789abcdef0123456789abcdef.png","sub_url":"https://example.org/0123456789abcdef0123456789abcdef.png"}}}"""
