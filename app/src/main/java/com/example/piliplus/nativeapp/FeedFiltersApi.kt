@@ -113,14 +113,14 @@ internal data class RcmdRules(
     }
 
     companion object {
-        fun read(prefs: SharedPreferences) = RcmdRules(
+        fun read(prefs: SharedPreferences, local: SharedPreferences = prefs) = RcmdRules(
             prefs.getInt(PREF_RCMD_LIKE_RATIO, 0),
             prefs.getString(PREF_RCMD_BAN_WORDS, "").orEmpty(),
             prefs.getInt(PREF_RCMD_DURATION, 0),
             prefs.getInt(PREF_RCMD_PLAY, 0),
             prefs.getBoolean(PREF_RCMD_EXEMPT_FOLLOWED, true),
-            blockedUps(prefs).map { it.mid }.toSet(),
-            prefs.getStringSet(PREF_RCMD_DISLIKED, emptySet()).orEmpty().toSet(),
+            blockedUps(local).map { it.mid }.toSet(),
+            local.getStringSet(PREF_RCMD_DISLIKED, emptySet()).orEmpty().toSet(),
             prefs.getString(PREF_ZONE_WORDS, "").orEmpty(),
         )
 

@@ -32,7 +32,9 @@ internal fun parseMyAccount(data: JSONObject): MyAccount {
 }
 
 internal fun AccountApi.myAccount(session: Session): MyAccount =
-    parseMyAccount(signed("/x/member/web/account", session))
+    parseMyAccount(signed("/x/member/web/account", session)).also {
+        if (it.mid != session.mid) throw AccountFailure("账号资料与登录用户不符，请重新验证")
+    }
 
 /** Writes the account's own signature (at most [SIGN_LIMIT] characters; empty clears it). */
 internal fun AccountApi.updateSign(session: Session, sign: String) {

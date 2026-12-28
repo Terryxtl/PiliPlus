@@ -60,7 +60,16 @@ internal data class DynamicPost(
     val liked: Boolean = false,
     /** Pinned on the author's space (module_tag "置顶" or module_author.is_top). */
     val pinned: Boolean = false,
+    val onlyMe: Boolean = false,
+    val voteId: Long? = null,
+    val editParts: List<DynPart> = emptyList(),
+    val reserveId: Long? = null,
+    val replyMode: Int = 0,
+    val unknownAttachment: Boolean = false,
 ) {
+    val editable get() = !unknownAttachment && notice.isBlank() && pictures.size <= DYN_PIC_LIMIT &&
+        (type == "DYNAMIC_TYPE_WORD" || type == "DYNAMIC_TYPE_DRAW" ||
+            (type == "DYNAMIC_TYPE_FORWARD" && original?.id?.let(::validDynamicId) == true))
     val url get() = "https://t.bilibili.com/$id"
     val shareTitle get() = listOf(title, text).firstOrNull(String::isNotBlank)?.lineSequence()?.firstOrNull(String::isNotBlank)?.trim()?.take(40)
         ?: "${author.name}的动态"
@@ -313,6 +322,17 @@ internal fun parseDynamic(item: JSONObject, nested: Boolean = false): DynamicPos
         DynamicTopic(id, t.str("name").ifBlank { "话题 $id" })
     }
     val time = listOf(author.str("pub_time"), author.str("pub_action")).filter(String::isNotBlank).joinToString(" · ")
+    val additional = dynamic.obj("additional")
+    val editableNodes = nodes.ifEmpty { summary.list("rich_text_nodes") }
+    val parts = editableNodes.map { node ->
+        val raw = node.str("orig_text").ifEmpty { node.str("text") }
+        when (node.str("type")) {
+            "RICH_TEXT_NODE_TYPE_AT" -> DynPart(raw, DYN_PART_AT, node.str("rid"))
+            "RICH_TEXT_NODE_TYPE_VOTE" -> DynPart(raw, DYN_PART_VOTE, node.str("rid"))
+            "RICH_TEXT_NODE_TYPE_EMOJI" -> DynPart(raw, DYN_PART_EMOJI)
+            else -> DynPart(raw, DYN_PART_TEXT)
+        }
+    }
     return DynamicPost(
         id = item.str("id_str").ifEmpty { item.str("id") }.takeIf(::validDynamicId).orEmpty(),
         type = type,
@@ -334,6 +354,18 @@ internal fun parseDynamic(item: JSONObject, nested: Boolean = false): DynamicPos
         topic = topic,
         notice = notice,
         liked = stat.obj("like").optBoolean("status"),
+        onlyMe = author.obj("icon_badge").str("text").contains("仅自己") || basic.optInt("private_pub") == 1,
+        voteId = additional.obj("vote").idOf("vote_id") ?: parts.firstOrNull { it.type == DYN_PART_VOTE }
+            ?.biz?.toLongOrNull()?.takeIf { it > 0 },
+        editParts = parts,
+        reserveId = additional.obj("reserve").idOf("rid"),
+        unknownAttachment = additional.length() > 0 && additional.obj("vote").idOf("vote_id") == null &&
+            additional.obj("reserve").idOf("rid") == null,
+        replyMode = when {
+            basic.optInt("close_comment") == 1 || stat.obj("comment").optBoolean("forbidden") -> 1
+            basic.optInt("up_choose_comment") == 1 -> 2
+            else -> 0
+        },
         pinned = author.optBoolean("is_top") || modules.obj("module_tag").str("text") == "置顶",
     )
 }

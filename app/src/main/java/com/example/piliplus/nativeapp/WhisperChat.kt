@@ -60,7 +60,8 @@ internal fun List<WhisperThread>.after(talker: Long, action: WhisperAction): Lis
 @Composable
 internal fun PrivateInbox(owner: Active, open: Open, back: () -> Unit, refreshCounts: () -> Unit,
                           reload: Int = 0, tabs: @Composable () -> Unit) {
-    val accounts = LocalApp.current.accounts
+    val app = LocalApp.current
+    val accounts = app.accounts
     val layout = rememberWindowLayout()
     val scope = rememberCoroutineScope()
     val page = remember { WhisperPage<WhisperThread, Long>() }
@@ -72,27 +73,26 @@ internal fun PrivateInbox(owner: Active, open: Open, back: () -> Unit, refreshCo
     val leave: () -> Unit = { if (current != null && !split) chosen = null else back() }
     BackHandler(current != null && !split, leave)
     fun fetch(reset: Boolean) = scope.whisperFetch(page, reset, { it.talker }) { cursor ->
-        val result = accounts.scoped(owner) { whisperHome(it, owner.profile.webKey, cursor) }
-        result.rows to result.next
+        val result = accounts.inboxRequest(owner) { whisperHome(it, owner.profile.webKey, cursor) }
+        result.rows.maskPreviews(app.localWhisperRules(owner.profile.mid).words) to result.next
     }
     LaunchedEffect(page) { if (!page.loaded && !page.busy) fetch(true) }
     LaunchedEffect(reload) { if (reload > 0 && page.loaded && !page.busy) fetch(true) }
-    val pick: (WhisperThread) -> Unit = { thread ->
-        chosen = thread
-        // Opening the chat sends the read ack, as upstream clears the badge on tap.
-        page.rows = page.rows.map { if (it.talker == thread.talker) it.copy(unread = 0) else it }
+    val pick: (WhisperThread) -> Unit = { chosen = it }
+    val read: () -> Unit = {
+        page.rows = page.rows.map { if (it.talker == current?.talker) it.copy(unread = 0) else it }
     }
     val ask: (WhisperThread, WhisperAction) -> Unit = { thread, action -> asked = thread to action }
     val refresh: () -> Unit = { if (!page.busy) { fetch(true); refreshCounts() } }
     if (!split) {
         if (current == null) WhisperHomeList(page, ::fetch, refresh, pick, ask, null, open, leave, tabs)
-        else key(current.talker) { WhisperConversation(owner, current.talker, current.name, open, leave) }
+        else key(current.talker) { WhisperConversation(owner, current.talker, current.name, open, leave, unread = current.unread, read = read) }
     } else TwoPane(layout, primaryWeight = .42f, primary = { pane ->
         WhisperHomeList(page, ::fetch, refresh, pick, ask, current?.talker, open, back, tabs, pane)
     }, secondary = { pane ->
         if (current == null) Box(pane, contentAlignment = Alignment.Center) {
             Text("选择一个会话查看", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else key(current.talker) { WhisperConversation(owner, current.talker, current.name, open, null, pane) }
+        } else key(current.talker) { WhisperConversation(owner, current.talker, current.name, open, null, pane, unread = current.unread, read = read) }
     })
     val request = asked
     if (request != null) {
@@ -192,7 +192,8 @@ private class PickedImage(val bytes: ByteArray, val mime: String)
  */
 @Composable
 internal fun WhisperConversation(active: Active, talker: Long, name: String, open: Open, leave: (() -> Unit)?,
-                                 modifier: Modifier = Modifier) {
+                                 modifier: Modifier = Modifier, group: Boolean = false,
+                                 unread: Int = 0, read: () -> Unit = {}) {
     val app = LocalApp.current
     val accounts = app.accounts
     val key = active.profile.webKey
@@ -206,18 +207,33 @@ internal fun WhisperConversation(active: Active, talker: Long, name: String, ope
     var picked by remember { mutableStateOf<PickedImage?>(null) }
     var recalling by remember { mutableStateOf<WhisperMessage?>(null) }
     var viewing by remember { mutableStateOf<WhisperImage?>(null) }
-    val self = talker == active.profile.mid
+    val self = !group && talker == active.profile.mid
+    var remaining by remember { mutableIntStateOf(unread) }
+    var ackError by remember { mutableStateOf<String?>(null) }
     fun fetch(reset: Boolean) = scope.whisperFetch(page, reset, { it.seq }) { cursor ->
-        val result = accounts.scoped(active) { whisperChat(it, key, talker, cursor) }
+        val result = accounts.inboxRequest(active) { whisperChat(it, key, talker, cursor, group) }
         val ack = result.ack
-        if (cursor == null && ack != null) try {
-            accounts.scoped(active) { ackWhisper(it, key, talker, ack) }
-        } catch (e: Expired) {
-            throw e
-        } catch (_: Exception) {
-            // The messages are still shown; the badge clears on the next successful ack.
+        if (cursor == null && ack != null) withContext(Dispatchers.Main.immediate) {
+            try {
+                active.unread.acknowledge(Inbox.PRIVATE, remaining) {
+                    accounts.inboxRequest(active) { ackWhisper(it, key, talker, ack, group) }
+                }
+                remaining = 0
+                read()
+                ackError = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Expired) {
+                throw e
+            } catch (e: Exception) {
+                ackError = "标记已读失败，刷新重试 · " + e.readable()
+            }
         }
-        result.rows to result.next
+        val words = app.localWhisperRules(active.profile.mid).words
+        result.rows.map { row ->
+            if (row.mine || row.recalled || (!words.blocksWhisper(row.text) && row.card?.links.orEmpty().none { words.blocksWhisper(it.label) })) row
+            else row.copy(text = "［已屏蔽］", image = null, card = null, emotes = emptyMap())
+        } to result.next
     }
     LaunchedEffect(page) { if (!self && !page.loaded && !page.busy) fetch(true) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
@@ -246,7 +262,7 @@ internal fun WhisperConversation(active: Active, talker: Long, name: String, ope
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    accounts.scoped(active) { sendWhisperText(it, key, talker, message, devId) }
+                    accounts.scoped(active) { sendWhisperText(it, key, talker, message, devId, group) }
                 }
                 if (text.text == message) text = TextFieldValue()
                 emotes = false
@@ -263,9 +279,9 @@ internal fun WhisperConversation(active: Active, talker: Long, name: String, ope
     }
     Column(modifier.fillMaxWidth()) {
         Heading(name, leave) {
-            IconButton({ open("user:$talker") }) { Icon(Icons.Default.Person, "查看空间") }
+            if (!group) IconButton({ open("user:$talker") }) { Icon(Icons.Default.Person, "查看空间") }
             TextButton({ fetch(true) }, enabled = !page.busy && !self) { Text("刷新") }
-            WhisperChatSettingsButton(talker, open)
+            if (!group) WhisperChatSettingsButton(talker, open)
         }
         if (self) {
             Text("不能给自己发私信", Modifier.padding(16.dp))
@@ -273,10 +289,12 @@ internal fun WhisperConversation(active: Active, talker: Long, name: String, ope
         }
         Text("进入会话会发送已读回执 · 长按自己的消息可撤回", Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        ackError?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
+        val messages = page.rows
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = page.scroll, reverseLayout = true,
             contentPadding = PaddingValues(vertical = 8.dp)) {
-            items(page.rows, key = { it.seq }) { row ->
-                WhisperBubble(row, name, { if (row.canRecall) recalling = row }, { viewing = it })
+            items(messages, key = { it.seq }) { row ->
+                WhisperBubble(active, open, row, if (group) "UID ${row.sender}" else name, { if (row.canRecall) recalling = row }, { viewing = it })
             }
             item { WhisperFooter(page, "暂无消息", ::fetch) }
         }
@@ -305,7 +323,7 @@ internal fun WhisperConversation(active: Active, talker: Long, name: String, ope
     if (image != null) ConfirmWrite("发送图片？", "将上传这张图片并发送给 $name", "发送", { picked = null }, {
         accounts.scoped(active) {
             val uploaded = uploadWhisperImage(it, image.bytes, image.mime)
-            sendWhisperImage(it, key, talker, uploaded, devId)
+            sendWhisperImage(it, key, talker, uploaded, devId, group)
         }
     }, {
         picked = null
@@ -314,7 +332,7 @@ internal fun WhisperConversation(active: Active, talker: Long, name: String, ope
     })
     val message = recalling
     if (message != null) ConfirmWrite("撤回这条消息？", message.text.take(200), "撤回", { recalling = null }, {
-        accounts.scoped(active) { recallWhisper(it, key, talker, message, devId) }
+        accounts.scoped(active) { recallWhisper(it, key, talker, message, devId, group) }
     }, {
         page.rows = page.rows.map { if (it.seq == message.seq) it.copy(recalled = true) else it }
         recalling = null
@@ -324,7 +342,7 @@ internal fun WhisperConversation(active: Active, talker: Long, name: String, ope
 }
 
 /** Reads at most [limit] bytes, so an oversized picture is detected without loading all of it. */
-private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
+internal fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
     val out = java.io.ByteArrayOutputStream()
     val buffer = ByteArray(64 * 1024)
     while (out.size() < limit) {
@@ -336,7 +354,7 @@ private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
 }
 
 @Composable
-private fun WhisperBubble(row: WhisperMessage, peer: String, recall: () -> Unit, view: (WhisperImage) -> Unit) {
+private fun WhisperBubble(active: Active, open: Open, row: WhisperMessage, peer: String, recall: () -> Unit, view: (WhisperImage) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val tip = row.type == 18
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -360,11 +378,12 @@ private fun WhisperBubble(row: WhisperMessage, peer: String, recall: () -> Unit,
                 press.then(whisperImageSize(image)).background(colors.surfaceVariant),
                 contentScale = ContentScale.Fit)
             tip -> Text(row.text, Modifier.padding(4.dp), style = MaterialTheme.typography.bodySmall, color = colors.outline)
-            else -> Text(row.text, press.widthIn(max = 520.dp)
+            else -> WhisperText(row, press.widthIn(max = 520.dp)
                 .background(if (row.mine) colors.primaryContainer else colors.surfaceContainerHigh)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-                color = if (row.mine) colors.onPrimaryContainer else colors.onSurface)
+                color = if (row.mine) colors.onPrimaryContainer else colors.onSurface, open = open)
         }
+        if (!row.recalled) row.card?.let { WhisperCardLinks(it, active, open) }
         if (row.time.isNotBlank()) Text(row.time, style = MaterialTheme.typography.labelSmall, color = colors.outline)
     }
 }

@@ -12,10 +12,10 @@ import java.util.concurrent.TimeUnit
 import okio.ByteString.Companion.encodeUtf8
 
 internal class OfflineError(message: String) : IOException(message)
-internal data class OfflineSource(val url: HttpUrl, val size: Long)
+internal data class OfflineSource(val url: HttpUrl, val size: Long, val audio: Boolean = false)
 
 // A successful playback request alone is never permission to save the media.
-private fun JSONObject.clearForOffline(): Boolean {
+internal fun JSONObject.clearForOffline(): Boolean {
     try { requirePublic() } catch (_: IOException) { return false }
     return listOf("drm_type", "drm_tech_type", "is_drm", "is_preview", "is_ugc_pay_preview",
         "pay", "ugc_pay", "is_upower_exclusive", "need_vip", "need_login", "is_pay", "only_vip",
@@ -25,7 +25,11 @@ private fun JSONObject.clearForOffline(): Boolean {
         !has(it) || opt(it) in listOf(0, false, "0", "false")
     } && listOf("allow_download", "download", "allow_cache").all {
         !has(it) || opt(it) in listOf(1, true)
-    } && !has("drm") && !has("drm_info")
+    } && listOf("drm", "drm_info", "drmInfo", "contentProtection", "content_protection",
+        "ContentProtection", "pssh", "kid", "license_url").none { has(it) } &&
+        listOf("isDrm", "encrypted", "is_encrypted", "isEncrypted").all {
+            !has(it) || opt(it) in listOf(0, false, "0", "false")
+        }
 }
 
 internal fun JSONObject.permitsOffline(): Boolean {
@@ -44,7 +48,7 @@ internal fun JSONObject.offlineSource(qn: Int): OfflineSource {
     val url = segment.str("url").toHttpUrlOrNull()
     val size = segment.optLong("size")
     if (url == null || !url.isHttps || url.port != 443 || url.username.isNotEmpty() ||
-        url.password.isNotEmpty() || !url.host.endsWith(".bilivideo.com") || size <= 0)
+        url.password.isNotEmpty() || !url.host.endsWith(".bilivideo.com") || size !in 1..MAX_TRACK_BYTES)
         throw OfflineError("服务未提供可验证的缓存地址和大小")
     return OfflineSource(url, size)
 }
@@ -97,29 +101,77 @@ internal class OfflineTransfer(
     private fun request(url: String) = Request.Builder().url(url)
         .header("Referer", REFERER).header("User-Agent", AGENT)
 
-    private fun resolve(task: OfflineItem) = Bili { url ->
+    private val api = Bili { url ->
         checkNetwork()
         execute(request(url).build()).use {
             if (it.code != 200) throw OfflineError("服务返回 HTTP ${it.code}")
-            it.body?.bytes() ?: throw OfflineError("服务未返回信息")
+            val source = it.body?.source() ?: throw OfflineError("服务未返回信息")
+            if (source.request(4_000_001)) throw OfflineError("服务返回信息过大")
+            source.readByteArray()
         }
-    }.offlineSource(task)
+    }
 
     private fun checkSpace(remaining: Long) {
         if (free() - 32L * 1024 * 1024 < remaining)
             throw OfflineError("可用空间不足，清理后重试（需预留 32 MiB）")
     }
 
-    fun download(task: OfflineItem, dir: File, progress: (Long, Long) -> Unit): Long {
-        val source = resolve(task)
-        val file = dir.resolve("media.mp4")
-        val validator = dir.resolve("etag")
+    private fun measured(source: OfflineSource): OfflineSource {
+        if (source.size > 0) return source
+        val request = request(source.url.toString()).header("Accept-Encoding", "identity").head().build()
+        return execute(request).use {
+            if (it.code != 200) throw OfflineError("服务返回 HTTP ${it.code}，无法确认媒体大小")
+            val size = it.header("Content-Length")?.toLongOrNull() ?: 0L
+            if (size !in 1..MAX_TRACK_BYTES) throw OfflineError("服务未提供可验证的媒体大小")
+            source.copy(size = size)
+        }
+    }
+
+    fun download(task: OfflineItem, dir: File, progress: (Long, Long) -> Unit): OfflineFiles {
+        val sources = api.offlineTracks(task).map(::measured)
+        val total = sources.sumOf { it.size }
+        dir.resolve("total").writeText(total.toString())
+        var completed = 0L
+        for (source in sources) {
+            val file = dir.resolve(if (source.audio) "audio.m4a" else "media.mp4")
+            val validator = dir.resolve(if (source.audio) "audio.etag" else "etag")
+            fetch(source, file, validator) { bytes -> progress(completed + bytes, total) }
+            completed += source.size
+            progress(completed, total)
+        }
+        val captions = if (task.options.subtitles) api.offlineCaptions(task) else ByteArray(0)
+        if (captions.isNotEmpty()) {
+            checkNetwork()
+            checkSpace(captions.size.toLong())
+            dir.resolve("captions.json").outputStream().use {
+                it.write(captions)
+                it.fd.sync()
+            }
+        }
+        checkNetwork()
+        return OfflineFiles(sources.filterNot { it.audio }.sumOf { it.size },
+            sources.filter { it.audio }.sumOf { it.size }, captions.size.toLong())
+    }
+
+    private fun fetch(source: OfflineSource, file: File, validator: File, progress: (Long) -> Unit) {
         val total = source.size
         // Signed queries may change on resume. Never reuse a validator across
         // different origins, paths or declared sizes, or persist the actual URI.
         val identity = "${source.url.host}${source.url.encodedPath}:$total".encodeUtf8().sha256().hex()
         val tag = validator.takeIf { it.isFile }?.readText()?.substringAfter("$identity ", "")
             ?.takeIf { STRONG_ETAG.matches(it) }
+        // After pausing between tracks, reuse a verified complete track only if
+        // the freshly authorized resource still has the same strong validator.
+        if (tag != null && file.length() == total) {
+            val probe = request(source.url.toString()).header("Accept-Encoding", "identity").head().build()
+            execute(probe).use {
+                if (it.code != 200) throw OfflineError("服务返回 HTTP ${it.code}，无法复核媒体")
+                if (it.header("ETag") == tag && it.header("Content-Length")?.toLongOrNull() == total) {
+                    verify(file, source.audio)
+                    return
+                }
+            }
+        }
         val start = file.length().takeIf { it in 1 until total && tag != null } ?: 0L
         checkNetwork()
         checkSpace(total - start)
@@ -145,13 +197,14 @@ internal class OfflineTransfer(
             }
             var bytes = if (append) start else 0L
             if (body.contentLength() != total - bytes || body.contentType()?.let {
-                    "${it.type}/${it.subtype}" } !in listOf("video/mp4", "application/octet-stream"))
+                    "${it.type}/${it.subtype}" } !in if (source.audio) listOf("audio/mp4", "video/mp4", "application/octet-stream")
+                    else listOf("video/mp4", "application/octet-stream"))
                 throw OfflineError("文件类型或长度不匹配")
             checkSpace(total - bytes)
             if (!append && validator.exists() && !validator.delete()) throw OfflineError("无法更新断点")
             java.io.FileOutputStream(file, append).use { output ->
                 if (!append && etag != null) validator.writeText("$identity $etag")
-                progress(bytes, total)
+                progress(bytes)
                 val input = body.byteStream()
                 val buffer = ByteArray(64 * 1024)
                 var reported = bytes
@@ -165,21 +218,23 @@ internal class OfflineTransfer(
                     bytes += count
                     if (bytes - reported >= 512 * 1024) {
                         reported = bytes
-                        progress(bytes, total)
+                        progress(bytes)
                     }
                 }
                 output.fd.sync()
             }
             if (bytes != total || file.length() != total) throw OfflineError("媒体不完整，请重试")
         }
-        validator.delete()
+        verify(file, source.audio)
+    }
+
+    private fun verify(file: File, audio: Boolean) {
         try {
-            verifyOfflineVideo(file) { stopped }
+            verifyOfflineMedia(file, audio) { stopped }
         } catch (e: OfflineError) {
-            if (!file.delete()) throw OfflineError("无法清理无效媒体，请删除任务")
+            if (!stopped && !file.delete()) throw OfflineError("无法清理无效媒体，请删除任务")
             throw e
         }
-        return total
     }
 
     companion object {

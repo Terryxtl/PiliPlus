@@ -19,16 +19,17 @@ import androidx.compose.ui.unit.dp
  */
 enum class WidthClass { COMPACT, MEDIUM, EXPANDED }
 
-data class WindowLayout(val width: WidthClass, val widthDp: Int, val heightDp: Int) {
+data class WindowLayout(val width: WidthClass, val widthDp: Int, val heightDp: Int,
+                        val railMode: Int = 0, val panels: Boolean = true, val cardWidth: Int = 0) {
     val landscape get() = widthDp > heightDp
     /** Show a navigation rail instead of the bottom bar. */
-    val rail get() = width != WidthClass.COMPACT
+    val rail get() = railMode == 1 || (railMode == 0 && width != WidthClass.COMPACT)
     /**
      * Put secondary content (video info, comments, chat) next to the primary
      * pane. Medium phones in landscape qualify too, because stacking a 16:9
      * player above a list leaves almost no room for the list.
      */
-    val twoPane get() = width == WidthClass.EXPANDED || (width == WidthClass.MEDIUM && landscape)
+    val twoPane get() = panels && (width == WidthClass.EXPANDED || (width == WidthClass.MEDIUM && landscape))
 }
 
 fun windowLayout(widthDp: Int, heightDp: Int) = WindowLayout(
@@ -41,8 +42,14 @@ fun windowLayout(widthDp: Int, heightDp: Int) = WindowLayout(
 @Composable
 fun rememberWindowLayout(): WindowLayout {
     val config = LocalConfiguration.current
-    return remember(config.screenWidthDp, config.screenHeightDp) {
-        windowLayout(config.screenWidthDp, config.screenHeightDp)
+    val prefs = LocalAppearance.current
+    val scale = AppSettings.scale.read(prefs)
+    val rail = AppSettings.rail.read(prefs)
+    val panels = AppSettings.panels.read(prefs)
+    val cell = AppSettings.width.read(prefs)
+    return remember(config.screenWidthDp, config.screenHeightDp, scale, rail, panels, cell) {
+        windowLayout((config.screenWidthDp / scale).toInt(), (config.screenHeightDp / scale).toInt())
+            .copy(railMode = rail, panels = panels, cardWidth = cell)
     }
 }
 

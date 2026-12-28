@@ -23,7 +23,7 @@ import java.util.WeakHashMap
 import java.util.concurrent.TimeUnit
 
 // WebDAV backup (upstream lib/pages/webdav): one JSON file per device type in <目录>/PiliPlus/.
-// Backup overwrites the remote file and restore replaces the local copy, as upstream does.
+// Native and upstream files have separate names. Restore previews default to merging.
 
 internal const val WEBDAV_APP_FOLDER = "PiliPlus"
 internal const val BACKUP_FORMAT = "piliplus-native-backup"
@@ -61,7 +61,7 @@ internal val PiliApp.webDavStore: WebDavStore
 /** Upstream uses piliplus_settings_<type>.json; this app writes its own format, so it uses its own name. */
 internal fun backupFileName(tablet: Boolean) = "piliplus_native_${if (tablet) "pad" else "phone"}.json"
 
-data class DavFile(val href: String, val modified: Long?, val size: Long?)
+data class DavFile(val href: String, val modified: Long?, val size: Long?, val etag: String? = null)
 
 internal val webDavHttp: OkHttpClient by lazy {
     OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
@@ -102,10 +102,12 @@ internal class WebDavClient(private val config: WebDavConfig, private val http: 
     /** Readable location without credentials, for the confirmation text. */
     fun describe(name: String) = fileUrl(name).toString()
 
-    private fun execute(method: String, url: HttpUrl, body: RequestBody? = null, depth: String? = null): Response {
+    private fun execute(method: String, url: HttpUrl, body: RequestBody? = null, depth: String? = null,
+                        condition: Pair<String, String>? = null): Response {
         val builder = Request.Builder().url(url).method(method, body).header("Accept-Charset", "utf-8")
         if (config.user.isNotEmpty() || config.password.isNotEmpty())
             builder.header("Authorization", Credentials.basic(config.user, config.password, Charsets.UTF_8))
+        if (condition != null) builder.header(condition.first, condition.second)
         if (depth != null) builder.header("Depth", depth)
         return http.newCall(builder.build()).execute()
     }
@@ -128,14 +130,29 @@ internal class WebDavClient(private val config: WebDavConfig, private val http: 
         execute("PROPFIND", fileUrl(name), body, depth = "0").use { response ->
             if (response.code == 404) return null
             if (response.code != 207 && response.code !in 200..299) throw davError(response.code)
-            val text = response.body?.string().orEmpty()
+            val text = response.body?.byteStream()?.backupBytes(512 * 1024)?.toString(Charsets.UTF_8).orEmpty()
             return parsePropfind(text).firstOrNull() ?: DavFile(name, null, null)
         }
     }
 
+    /** Reject a race with another writer where DAV exposes a strong ETag. */
+    fun uploadChecked(name: String, bytes: ByteArray, existing: DavFile?) {
+        val tag = existing?.etag
+        val condition = when {
+            existing == null -> "If-None-Match" to "*"
+            tag != null && tag.startsWith('"') && tag.endsWith('"') -> "If-Match" to tag
+            else -> {
+                if (stat(name) != existing) throw davError(412)
+                null
+            }
+        }
+        upload(name, bytes, condition)
+        if (!download(name).contentEquals(bytes)) throw IOException("服务端回读校验失败，请检查远程文件")
+    }
+
     /** Overwrites the remote file. */
-    fun upload(name: String, bytes: ByteArray) {
-        execute("PUT", fileUrl(name), bytes.toRequestBody("application/json; charset=utf-8".toMediaType())).use {
+    fun upload(name: String, bytes: ByteArray, condition: Pair<String, String>? = null) {
+        execute("PUT", fileUrl(name), bytes.toRequestBody("application/json; charset=utf-8".toMediaType()), condition = condition).use {
             if (!it.isSuccessful) throw davError(it.code)
         }
     }
@@ -162,7 +179,7 @@ internal class WebDavClient(private val config: WebDavConfig, private val http: 
 
     private companion object {
         const val PROPFIND_BODY = "<?xml version=\"1.0\" encoding=\"utf-8\"?><d:propfind xmlns:d=\"DAV:\"><d:prop>" +
-            "<d:getlastmodified/><d:getcontentlength/></d:prop></d:propfind>"
+            "<d:getlastmodified/><d:getcontentlength/><d:getetag/></d:prop></d:propfind>"
     }
 }
 
@@ -171,6 +188,7 @@ internal fun davError(code: Int, folder: Boolean = false) = IOException(when (co
     403 -> "服务拒绝访问（403），请检查账号权限和路径"
     404 -> if (folder) "服务上找不到该路径（404）" else "服务上没有找到备份文件"
     409 -> "服务提示路径冲突（409），请检查上级目录是否存在"
+    412 -> "服务上的备份已变化，请重新预览"
     423 -> "服务上的文件被锁定（423），请稍后重试"
     507 -> "服务空间不足（507）"
     in 300..399 -> "服务要求跳转（$code），请填写最终的 WebDAV 地址"
@@ -189,13 +207,14 @@ internal fun parsePropfind(xml: String): List<DavFile> {
     var href = ""
     var modified: Long? = null
     var size: Long? = null
+    var etag: String? = null
     val text = StringBuilder()
     runCatching {
         while (true) {
             when (parser.next()) {
                 XmlPullParser.START_TAG -> {
                     text.setLength(0)
-                    if (parser.name == "response") { href = ""; modified = null; size = null }
+                    if (parser.name == "response") { href = ""; modified = null; size = null; etag = null }
                 }
                 XmlPullParser.TEXT -> text.append(parser.text)
                 XmlPullParser.END_TAG -> {
@@ -203,8 +222,9 @@ internal fun parsePropfind(xml: String): List<DavFile> {
                     when (parser.name) {
                         "href" -> href = value
                         "getlastmodified" -> modified = httpDate(value)
+                        "getetag" -> etag = value.takeIf { it.all { c -> c.code in 32..126 } }
                         "getcontentlength" -> size = value.toLongOrNull()
-                        "response" -> if (href.isNotEmpty()) files += DavFile(href, modified, size)
+                        "response" -> if (href.isNotEmpty()) files += DavFile(href, modified, size, etag)
                     }
                     text.setLength(0)
                 }
@@ -229,11 +249,12 @@ internal val BACKUP_SHELVES = Shelf.entries.filter { it != Shelf.LOCAL }
 
 // "userid" keeps the SponsorBlock submitter id (sponsor_block/userID) on this device. Upstream's
 // settings box also carries it and the WebDAV login; this app leaves both out of the backup.
-private val sensitiveKey = Regex("cookie|token|session|csrf|access|password|passwd|secret|webdav|sessdata|mid|userid",
+private val sensitiveKey = Regex("cookie|token|session|csrf|access|password|passwd|secret|webdav|sessdata|mid|userid|credential|authorization|account|bilijct|refresh|authkey|apikey|privatekey|pwd",
     RegexOption.IGNORE_CASE)
 
 /** Keys that look like account or credential data never leave or enter the device through a backup. */
-internal fun backupKeyAllowed(key: String) = key.isNotBlank() && key.length <= 200 && !sensitiveKey.containsMatchIn(key)
+internal fun backupKeyAllowed(key: String) = key != PREF_RCMD_DISLIKED && key != PREF_RCMD_BLOCKED_UPS &&
+    key.isNotBlank() && key.length <= 200 && !sensitiveKey.containsMatchIn(key.filter(Char::isLetterOrDigit))
 
 data class BackupItem(val entry: Entry, val progress: Long)
 
@@ -290,7 +311,7 @@ internal fun decodeBackup(text: String): Backup {
     val root = runCatching { JSONObject(text) }.getOrNull()
     if (root == null || root.optString("format") != BACKUP_FORMAT)
         throw IOException("服务上的文件不是本应用的备份，无法恢复")
-    if (root.optInt("version") > 1) throw IOException("服务上的备份来自更新的版本，请先升级应用")
+    if (root.opt("version") != 1) throw IOException("服务上的备份来自更新的版本，请先升级应用")
     val prefsJson = root.obj("prefs")
     val prefs = BACKUP_PREFS.keys.filter { prefsJson.has(it) }.associateWith { file ->
         val json = prefsJson.obj(file)
@@ -320,7 +341,7 @@ internal fun backupSummary(backup: Backup): String {
         append("备份时间：$time（$device）\n")
         append("设置：").append(settings.ifEmpty { "无" }).append('\n')
         append("本机资料库：").append(shelves.ifEmpty { "无" }).append("\n\n")
-        append("恢复会替换本机上述设置和资料库分类的现有内容，无法撤销。登录账号、离线缓存和 WebDAV 配置不受影响。")
+        append("请在预览中选择合并或覆盖。登录账号、离线缓存和 WebDAV 配置不受影响。")
     }
 }
 
@@ -329,42 +350,17 @@ internal fun backupSummary(backup: Backup): String {
 internal fun PiliApp.isTablet() = resources.configuration.smallestScreenWidthDp >= 600
 
 /** Collects settings and library on the calling (IO) thread. */
-internal fun PiliApp.collectBackup(now: Long = System.currentTimeMillis()): Backup {
+internal fun PiliApp.collectBackup(now: Long = System.currentTimeMillis(), owner: Long = 0): Backup = synchronized(library) {
     val prefs = BACKUP_PREFS.keys.associateWith { file ->
         getSharedPreferences(file, Context.MODE_PRIVATE).all
             .filterKeys(::backupKeyAllowed).mapNotNull { (k, v) -> v?.let { k to it } }.toMap()
     }
     val shelves = BACKUP_SHELVES.associateWith { shelf ->
-        library.list(shelf).map { BackupItem(it, library.progress(shelf, it.id) ?: 0L) }
+        library.list(shelf, owner).map { BackupItem(it, library.progress(shelf, it.id, owner) ?: 0L) }
     }
-    return Backup(now, if (isTablet()) "pad" else "phone", prefs, shelves)
+    Backup(now, if (isTablet()) "pad" else "phone", prefs, shelves)
 }
 
-/** Replaces the settings files and shelves present in [backup]. Run on IO after the user confirmed. */
-@Suppress("UNCHECKED_CAST")
-internal fun PiliApp.applyBackup(backup: Backup) {
-    for ((file, values) in backup.prefs) {
-        if (file !in BACKUP_PREFS) continue
-        val prefs = getSharedPreferences(file, Context.MODE_PRIVATE)
-        val editor = prefs.edit()
-        prefs.all.keys.filter(::backupKeyAllowed).forEach { editor.remove(it) }
-        for ((key, value) in values) {
-            if (!backupKeyAllowed(key)) continue
-            when (value) {
-                is Boolean -> editor.putBoolean(key, value)
-                is Int -> editor.putInt(key, value)
-                is Long -> editor.putLong(key, value)
-                is Float -> editor.putFloat(key, value)
-                is String -> editor.putString(key, value)
-                is Set<*> -> editor.putStringSet(key, value as Set<String>)
-            }
-        }
-        editor.commit()
-    }
-    for ((shelf, items) in backup.library) {
-        if (shelf !in BACKUP_SHELVES) continue
-        library.remove(shelf)
-        // list() is newest first; insert oldest first so the order survives.
-        items.asReversed().forEach { library.put(shelf, it.entry, it.progress) }
-    }
-}
+/** Backwards-compatible direct replacement entry. UI restores always provide a preview snapshot. */
+internal fun PiliApp.applyBackup(backup: Backup) = applyBackup(backup, expected = null)
+internal fun PiliApp.applyBackup(backup: Backup, owner: Long) = applyBackup(backup, expected = null, owner = owner)

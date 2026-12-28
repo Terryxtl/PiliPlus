@@ -252,7 +252,8 @@ internal fun parseArchivePage(data: JSONObject, mid: Long): ArchivePage {
 }
 
 /** 网页投稿: one page by [order] (see [ARCHIVE_ORDERS]), optionally filtered by a [tag]. */
-internal fun Bili.spaceArchive(mid: Long, page: Int, order: String, tag: ArchiveTag? = null): ArchivePage {
+internal fun Bili.spaceArchive(mid: Long, page: Int, order: String, tag: ArchiveTag? = null,
+                               includeZones: Boolean = false): ArchivePage {
     extrasMid(mid)
     require(page > 0)
     require(ARCHIVE_ORDERS.any { it.first == order })
@@ -260,8 +261,12 @@ internal fun Bili.spaceArchive(mid: Long, page: Int, order: String, tag: Archive
         add("tid" to (if (tag == null || tag.special.isNotEmpty()) 0 else tag.tid))
         if (tag != null && tag.special.isNotEmpty()) add("special_type" to tag.special)
     }
-    return parseArchivePage(api("/x/space/wbi/arc/search", "mid" to mid, "ps" to EXTRAS_PAGE_SIZE, "pn" to page,
-        "order" to order, "order_avoided" to "true", *filter.toTypedArray(), *extrasWebParams()).obj("data"), mid)
+    val data = api("/x/space/wbi/arc/search", "mid" to mid, "ps" to EXTRAS_PAGE_SIZE, "pn" to page,
+        "order" to order, "order_avoided" to "true", *filter.toTypedArray(), *extrasWebParams()).getJSONObject("data")
+    val list = data.getJSONObject("list")
+    val result = parseArchivePage(data, mid)
+    if (!includeZones) return result
+    return result.copy(tags = (result.tags + spaceZones(list)).distinctBy { it.tid to it.special })
 }
 
 // ---- 合集 / 系列 网页详情 ----
@@ -344,7 +349,7 @@ private val shopBilibiliHosts = listOf("bilibili.com", "b23.tv")
 internal fun shopItemRoute(raw: String): String {
     val url = raw.trim().https()
     val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return ""
-    if (uri.scheme?.lowercase() != "https" || uri.rawUserInfo != null) return ""
+    if (uri.scheme != "https" || uri.rawUserInfo != null || uri.port !in listOf(-1, 443)) return ""
     val host = uri.host?.lowercase() ?: return ""
     return if (shopBilibiliHosts.any { host == it || host.endsWith(".$it") }) url else webRouteFor(url)
 }
@@ -371,7 +376,9 @@ internal fun parseShopPage(data: JSONObject): ShopPage {
     val next = after.takeIf { data.optBoolean("haveNextPage") && it > 0 && items.isNotEmpty() }
     val more = if (data.optBoolean("showMoreTab")) data.str("showMoreDesc").trim() else ""
     // As upstream, the 查看更多 button opens the page named by clickUrl's own `url` parameter.
-    val target = runCatching { android.net.Uri.parse(data.str("clickUrl")).getQueryParameter("url") }.getOrNull().orEmpty()
+    val click = data.str("clickUrl").trim()
+    val target = if (shopItemRoute(click).isEmpty()) "" else
+        runCatching { android.net.Uri.parse(click).getQueryParameter("url") ?: click }.getOrDefault("")
     val route = if (more.isEmpty() || target.isBlank()) "" else shopItemRoute(target)
     return ShopPage(items, next, if (route.isEmpty()) "" else more, route)
 }

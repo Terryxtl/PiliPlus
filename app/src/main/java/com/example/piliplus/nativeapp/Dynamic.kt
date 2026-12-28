@@ -61,31 +61,42 @@ internal fun DynamicPage(route: String, open: Open, back: () -> Unit) {
     }
     val app = LocalApp.current
     val id = route.substringAfter(':').substringBefore('?').takeIf(::validDynamicId)
-    var title by remember(route) { mutableStateOf("") }
+    val active = signedIn()
+    var post by remember(route, active) { mutableStateOf<DynamicPost?>(null) }
     val url = "https://t.bilibili.com/${id.orEmpty()}"
     Column(Modifier.fillMaxSize()) {
         Heading("动态", back) {
             if (id != null) {
                 if (signedIn() != null) TextButton({ open("dynamicRepost:$id") }) { Text("转发动态") }
-                DynamicShare(title, url, "分享动态")
-                var more by remember { mutableStateOf(false) }
-                Box {
-                    IconButton({ more = true }) { Icon(Icons.Default.MoreVert, "更多") }
-                    DropdownMenu(more, { more = false }) {
-                        DropdownMenuItem({ Text("在浏览器打开") }, { more = false; app.external(url) })
-                        if (signedIn() != null) DropdownMenuItem({ Text("分享给联系人") }, { more = false; open("share:dynamic:$id") })
-                        DropdownMenuItem({ Text("保存为图片") }, { more = false; open("save:dynamic:$id") })
+                val current = post
+                DynamicShare(current?.shareTitle.orEmpty(), url, "分享动态")
+                if (active != null && current != null) {
+                    key(active, id) {
+                        DynamicManagement(active, current, open, { post = it }, back) { close ->
+                            DropdownMenuItem({ Text("在浏览器打开") }, { close(); app.external(url) })
+                            DropdownMenuItem({ Text("分享给联系人") }, { close(); open("share:dynamic:$id") })
+                            DropdownMenuItem({ Text("保存为图片") }, { close(); open("save:dynamic:$id") })
+                        }
+                    }
+                } else {
+                    var more by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton({ more = true }) { Icon(Icons.Default.MoreVert, "更多") }
+                        DropdownMenu(more, { more = false }) {
+                            DropdownMenuItem({ Text("在浏览器打开") }, { more = false; app.external(url) })
+                            if (signedIn() != null) DropdownMenuItem({ Text("分享给联系人") }, { more = false; open("share:dynamic:$id") })
+                            DropdownMenuItem({ Text("保存为图片") }, { more = false; open("save:dynamic:$id") })
+                        }
                     }
                 }
             }
         }
-        val active = signedIn()
         if (id == null) Text("无效的动态编号", Modifier.padding(20.dp))
         else Load(id to active, { loadDynamic(app, active, id) }) { loaded ->
-            var post by remember(loaded) { mutableStateOf(loaded) }
-            LaunchedEffect(post) { title = post.shareTitle }
-            DynamicContent(post, open, route) {
-                if (active != null) DynamicLikeButton(active, post) { post = it }
+            LaunchedEffect(loaded) { post = loaded }
+            val current = post ?: loaded
+            DynamicContent(current, open, route) {
+                if (active != null) DynamicLikeButton(active, current) { post = it }
             }
         }
     }
@@ -144,7 +155,8 @@ private fun DynamicContent(post: DynamicPost, open: Open, route: String, actions
 private fun DynamicTab(post: DynamicPost, tab: Int, open: Open, modifier: Modifier, route: String) {
     when (tab) {
         0 -> if (post.commentId > 0 && post.commentType > 0) {
-            ReplyList(post.commentId, post.commentType, open, modifier, route.option("root"), route.option("reply"))
+            ReplyList(post.commentId, post.commentType, open, modifier, route.option("root"), route.option("reply"),
+                ownerMid = post.author.mid.toLongOrNull() ?: 0L)
         } else {
             Box(modifier.fillMaxWidth()) { Text("评论区不可用", Modifier.padding(16.dp)) }
         }
@@ -205,6 +217,7 @@ private fun DynamicMain(post: DynamicPost, open: Open, nested: Boolean, view: (L
                         selectable: Boolean = !nested) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val colors = MaterialTheme.colorScheme
+        if (post.onlyMe) Text("仅自己可见", color = colors.primary, style = MaterialTheme.typography.labelMedium)
         if (post.notice.isNotBlank()) Text(post.notice, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         if (post.title.isNotBlank()) {
             val title: @Composable () -> Unit = {
@@ -216,7 +229,8 @@ private fun DynamicMain(post: DynamicPost, open: Open, nested: Boolean, view: (L
             if (nested) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge)
         if (post.pictures.isNotEmpty()) DynamicPictureGrid(post.pictures, nested) { view(post.pictures, it) }
         post.target?.let { DynamicTargetCard(it, open) }
-        post.extra?.let { DynamicTargetCard(it, open) }
+        post.extra?.takeUnless { it.kind == "投票" && post.voteId != null }?.let { DynamicTargetCard(it, open) }
+        post.voteId?.let { PollCard(post, it, open) }
         if (post.notice.isBlank() && post.title.isBlank() && post.text.isBlank() && post.pictures.isEmpty() &&
             post.target == null && post.extra == null && post.original == null)
             Text("暂无可显示的内容，可在浏览器中查看", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -386,7 +400,7 @@ private fun DynamicPersonRow(person: DynamicPerson, open: Open) {
 @Composable
 internal fun DynamicCard(
     post: DynamicPost, open: Open, active: Active?, changed: (DynamicPost) -> Unit = {},
-    menu: (@Composable () -> Unit)? = null,
+    menu: (@Composable () -> Unit)? = null, removed: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var viewing by remember(post.id) { mutableStateOf<Pair<List<DynamicPicture>, Int>?>(null) }
@@ -399,6 +413,8 @@ internal fun DynamicCard(
                 .background(colors.primaryContainer, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
                 color = colors.onPrimaryContainer, style = MaterialTheme.typography.labelSmall)
             menu?.invoke()
+            if (active != null && removed != null && (post.ownedBy(active.profile.mid) || post.author.route != null))
+                key(active, post.id) { DynamicManagement(active, post, open, changed, removed) }
         }
         DynamicMain(post, open, false, view, selectable = false)
         post.original?.let { DynamicOriginal(it, open, view) }
@@ -481,7 +497,7 @@ internal fun DynamicFeedList(
                 items(posts, key = { it.id }) { post ->
                     val cardMenu: (@Composable () -> Unit)? = menu?.let { actions -> @Composable { actions(post, reload) } }
                     DynamicCard(post, open, active, { updated -> posts = posts.map { if (it.id == updated.id) updated else it } },
-                        cardMenu)
+                        cardMenu, removed = { posts = posts.filterNot { it.id == post.id } })
                     HorizontalDivider()
                 }
                 item(key = "footer") {

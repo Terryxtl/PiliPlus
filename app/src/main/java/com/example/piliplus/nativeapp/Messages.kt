@@ -41,6 +41,13 @@ internal class Unread {
     var failed by mutableStateOf(false)
         private set
 
+    // Serialize with the poll so an older unread response cannot undo a successful ack.
+    suspend fun acknowledge(box: Inbox, amount: Int, write: suspend () -> Unit) = lock.withLock {
+        withContext(Dispatchers.IO) { write() }
+        val before = counts[box] ?: 0
+        counts = counts + (box to (before - amount.coerceAtLeast(0)).coerceAtLeast(0))
+    }
+
     suspend fun refresh(accounts: Accounts, owner: Active, force: Boolean = false) = lock.withLock {
         val last = updated
         if (!force && last != null && SystemClock.elapsedRealtime() - last < 60_000) return@withLock
@@ -57,7 +64,7 @@ internal class Unread {
             }
         }
         failed = fresh.size != Inbox.entries.size
-        counts = fresh
+        counts = counts + fresh
         updated = SystemClock.elapsedRealtime()
     }
 }
@@ -203,6 +210,19 @@ private fun MailPane(
             try {
                 val result = withContext(Dispatchers.IO) { accounts.messages(owner, box, selected?.id, cursor) }
                 page.accept(result, reset)
+                if (reset && box == Inbox.SYSTEM && selected == null) {
+                    page.ackError = null
+                    val newest = result.newest
+                    if (newest != null) try {
+                        counts.acknowledge(Inbox.SYSTEM, Int.MAX_VALUE) {
+                            accounts.inboxRequest(owner) { ackSystem(it, newest) }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        page.ackError = "标记已读失败，刷新重试 · " + e.readable()
+                    }
+                }
                 if (selected != null) viewed[box to selected.id] = selected
                 if (reset && page.scroll.canScrollBackward) page.scroll.requestScrollToItem(0)
             } catch (e: CancellationException) {
@@ -227,12 +247,15 @@ private fun MailPane(
             if (remote) TextButton({
                 if (!page.busy) {
                     fetch(true)
-                    if (selected == null) scope.launch { counts.refresh(accounts, owner, force = true) }
+                    if (selected == null && box != Inbox.SYSTEM) scope.launch { counts.refresh(accounts, owner, force = true) }
                 }
             }, enabled = !page.busy) { Text("刷新") }
             if (open != null && selected == null) WhisperSettingsButton(open)
         }
         if (selected == null) InboxTabs(owner, box, choose)
+        page.ackError?.let {
+            Text(it, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
+        }
         LazyColumn(state = page.scroll) {
             if (selected != null) item {
                 MessageRow(selected, false, false, null, open = open)
@@ -257,7 +280,7 @@ private fun MailPane(
                             pick(row)
                         })
                     }
-                    val actions = if (selected != null || box.feedTp() == null) emptyList()
+                    val actions = if (selected != null || page.busy || (box != Inbox.SYSTEM && box.feedTp() == null)) emptyList()
                         else listOfNotNull(FeedAction.DELETE, when (row.muted) {
                             true -> FeedAction.UNMUTE
                             false -> FeedAction.MUTE
@@ -287,7 +310,7 @@ private fun MailPane(
         ConfirmWrite(title, text, "确定", { asking = null }, {
             accounts.scoped(owner) {
                 when (action) {
-                    FeedAction.DELETE -> deleteFeedNotice(it, box, row.id)
+                    FeedAction.DELETE -> if (box == Inbox.SYSTEM) deleteSystem(it, row.id) else deleteFeedNotice(it, box, row.id)
                     FeedAction.MUTE -> setLikeNotice(it, row.id, true)
                     FeedAction.UNMUTE -> setLikeNotice(it, row.id, false)
                 }
@@ -305,6 +328,7 @@ private fun MailPane(
 }
 
 internal class MailList {
+    var ackError by mutableStateOf<String?>(null)
     val scroll = LazyListState()
     var rows by mutableStateOf(emptyList<Notice>())
     var next by mutableStateOf<MailCursor?>(null)

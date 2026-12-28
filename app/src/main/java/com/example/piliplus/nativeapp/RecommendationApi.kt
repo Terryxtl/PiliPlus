@@ -14,24 +14,70 @@ internal enum class RecommendSource(val label: String) {
     }
 }
 
-internal data class FeedReason(val feedback: Boolean, val id: Long, val label: String)
+internal data class FeedReason(val feedback: Boolean, val id: Long, val label: String,
+                               val goto: String = "", val param: Long = 0) {
+    val supported get() = param > 0 && goto in setOf("av", "bangumi")
+}
+
+internal enum class AppFeedRoute(val path: String) {
+    FEED("/x/v2/feed/index"), DISLIKE("/x/feed/dislike"), CANCEL("/x/feed/dislike/cancel")
+}
+
 private const val WEB_FEED = "/x/web-interface/wbi/index/top/feed/rcmd"
 private const val APP_FEED = "https://app.bilibili.com/x/v2/feed/index"
 
-internal fun Bili.recommendVideos(page: Int, source: RecommendSource = RecommendSource.WEB): List<RcmdVideo> {
+private fun feedParams(page: Int, source: RecommendSource): Map<String, Any> {
     require(page >= 1)
     val index = page - 1
-    val response = when (source) {
-        RecommendSource.WEB -> api(WEB_FEED, "fresh_idx" to index, "version" to 1, "homepage_ver" to 1,
+    return when (source) {
+        RecommendSource.WEB -> mapOf("fresh_idx" to index, "version" to 1, "homepage_ver" to 1,
             "brush" to index, "fresh_type" to 4, "ps" to 20, "feed_version" to "V8")
-        RecommendSource.DESKTOP -> api(WEB_FEED, "plat" to 1, "feed_version" to "V1", "ps" to 30,
+        RecommendSource.DESKTOP -> mapOf("plat" to 1, "feed_version" to "V1", "ps" to 30,
             "fresh_idx" to index, "fresh_type" to if (index == 0) 0 else 4, "x_num" to 3, "y_num" to 4,
             "pc_wx_install" to 0, "pc_wx_gm_install" to 0)
-        // Guest GET only. Do not synthesize app credentials, device fingerprints or session headers.
-        RecommendSource.APP -> api(APP_FEED, "idx" to index, "pull" to (index == 0), "column" to 2,
+        RecommendSource.APP -> mapOf("idx" to index, "pull" to (index == 0), "column" to 2,
             "platform" to "android", "mobi_app" to "android_i", "c_locale" to "zh_CN", "s_locale" to "zh_CN",
             "disable_rcmd" to 0, "flush" to 8, "force_host" to 2, "https_url_req" to 1, "recsys_mode" to 0)
     }
+}
+
+internal fun Bili.recommendVideos(page: Int, source: RecommendSource = RecommendSource.WEB): List<RcmdVideo> {
+    val path = if (source == RecommendSource.APP) APP_FEED else WEB_FEED
+    return feedRows(source, api(path, *feedParams(page, source).toList().toTypedArray()))
+}
+
+internal suspend fun Accounts.personalFeed(owner: Active, page: Int, source: RecommendSource): List<RcmdVideo> =
+    cancellableCalls { started ->
+        scoped(owner) { session ->
+            if (!owner.recommendations.value) throw AccountFailure("个性化推荐已关闭")
+            val params = feedParams(page, source)
+            val api = observing(started)
+            val response = if (source == RecommendSource.APP) {
+                api.appFeed(AppFeedRoute.FEED, session, params + mapOf("build" to 8430300, "channel" to "master",
+                    "device" to "phone", "fnval" to 976, "fnver" to 0, "fourk" to 1, "qn" to 32))
+            } else {
+                val query = signedQuery(params, owner.profile.webKey, System.currentTimeMillis() / 1000)
+                api.signedRoot("$WEB_FEED?$query", session)
+            }
+            feedRows(source, response)
+        }
+    }
+
+internal suspend fun Accounts.feedback(owner: Active, reason: FeedReason, undo: Boolean) {
+    require(reason.supported && reason.id > 0)
+    cancellableCalls { started ->
+        scoped(owner) { session ->
+            if (!owner.recommendations.value) throw AccountFailure("个性化推荐已关闭")
+            val route = if (undo) AppFeedRoute.CANCEL else AppFeedRoute.DISLIKE
+            observing(started).appFeed(route, session, mapOf("goto" to reason.goto, "id" to reason.param,
+                (if (reason.feedback) "feedback_id" else "reason_id") to reason.id,
+                "build" to 1, "mobi_app" to "android"))
+            Unit
+        }
+    }
+}
+
+private fun feedRows(source: RecommendSource, response: JSONObject): List<RcmdVideo> {
     val data = response.getJSONObject("data")
     if (source == RecommendSource.APP) return parseAppFeed(data)
     data.getJSONArray("item")
@@ -74,5 +120,7 @@ internal fun parseAppFeed(data: JSONObject): List<RcmdVideo> = data.getJSONArray
         args.str("up_name").ifBlank { row.obj("desc_button").str("text") },
         args.str("up_id"), if (views >= 0) "$views 播放" else "")
     RcmdVideo(entry, aid, player.optLong("duration").coerceAtLeast(0), views, likes,
-        reason == "已关注" || reason == "新关注", args.str("tname"), row.feedReasons())
+        reason == "已关注" || reason == "新关注", args.str("tname"), row.feedReasons().map {
+            it.copy(goto = row.str("goto"), param = row.str("param").positiveId() ?: 0)
+        })
 }.distinctBy { it.entry.id }

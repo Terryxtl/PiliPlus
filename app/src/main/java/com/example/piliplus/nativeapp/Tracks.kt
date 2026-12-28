@@ -1,11 +1,33 @@
 package com.example.piliplus.nativeapp
 
+import android.media.MediaCodecList
 import java.io.IOException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import kotlin.math.roundToLong
 
-data class Representation(val id: Int, val url: String, val bandwidth: Int) {
+enum class VideoCodec(val mime: String) {
+    AVC("video/avc"), HEVC("video/hevc"), AV1("video/av01");
+
+    companion object {
+        fun from(tag: String): VideoCodec? = when (tag.substringBefore('.').lowercase()) {
+            "avc1", "avc3" -> AVC
+            "hev1", "hvc1" -> HEVC
+            "av01" -> AV1
+            else -> null
+        }
+    }
+}
+
+// Query regular (non-secure) decoders on the stream-loading IO thread. Some devices
+// cannot enumerate codecs. Preserve baseline H.264 support in that case.
+internal fun playbackCodecs(): Set<VideoCodec> = runCatching {
+    val types = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filterNot { it.isEncoder }
+        .flatMap { it.supportedTypes.toList() }.map { it.lowercase() }
+    VideoCodec.entries.filter { it.mime in types }.toSet()
+}.getOrNull().orEmpty().ifEmpty { setOf(VideoCodec.AVC) }
+
+data class Representation(val id: Int, val url: String, val bandwidth: Int, val codec: VideoCodec? = null) {
     val label get() = when (id) {
         30216 -> "64K"
         30232 -> "132K"
@@ -19,9 +41,13 @@ data class Stream(
     val options: List<Int>, val videoTracks: List<Representation> = emptyList(),
     val audioTracks: List<Representation> = emptyList(), val lengths: List<Long> = emptyList()
 ) {
-    fun select(q: Int, audioIndex: Int): Stream {
+    val videoCodec get() = videoTracks.firstOrNull { it.id == quality && it.url == urls.firstOrNull() }?.codec
+
+    @JvmOverloads
+    fun select(q: Int, audioIndex: Int, preferred: VideoCodec? = videoCodec): Stream {
         if (videoTracks.isEmpty()) return this
-        val video = videoTracks.first { it.id == q }
+        val video = videoTracks.firstOrNull { it.id == q && it.codec == preferred }
+            ?: videoTracks.firstOrNull { it.id == q } ?: return this
         return copy(urls = listOf(video.url), audio = audioTracks.getOrNull(audioIndex)?.url, quality = q)
     }
 }
@@ -34,28 +60,35 @@ fun JSONObject.requirePublic() {
     if (restricted()) throw IOException("服务要求授权或受保护播放，无法公开播放")
 }
 
-fun JSONObject.playable(quality: Int): Stream {
-    requirePublic()
+@JvmOverloads
+fun JSONObject.playable(quality: Int, supported: Set<VideoCodec> = playbackCodecs(),
+                        allowed: (String) -> Boolean = { true }): Stream {
+    checkAccess()
     val dash = obj("dash")
-    dash.requirePublic()
-    val unavailable = list("support_formats").filter { it.restricted() }.map { it.optInt("quality") }
-    fun JSONObject.track(): Representation? {
+    dash.checkAccess()
+    val unavailable = list("support_formats").filterNot { it.canWatch() }.map { it.optInt("quality") }
+    fun JSONObject.track(codec: VideoCodec? = null): Representation? {
         val url = str("baseUrl").ifEmpty { str("base_url") }.https()
-        if (restricted() || url.toHttpUrlOrNull() == null) return null
-        return Representation(optInt("id"), url, optInt("bandwidth"))
+        if (!canWatch() || url.toHttpUrlOrNull() == null || !allowed(url)) return null
+        return Representation(optInt("id"), url, optInt("bandwidth"), codec)
     }
-    val videos = dash.list("video").filter { it.str("codecs").startsWith("avc") }
-        .mapNotNull { it.track() }.filter { it.id > 0 && it.id !in unavailable }.distinctBy { it.id }.sortedBy { it.id }
+    val videos = dash.list("video").mapNotNull { item ->
+        val codec = VideoCodec.from(item.str("codecs")) ?: return@mapNotNull null
+        if (codec in supported) item.track(codec) else null
+    }.filter { it.id > 0 && it.id !in unavailable }.distinctBy { it.id to it.codec }
+        .sortedWith(compareBy({ it.id }, { it.codec }))
     if (videos.isNotEmpty()) {
         val audio = dash.list("audio").filter { it.str("codecs").let { c -> c.isBlank() || c.startsWith("mp4a") } }
-            .mapNotNull { it.track() }.filter { it.id in listOf(0, 30216, 30232, 30280) }.sortedByDescending { it.bandwidth }
-        val chosen = videos.lastOrNull { it.id <= quality } ?: videos.first()
-        return Stream(listOf(chosen.url), audio.firstOrNull()?.url, chosen.id, videos.map { it.id }, videos, audio)
+            .mapNotNull { it.track() }.filter { it.id in listOf(0, 30216, 30232, 30280) }.sortedByDescending { it.bandwidth }.distinctBy { it.id }
+        val options = videos.map { it.id }.distinct()
+        val q = options.lastOrNull { it <= quality } ?: options.first()
+        val chosen = videos.first { it.id == q }
+        return Stream(listOf(chosen.url), audio.firstOrNull()?.url, chosen.id, options, videos, audio)
     }
     val segments = list("durl")
-    val urls = segments.map { it.requirePublic(); it.str("url").https() }
+    val urls = segments.map { it.checkAccess(); it.str("url").https() }
     val times = segments.map { it.optLong("length") }
-    if (urls.isEmpty() || urls.any { it.toHttpUrlOrNull() == null } || optInt("quality") in unavailable ||
+    if (urls.isEmpty() || urls.any { it.toHttpUrlOrNull() == null || !allowed(it) } || optInt("quality") in unavailable ||
         (urls.size > 1 && times.any { it <= 0 })) throw IOException("服务未提供可播放的公开视频流")
     return Stream(urls, null, optInt("quality"), emptyList(), lengths = times)
 }

@@ -219,7 +219,7 @@ internal fun SpaceShopTab(mid: Long, open: Open) {
                 Text("商品橱窗需要登录后查看，也可以在浏览器中查看空间。", Modifier.padding(top = 8.dp),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center)
-                TextButton({ open("https://space.bilibili.com/$mid") }, Modifier.padding(top = 8.dp)) { Text("在浏览器打开空间") }
+                TextButton({ app.external("https://space.bilibili.com/$mid") }, Modifier.padding(top = 8.dp)) { Text("在浏览器打开空间") }
             }
         }
         return
@@ -228,6 +228,7 @@ internal fun SpaceShopTab(mid: Long, open: Open) {
     key(mid, active, refresh) {
         var items by remember { mutableStateOf(emptyList<ShopItem>()) }
         var cursor by remember { mutableLongStateOf(0L) }
+        val visited = remember { mutableSetOf<Long>() }
         var next by remember { mutableStateOf<Long?>(null) }
         var more by remember { mutableStateOf("" to "") }
         var attempt by remember { mutableIntStateOf(0) }
@@ -239,13 +240,19 @@ internal fun SpaceShopTab(mid: Long, open: Open) {
             try {
                 val page = withContext(Dispatchers.IO) { app.accounts.scoped(active) { spaceShop(it, mid, cursor) } }
                 val merged = (items + page.items).distinctBy { it.id }
-                next = page.next.takeIf { merged.size > items.size }
+                visited.add(cursor)
+                next = page.next?.takeIf { it !in visited && merged.size > items.size }
                 items = merged
                 if (page.moreText.isNotEmpty()) more = page.moreText to page.moreRoute
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.readable()
+                if (e.isSpacePrivate()) {
+                    items = emptyList()
+                    more = "" to ""
+                    next = null
+                }
+                error = e.spaceMessage()
             }
             loading = false
         }
@@ -259,11 +266,16 @@ internal fun SpaceShopTab(mid: Long, open: Open) {
                     when {
                         failure != null -> Failure(failure) { attempt++ }
                         loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                        snapshot.isEmpty() -> Failure("暂无商品") { refresh++ }
                         following != null -> TextButton({ cursor = following }, Modifier.fillMaxWidth()) { Text("加载更多") }
                         more.first.isNotEmpty() -> FilledTonalButton({ open(more.second) },
                             Modifier.fillMaxWidth().padding(16.dp)) { Text(more.first) }
+                        snapshot.isEmpty() -> Failure("暂无商品") { refresh++ }
                         else -> TextButton({ refresh++ }, Modifier.fillMaxWidth()) { Text("刷新") }
+                    }
+                    if (!loading && (failure != null || snapshot.isEmpty())) {
+                        TextButton({ app.external("https://space.bilibili.com/$mid") }, Modifier.fillMaxWidth()) {
+                            Text("在浏览器打开空间")
+                        }
                     }
                 }
             }
@@ -297,22 +309,35 @@ private fun ShopRow(item: ShopItem, open: Open) {
 
 /** 网页投稿: order, type filters (slist and 课程) and numbered pages, as upstream member_video_web. */
 @Composable
-internal fun SpaceWebVideosTab(mid: Long, open: Open) {
+internal fun SpaceWebVideosTab(mid: Long, open: Open, includeZones: Boolean = false) {
     val api = LocalApp.current.api
     var order by rememberSaveable(mid) { mutableIntStateOf(0) }
-    var tagIndex by rememberSaveable(mid) { mutableIntStateOf(0) }
+    // Save the selected filter by its API identity. A reordered tlist must not change the query.
+    var tid by rememberSaveable(mid) { mutableIntStateOf(0) }
+    var special by rememberSaveable(mid) { mutableStateOf("") }
+    var selectedName by rememberSaveable(mid) { mutableStateOf("") }
+    var selectedCount by rememberSaveable(mid) { mutableIntStateOf(-1) }
     var tags by remember(mid) { mutableStateOf(emptyList<ArchiveTag>()) }
     var allCount by remember(mid) { mutableIntStateOf(-1) }
     Column {
         Choices(ARCHIVE_ORDERS.map { it.second }, order) { order = it }
-        if (tags.isNotEmpty()) Choices(listOf("全部类型" + (if (allCount >= 0) " $allCount" else "")) + tags.map { it.label },
-            tagIndex) { tagIndex = it }
-        val tag = tags.getOrNull(tagIndex - 1)
+        val tag = if (tid == 0 && special.isEmpty()) null else ArchiveTag(tid, special, selectedName, selectedCount)
+        val filters = if (tag != null && tags.none { it.tid == tid && it.special == special }) tags + tag else tags
+        if (filters.isNotEmpty()) {
+            val index = filters.indexOfFirst { it.tid == tid && it.special == special } + 1
+            Choices(listOf(if (allCount < 0) "全部类型" else "全部类型 $allCount") + filters.map { it.label }, index) {
+                val picked = filters.getOrNull(it - 1)
+                tid = picked?.tid ?: 0
+                special = picked?.special.orEmpty()
+                selectedName = picked?.name.orEmpty()
+                selectedCount = picked?.count ?: -1
+            }
+        }
         val sort = ARCHIVE_ORDERS[order].first
-        PagedGrid(listOf("webVideos", mid, sort, tag), open, "暂无公开投稿") { page ->
-            val result = api.guest { spaceArchive(mid, page, sort, tag) }
+        PagedGrid(listOf("webVideos", mid, sort, tid, special), open, "暂无公开投稿") { page ->
+            val result = api.guest { spaceArchive(mid, page, sort, tag, includeZones) }
             if (tag == null) {
-                if (result.tags.isNotEmpty()) tags = result.tags
+                if (result.tags.isNotEmpty() || page == 1) tags = result.tags
                 if (result.total >= 0) allCount = result.total
             }
             GridPage(result.items, result.total)
@@ -349,10 +374,10 @@ private fun PagedGrid(id: Any, open: Open, empty: String, fetch: suspend (Int) -
     val cell: Dp = feedCell(rememberWindowLayout())
     var refresh by remember { mutableIntStateOf(0) }
     key(id, refresh) {
-        var page by remember { mutableIntStateOf(1) }
+        var page by rememberSaveable { mutableIntStateOf(1) }
         var attempt by remember { mutableIntStateOf(0) }
         var result by remember { mutableStateOf<GridPage?>(null) }
-        var total by remember { mutableIntStateOf(-1) }
+        var total by rememberSaveable { mutableIntStateOf(-1) }
         var error by remember { mutableStateOf<String?>(null) }
         var jump by remember { mutableStateOf(false) }
         LaunchedEffect(page, attempt) {
@@ -365,7 +390,7 @@ private fun PagedGrid(id: Any, open: Open, empty: String, fetch: suspend (Int) -
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.readable()
+                error = e.spaceMessage()
             }
         }
         val current = result
@@ -375,11 +400,11 @@ private fun PagedGrid(id: Any, open: Open, empty: String, fetch: suspend (Int) -
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (total >= 0) "共 $total 视频" else "", Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton({ page-- }, enabled = page > 1) { Text("上一页") }
+                TextButton({ if (page > 1) page-- }, enabled = page > 1) { Text("上一页") }
                 TextButton({ jump = true }, enabled = total > EXTRAS_PAGE_SIZE) {
                     Text(if (total >= 0) "$page / $pages" else "第 $page 页")
                 }
-                TextButton({ page++ }, enabled = canNext) { Text("下一页") }
+                TextButton({ page++ }, enabled = current != null && canNext) { Text("下一页") }
             }
             val failure = error
             when {
@@ -438,7 +463,7 @@ private fun <T> ExtrasPaged(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.readable()
+                error = e.spaceMessage()
             }
             loading = false
         }

@@ -19,10 +19,12 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 // Deliberately not a data class. Never put this in saved state, an Intent or a log.
-class Session(val mid: Long, private val sess: String, val csrf: String, private val checksum: String = "") {
+class Session(val mid: Long, private val sess: String, val csrf: String, private val checksum: String = "",
+              internal val accessKey: String = "", private val expires: Long = 0) {
     init {
         require(mid > 0 && sess.length in 1..4096 && csrf.length in 1..128)
-        require(listOf(sess, csrf, checksum).all { token ->
+        require(checksum.length <= 128 && accessKey.length <= 512 && expires >= 0)
+        require(listOf(sess, csrf, checksum, accessKey).all { token ->
             token.all { it.code in 33..126 && it !in ";,\"\\" }
         })
     }
@@ -30,13 +32,18 @@ class Session(val mid: Long, private val sess: String, val csrf: String, private
     fun cookie() = "SESSDATA=$sess; bili_jct=$csrf; DedeUserID=$mid" +
         (if (checksum.isNotBlank()) "; DedeUserID__ckMd5=$checksum" else "")
 
+    internal fun canUseApp(now: Long = System.currentTimeMillis() / 1000) =
+        accessKey.isNotEmpty() && expires > now
+
     fun encode() = JSONObject().put("id", mid).put("s", sess).put("c", csrf).put("m", checksum)
+        .put("access", accessKey).put("until", expires)
         .toString().toByteArray()
 
     companion object {
         fun decode(bytes: ByteArray): Session {
             val fields = JSONObject(String(bytes))
-            return Session(fields.getLong("id"), fields.getString("s"), fields.getString("c"), fields.optString("m"))
+            return Session(fields.getLong("id"), fields.getString("s"), fields.getString("c"), fields.optString("m"),
+                fields.optString("access"), fields.optLong("until"))
         }
     }
 }
@@ -209,6 +216,9 @@ class Active(val profile: Profile, internal val session: Session) {
         setReporting(false)
         return true
     }
+    private val personalized = androidx.compose.runtime.mutableStateOf(false)
+    internal val recommendations: androidx.compose.runtime.State<Boolean> = personalized
+    internal fun personalize(enabled: Boolean) { personalized.value = enabled }
     internal val unread = Unread()
 }
 
@@ -224,6 +234,7 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
     private val stored = MutableStateFlow(Roster())
     val roster: StateFlow<Roster> = stored
     private var generation = 0L
+    private val requests = mutableSetOf<okhttp3.Call>()
 
     @Synchronized
     fun ticket() = ++generation
@@ -235,8 +246,13 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
 
     private fun change(identity: Identity) {
         generation++
-        (current.value as? Identity.Signed)?.account?.setReporting(false)
+        (current.value as? Identity.Signed)?.account?.apply {
+            setReporting(false)
+            personalize(false)
+        }
         current.value = identity
+        requests.forEach { it.cancel() }
+        requests.clear()
     }
 
     private fun forget(mid: Long, reason: String) {
@@ -274,9 +290,10 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
         }
     }
 
-    fun verify(token: Long, session: Session, persist: Boolean = true): Boolean {
+    fun verify(token: Long, session: Session, persist: Boolean = true,
+               started: (okhttp3.Call) -> Unit = {}): Boolean {
         synchronized(this) { if (token != generation) return false }
-        val profile = api.profile(session)
+        val profile = api.observing(started).profile(session)
         if (session.mid != profile.mid) throw Expired()
         return synchronized(this) {
             if (generation != token) return false
@@ -292,15 +309,15 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
         }
     }
 
-    fun switchTo(token: Long, mid: Long): Boolean {
+    fun switchTo(token: Long, mid: Long, started: (okhttp3.Call) -> Unit = {}): Boolean {
         val session = synchronized(this) {
             if (generation != token || mid !in stored.value.ids) return false
             try { vault.read(mid) } catch (_: Exception) {
-                throw AccountFailure("无法读取此账号，请移除后重新扫码")
+                throw AccountFailure("无法读取此账号，请移除后重新登录")
             }
         }
         try {
-            return verify(token, session, persist = false)
+            return verify(token, session, persist = false, started = started)
         } catch (e: Expired) {
             synchronized(this) { if (generation == token) forget(mid, "登录已过期，请重新登录") }
             throw e
@@ -319,8 +336,17 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
             if ((current.value as? Identity.Signed)?.account !== active) throw Expired()
         }
         validate()
+        // A page may add its own cancellation observer. Keep the account guard as well.
+        val calls = mutableListOf<okhttp3.Call>()
+        val bound = api.guarded(::validate).observing { call ->
+            synchronized(this) {
+                validate()
+                requests.add(call)
+                calls.add(call)
+            }
+        }
         try {
-            val value = api.guarded(::validate).block(active.session)
+            val value = bound.block(active.session)
             validate()
             return value
         } catch (e: Expired) {
@@ -329,6 +355,11 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
                 runCatching { forget(active.profile.mid, "登录已过期，请重新登录") }
             }
             throw e
+        } catch (e: IOException) {
+            validate()
+            throw e
+        } finally {
+            synchronized(this) { calls.forEach { requests.remove(it) } }
         }
     }
 

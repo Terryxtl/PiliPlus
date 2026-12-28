@@ -165,14 +165,15 @@ internal fun pmForm(session: Session, receiver: Long, msgType: Int, content: Str
  * Types: [PM_TEXT], [PM_SHARE], and from the chat page [PM_IMAGE] and [PM_RECALL] (WhisperExtrasApi.kt).
  */
 internal fun AccountApi.sendPrivateMessage(session: Session, key: String, receiver: Long, msgType: Int,
-                                           content: String, devId: String) {
-    require(receiver > 0 && receiver != session.mid)
+                                           content: String, devId: String, group: Boolean = false) {
+    require(receiver > 0 && (group || receiver != session.mid))
     require(msgType == PM_TEXT || msgType == PM_SHARE || msgType == PM_IMAGE || msgType == PM_RECALL)
     require(content.isNotEmpty())
     val seconds = System.currentTimeMillis() / 1000
     val query = contactWbi(mapOf("w_sender_uid" to session.mid, "w_receiver_id" to receiver, "w_dev_id" to devId),
         key, seconds)
-    signed("/web_im/v1/web_im/send_msg", session, query, pmForm(session, receiver, msgType, content, devId, seconds),
+    signed("/web_im/v1/web_im/send_msg", session, query, pmForm(session, receiver, msgType, content, devId, seconds) +
+        ("msg[receiver_type]" to if (group) 2 else 1),
         host = CONTACT_VC)
 }
 

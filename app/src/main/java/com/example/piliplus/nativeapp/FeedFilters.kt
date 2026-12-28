@@ -124,13 +124,16 @@ internal fun DynamicAuthorMenu(mid: String, name: String, hidden: () -> Unit) {
     }
 }
 
-internal fun blockUploaderAction(app: PiliApp) =
+internal fun PiliApp.feedbackPrefs(owner: Active?) = if (owner == null) prefs else
+    getSharedPreferences("feedback_" + owner.profile.mid, android.content.Context.MODE_PRIVATE)
+
+internal fun blockUploaderAction(app: PiliApp, owner: Active?) =
     CoverAction({ entry ->
         if (entry.mid.toLongOrNull()?.let { it > 0 } == true && entry.by.isNotBlank()) "屏蔽：${entry.by}" else null
     }) { entry ->
         val mid = entry.mid.toLongOrNull() ?: 0L
         if (mid > 0) {
-            RcmdRules.blockUp(app.prefs, BlockedUp(mid, entry.by))
+            RcmdRules.blockUp(app.feedbackPrefs(owner), BlockedUp(mid, entry.by))
             app.note("已屏蔽 ${entry.by}，可在推荐与动态过滤中解除")
         }
         val hidden: (Entry) -> Boolean = { mid > 0 && it.mid == entry.mid }
@@ -142,12 +145,14 @@ internal fun blockUploaderAction(app: PiliApp) =
  * (the service returns a fresh batch each time), at most three times, as upstream keeps loading.
  */
 internal suspend fun filteredRecommend(app: PiliApp, page: Int, source: RecommendSource,
-                                       reasons: MutableMap<String, List<FeedReason>>): List<Entry> {
+                                       reasons: MutableMap<String, List<FeedReason>>, owner: Active?,
+                                       personalized: Boolean): List<Entry> {
     repeat(3) {
-        val batch = app.api.guest { recommendVideos(page, source) }
+        val batch = if (owner != null && personalized) app.accounts.personalFeed(owner, page, source)
+            else app.api.guest { recommendVideos(page, source) }
         if (batch.isEmpty()) return emptyList()
         // Apply hides made during pagination to the incoming page too.
-        val rules = withContext(Dispatchers.IO) { RcmdRules.read(app.prefs) }
+        val rules = withContext(Dispatchers.IO) { RcmdRules.read(app.prefs, app.feedbackPrefs(owner)) }
         val kept = batch.filterNot(rules::blocks)
         if (kept.isNotEmpty()) return kept.map { card ->
             if (page == 1) reasons[card.entry.id] = card.reasons
@@ -164,6 +169,7 @@ internal suspend fun filteredRecommend(app: PiliApp, page: Int, source: Recommen
 internal fun FeedSettingsPage(open: Open, back: () -> Unit) {
     val app = LocalApp.current
     val prefs = app.prefs
+    val local = app.feedbackPrefs(signedIn())
     var revision by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         Heading("推荐与动态过滤", back)
@@ -187,7 +193,7 @@ internal fun FeedSettingsPage(open: Open, back: () -> Unit) {
                         PrefSwitch("已关注UP豁免推荐过滤", "推荐中已关注用户发布的内容不会被过滤",
                             PREF_RCMD_EXEMPT_FOLLOWED, true)
                     }
-                    val ups = RcmdRules.blockedUps(prefs)
+                    val ups = RcmdRules.blockedUps(local)
                     item {
                         ListItem({ Text("屏蔽的UP主") }, supportingContent = {
                             Text(if (ups.isEmpty()) "在推荐视频的“更多操作”里选择“屏蔽”添加" else "共 ${ups.size} 位，用于推荐、热门和分区投稿榜")
@@ -200,17 +206,17 @@ internal fun FeedSettingsPage(open: Open, back: () -> Unit) {
                             supportingContent = { Text("UID ${up.mid}") },
                             trailingContent = {
                                 TextButton({
-                                    RcmdRules.unblockUp(prefs, up.mid)
+                                    RcmdRules.unblockUp(local, up.mid)
                                     revision++
                                 }) { Text("解除") }
                             })
                     }
-                    val disliked = prefs.getStringSet(PREF_RCMD_DISLIKED, emptySet()).orEmpty().size
+                    val disliked = local.getStringSet(PREF_RCMD_DISLIKED, emptySet()).orEmpty().size
                     item {
                         ListItem({ Text("不感兴趣的视频") }, supportingContent = { Text("已隐藏 $disliked 个") },
                             trailingContent = {
                                 if (disliked > 0) TextButton({
-                                    RcmdRules.clearDisliked(prefs)
+                                    RcmdRules.clearDisliked(local)
                                     revision++
                                 }) { Text("清空") }
                             })

@@ -37,7 +37,8 @@ data class SpaceCollection(
 data class SpaceCollections(val items: List<SpaceCollection>, val more: Boolean)
 
 /** A public favourite folder. */
-data class SpaceFolder(val id: Long, val title: String, val cover: String = "", val count: Int = 0, val intro: String = "")
+data class SpaceFolder(val id: Long, val title: String, val cover: String = "", val count: Int = 0, val intro: String = "",
+                       val season: Boolean = false)
 
 data class SpaceFolders(val items: List<SpaceFolder>, val more: Boolean)
 
@@ -100,7 +101,8 @@ private fun JSONObject.vipLabel(): String {
 }
 
 internal fun parseSpaceCard(mid: String, data: JSONObject): SpaceCard {
-    val card = data.obj("card")
+    val card = data.getJSONObject("card")
+    require(!card.has("mid") || card.str("mid") == mid)
     val name = card.str("name").ifBlank { "UID $mid" }
     return SpaceCard(mid, name, card.str("face").https(), card.str("sign").trim(),
         card.obj("level_info").optInt("current_level", -1),
@@ -141,12 +143,15 @@ internal fun parseSpaceCollections(lists: JSONObject, page: Int, size: Int): Spa
 
 internal fun parseSpaceFolders(data: JSONObject): SpaceFolders {
     // attr bit 0 marks a private folder (upstream FavUtils.isPublicFav).
-    val items = data.list("list").filter { (it.optInt("attr") and 1) == 0 }.mapNotNull {
+    val raw = data.list("list")
+    val items = raw.filter {
+        (it.optInt("attr") and 1) == 0 && it.optInt("state") != 1 && it.optInt("type") in listOf(0, 11, 21)
+    }.mapNotNull {
         val id = it.optLong("id")
         if (id <= 0) null else SpaceFolder(id, it.str("title").clean().ifBlank { "收藏夹" },
-            it.str("cover").https(), it.optInt("media_count"), it.str("intro").trim())
+            it.str("cover").https(), it.optInt("media_count"), it.str("intro").trim(), it.optInt("type") == 21)
     }
-    return SpaceFolders(items, data.optBoolean("has_more"))
+    return SpaceFolders(items, data.optBoolean("has_more") && raw.isNotEmpty())
 }
 
 internal fun Bili.spaceCard(mid: String): SpaceCard {
@@ -187,16 +192,13 @@ internal fun Bili.spaceCollectionVideos(mid: String, collection: SpaceCollection
 
 internal fun Bili.spaceFolders(mid: String, page: Int): SpaceFolders {
     validMid(mid)
-    return parseSpaceFolders(api("/x/v3/fav/folder/created/list", "up_mid" to mid, "pn" to page, "ps" to 20).obj("data"))
+    require(page > 0)
+    return parseSpaceFolders(api("/x/v3/fav/folder/created/list", "up_mid" to mid, "pn" to page, "ps" to 20).getJSONObject("data"))
 }
 
 /** Videos in a public folder; other media types (audio, courses) and removed videos are left out. */
 internal fun Bili.spaceFolderVideos(folder: Long, page: Int): List<Entry> {
-    require(folder > 0)
-    return api("/x/v3/fav/resource/list", "media_id" to folder, "pn" to page, "ps" to 20, "keyword" to "",
-        "order" to "mtime", "type" to 0, "tid" to 0, "platform" to "web")
-        .obj("data").list("medias").filter { it.optInt("type", 2) == 2 && it.optInt("attr") !in setOf(1, 9) }
-        .mapNotNull { it.spaceVideo() }
+    return spaceMedia(folder, false, page).items
 }
 
 // G5: 专栏、图文、投币与点赞视频、追番追剧、空间搜索. Upstream reads 专栏, 投币, 点赞 and 追番 from App
@@ -226,13 +228,11 @@ internal fun spaceDynamicRoute(id: String): String? =
 
 internal fun aidToBvid(aid: Long): String = requireNotNull(dynamicAvToBv(aid))
 
-private fun privateList(error: IOException) = error.message?.startsWith("接口 $SPACE_PRIVATE_CODE ") == true
-
 /** Runs [load]; the privacy code becomes an empty hidden page instead of an error. */
 private inline fun orHidden(load: () -> SpacePage): SpacePage = try {
     load()
 } catch (e: IOException) {
-    if (privateList(e)) SpacePage(emptyList(), false, hidden = true) else throw e
+    if (e.isSpacePrivate()) SpacePage(emptyList(), false, hidden = true) else throw e
 }
 
 private fun pageMore(count: Int, page: Int, size: Int, items: List<Entry>) =
@@ -336,7 +336,7 @@ internal fun JSONObject.spaceDynamic(mid: String = ""): Entry? {
 internal fun parseSpaceDynamics(data: JSONObject, mid: String = ""): SpacePage {
     val items = data.list("items").mapNotNull { it.spaceDynamic(mid) }
     val next = data.str("offset")
-    return SpacePage(items, data.optBoolean("has_more") && items.isNotEmpty(), next = next)
+    return SpacePage(items, data.optBoolean("has_more") && items.isNotEmpty() && next.isNotEmpty() && next != "-1", next = next)
 }
 
 /** 专栏: /x/space/wbi/article (web counterpart of upstream App /x/v2/space/article). */
@@ -417,7 +417,8 @@ internal fun parseSpaceHome(data: JSONObject, mid: String): SpaceHome {
         if (items.isEmpty()) return null
         return SpaceHomeSection(key, title, block.optInt("count", items.size).coerceAtLeast(items.size), items)
     }
-    val folder: (JSONObject) -> Entry? = { item ->
+    val folder: (JSONObject) -> Entry? = folder@{ item ->
+        if ((item.optInt("attr") and 1) != 0 || item.optInt("state") == 1) return@folder null
         val id = item.number("media_id").takeIf { it > 0 } ?: item.number("id").takeIf { it > 0 }
         id?.let {
             Entry("folder:$it", item.str("title").clean().ifBlank { "收藏夹" }, item.str("cover").https(),

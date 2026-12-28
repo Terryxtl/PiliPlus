@@ -186,7 +186,8 @@ internal fun uploadDynamicPicture(client: OkHttpClient, session: Session, bytes:
     val request = Request.Builder().url("https://api.bilibili.com/x/dynamic/feed/draw/upload_bfs")
         .header("Cookie", session.cookie()).header("Referer", REFERER).header("User-Agent", AGENT)
         .header("Cache-Control", "no-store").post(body).build()
-    client.newCall(request).execute().use { response ->
+    client.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        .cookieJar(okhttp3.CookieJar.NO_COOKIES).build().newCall(request).execute().use { response ->
         if (!response.isSuccessful) throw AccountFailure("服务返回 HTTP ${response.code}")
         val root = JSONObject(response.body?.string() ?: throw AccountFailure("服务响应为空"))
         when (val code = root.optInt("code", -1)) {
@@ -288,7 +289,7 @@ internal fun AccountApi.saveVote(session: Session, draft: DynVoteDraft, nowMilli
     require(draft.id == null || draft.id > 0)
     val data = signedJson(if (draft.id == null) "/x/vote/create" else "/x/vote/update", session,
         dynVoteBody(draft, session.mid, nowMillis))
-    return data.optLong("vote_id").takeIf { it > 0 } ?: draft.id ?: throw IOException("服务未返回投票编号")
+    return data.socialId("vote_id").takeIf { it > 0 } ?: draft.id ?: throw IOException("服务未返回投票编号")
 }
 
 // ---- 直播预约 (lib/pages/dynamics_create_reserve) ----
@@ -354,12 +355,15 @@ internal fun Bili.repostSource(id: String): DynRepostSource {
 internal sealed interface DynCreateRoute {
     /** "dynamicCreate", or "dynamicCreate:topic:<id>[:<name>]" to start with a topic. */
     data class Create(val topicId: Long? = null, val topicName: String? = null) : DynCreateRoute
+    data class Edit(val id: String) : DynCreateRoute
     /** "dynamicRepost:<dynamicId>". */
     data class Repost(val id: String) : DynCreateRoute
 }
 
 internal fun dynCreateRoute(route: String): DynCreateRoute? = when {
     route == "dynamicCreate" -> DynCreateRoute.Create()
+    route.startsWith("dynamicCreate:edit:") -> route.removePrefix("dynamicCreate:edit:")
+        .takeIf(::validDynamicId)?.let { DynCreateRoute.Edit(it) }
     route.startsWith("dynamicCreate:topic:") -> {
         val rest = route.removePrefix("dynamicCreate:topic:")
         rest.substringBefore(':').toLongOrNull()?.takeIf { it > 0 }?.let { id ->

@@ -36,7 +36,18 @@ class AccountApi private constructor(private val client: OkHttpClient, private v
         .callTimeout(16, TimeUnit.SECONDS).build(), {})
 
     internal fun guarded(validate: () -> Unit) = AccountApi(client, validate, onCall)
-    internal fun observing(started: (okhttp3.Call) -> Unit) = AccountApi(client, validate, started)
+    internal fun observing(started: (okhttp3.Call) -> Unit) = AccountApi(client, validate) { call ->
+        onCall(call)
+        started(call)
+    }
+
+    internal fun inboxAudio(session: Session, rpc: InboxAudioRpc, payload: ByteArray): ImFields {
+        validate()
+        val call = client.newCall(rpc.request(session, payload))
+        onCall(call)
+        validate()
+        return call.imReply().also { validate() }
+    }
 
     private fun send(
         path: String,
@@ -74,9 +85,20 @@ class AccountApi private constructor(private val client: OkHttpClient, private v
         path: String, session: Session, body: JSONObject, query: Map<String, Any> = emptyMap(), host: String? = null
     ): JSONObject = exchange(path, session, query + ("csrf" to session.csrf), null, null, host, body).obj("data")
 
+    internal fun passport(route: PassportRoute, fields: Map<String, Any>? = null): JSONObject {
+        require((fields == null) == (route == PassportRoute.KEY))
+        return exchange(route.path, null, emptyMap(), fields, null, PASSPORT, login = true).getJSONObject("data")
+    }
+
+    internal fun appFeed(route: AppFeedRoute, session: Session, params: Map<String, Any>): JSONObject {
+        if (!session.canUseApp()) throw AccountFailure("App 授权无效，请重新登录")
+        val query = shopSignedQuery(params + ("access_key" to session.accessKey), System.currentTimeMillis() / 1000)
+        return exchange(route.path, null, query, null, null, "https://app.bilibili.com")
+    }
+
     private fun exchange(
         path: String, session: Session?, query: Map<String, Any>, form: Map<String, Any>?,
-        onCookies: ((List<Cookie>) -> Unit)?, hostOverride: String? = null, json: JSONObject? = null
+        onCookies: ((List<Cookie>) -> Unit)?, hostOverride: String? = null, json: JSONObject? = null, login: Boolean = false
     ): JSONObject {
         val host = hostOverride ?: when {
             path.startsWith("/session_svr/") || path.startsWith("/svr_sync/") -> "https://api.vc.bilibili.com"
@@ -91,10 +113,10 @@ class AccountApi private constructor(private val client: OkHttpClient, private v
             .header("User-Agent", AGENT).header("Cache-Control", "no-store")
         if (session != null) builder.header("Cookie", session.cookie())
         if (form != null) {
-            requireNotNull(session)
+            check(session != null || login)
             builder.post(FormBody.Builder().apply {
                 form.forEach { (name, value) -> add(name, value.toString()) }
-                add(if (host == PASSPORT) "biliCSRF" else "csrf", session.csrf)
+                if (session != null) add(if (host == PASSPORT) "biliCSRF" else "csrf", session.csrf)
             }.build())
         }
         if (json != null) {
@@ -105,9 +127,11 @@ class AccountApi private constructor(private val client: OkHttpClient, private v
         client.newCall(builder.build()).also(onCall).execute().use { response ->
             if (!response.isSuccessful) throw AccountFailure("服务返回 HTTP ${response.code}")
             val root = JSONObject(response.body?.string() ?: throw AccountFailure("服务响应为空"))
+            if (login) checkPassportResponse(root)
             when (val code = root.getInt("code")) {
                 0 -> Unit
-                -101, -111 -> throw Expired()
+                -101, -111 -> if (host == "https://app.bilibili.com")
+                    throw AccountFailure("App 授权已失效，请重新登录") else throw Expired()
                 -352, -412, -403 -> throw AccountFailure("服务要求额外验证，请在官方客户端处理后重试")
                 else -> throw AccountFailure("请求未完成（$code）")
             }

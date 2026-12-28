@@ -2,6 +2,7 @@ package com.example.piliplus.nativeapp
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -21,18 +22,28 @@ fun EditProfilePage(open: Open, back: () -> Unit) {
     val app = LocalApp.current
     val active = signedIn()
     Column(Modifier.fillMaxSize()) {
-        Heading("账号资料", back)
+        var refresh by remember { mutableIntStateOf(0) }
+        var draft by remember(active) { mutableStateOf<SpaceField?>(null) }
+        val fieldToEdit = draft
+        val leave: () -> Unit = { if (fieldToEdit != null) draft = null else back() }
+        BackHandler(fieldToEdit != null, leave)
+        Heading(fieldToEdit?.let { "修改${it.title}" } ?: "账号资料", leave) {
+            if (active != null && fieldToEdit == null) TextButton({ refresh++ }) { Text("刷新资料") }
+        }
         if (active == null) Text("请先登录", Modifier.padding(20.dp))
-        else Load(active, { app.accounts.scoped(active) { myAccount(it) } }) { loaded ->
+        else Load(active to refresh, { app.accounts.scoped(active) { myAccount(it) } }) { loaded ->
             var account by remember(loaded) { mutableStateOf(loaded) }
             var editing by remember { mutableStateOf(false) }
+            if (fieldToEdit != null) {
+                ContentWidth { SpaceProfileDraft(fieldToEdit, account, open, leave) }
+                return@Load
+            }
             ContentWidth { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                val web = "https://account.bilibili.com/account/home"
                 ProfileRow("头像", "在网页修改") { open("https://account.bilibili.com/account/face/upload") }
                 HorizontalDivider()
-                ProfileRow("昵称", account.name, "在网页修改") { open(web) }
-                ProfileRow("性别", account.sex.ifEmpty { "未设置" }, "在网页修改") { open(web) }
-                ProfileRow("出生年月", account.birthday.ifEmpty { "未设置" }, "在网页修改") { open(web) }
+                SpaceField.entries.forEach { field ->
+                    ProfileRow(field.title, field.value(account).ifEmpty { "未设置" }, "预览修改") { draft = field }
+                }
                 ProfileRow("个性签名", account.sign.ifEmpty { "这个人很神秘，什么都没有写" }, "修改") { editing = true }
                 HorizontalDivider()
                 ProfileRow("头像挂件", "前往") { open("https://www.bilibili.com/h5/mall/pendant/home") }

@@ -97,6 +97,11 @@ internal fun WhisperSettingsPage(open: Open, back: () -> Unit) {
     val accounts = LocalApp.current.accounts
     val active = signedIn()
     var refresh by remember { mutableIntStateOf(0) }
+    var keywords by remember(active) { mutableStateOf(false) }
+    if (active != null && keywords) {
+        key(active) { WhisperKeywords(active) { keywords = false } }
+        return
+    }
     Column {
         Heading("消息设置", back) {
             if (active != null) IconButton({ refresh++ }) { Icon(Icons.Default.Refresh, "刷新") }
@@ -127,7 +132,7 @@ internal fun WhisperSettingsPage(open: Open, back: () -> Unit) {
                 WhisperLink(kind.title, "查看被折叠的会话") { open(kind.route) }
             }
             WhisperLink("黑名单管理", "拉黑的用户无法给你发私信") { open("blacklist") }
-            WhisperLink("消息屏蔽词", "需要客户端登录才能读取和修改，暂不支持", null)
+            WhisperLink("消息屏蔽词", "管理账号屏蔽词和本机过滤规则") { keywords = true }
             WhisperLink("回复、@ 与点赞提醒", "在网页版消息设置中修改") { open("https://message.bilibili.com/#/config") }
         } }
     }
@@ -218,7 +223,7 @@ internal class WhisperPage<T, C> {
 
 /** Loads [page] through [load]; rows are de-duplicated by [id] and a repeated cursor ends paging. */
 internal fun <T, C> CoroutineScope.whisperFetch(
-    page: WhisperPage<T, C>, reset: Boolean, id: (T) -> Any, load: (C?) -> Pair<List<T>, C?>,
+    page: WhisperPage<T, C>, reset: Boolean, id: (T) -> Any, load: suspend (C?) -> Pair<List<T>, C?>,
 ) {
     if (page.busy) return
     page.busy = true
@@ -275,7 +280,8 @@ internal fun WhisperFoldedPage(route: String, open: Open, back: () -> Unit) {
 
 @Composable
 private fun WhisperFolded(active: Active, kind: WhisperFoldedKind, open: Open, back: () -> Unit) {
-    val accounts = LocalApp.current.accounts
+    val app = LocalApp.current
+    val accounts = app.accounts
     val layout = rememberWindowLayout()
     val scope = rememberCoroutineScope()
     val page = remember { WhisperPage<WhisperThread, Long>() }
@@ -286,27 +292,30 @@ private fun WhisperFolded(active: Active, kind: WhisperFoldedKind, open: Open, b
     val leave: () -> Unit = { if (current != null && !split) chosen = null else back() }
     BackHandler(current != null && !split, leave)
     fun fetch(reset: Boolean) = scope.whisperFetch(page, reset, { it.group to it.talker }) { cursor ->
-        val result = accounts.scoped(active) { whisperFolded(it, active.profile.webKey, kind, cursor) }
-        result.rows to result.next
+        val result = accounts.inboxRequest(active) { whisperFolded(it, active.profile.webKey, kind, cursor) }
+        result.rows.maskPreviews(app.localWhisperRules(active.profile.mid).words) to result.next
     }
     LaunchedEffect(page) { if (!page.loaded && !page.busy) fetch(true) }
     val pick: (WhisperThread) -> Unit = { chosen = it }
+    val read: () -> Unit = {
+        page.rows = page.rows.map { if (it.talker == current?.talker && it.group == current.group) it.copy(unread = 0) else it }
+    }
     if (!split) {
         if (current == null) ContentWidth { WhisperThreadList(kind, page, ::fetch, pick, null, back) }
-        else key(current.talker) { WhisperConversation(active, current.talker, current.name, open, leave) }
+        else key(current.talker, current.group) { WhisperConversation(active, current.talker, current.name, open, leave, group = current.group, read = read) }
     } else TwoPane(layout, primaryWeight = .42f, primary = { pane ->
-        WhisperThreadList(kind, page, ::fetch, pick, current?.talker, back, pane)
+        WhisperThreadList(kind, page, ::fetch, pick, current, back, pane)
     }, secondary = { pane ->
         if (current == null) Box(pane, contentAlignment = Alignment.Center) {
             Text("选择一个会话查看", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else key(current.talker) { WhisperConversation(active, current.talker, current.name, open, null, pane) }
+        } else key(current.talker, current.group) { WhisperConversation(active, current.talker, current.name, open, null, pane, current.group, read = read) }
     })
 }
 
 @Composable
 private fun WhisperThreadList(
     kind: WhisperFoldedKind, page: WhisperPage<WhisperThread, Long>, fetch: (Boolean) -> Unit,
-    pick: (WhisperThread) -> Unit, current: Long?, back: () -> Unit, modifier: Modifier = Modifier,
+    pick: (WhisperThread) -> Unit, current: WhisperThread?, back: () -> Unit, modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth()) {
         Heading(kind.title, back) {
@@ -315,19 +324,18 @@ private fun WhisperThreadList(
         val threads = page.rows
         LazyColumn(state = page.scroll) {
             items(threads, key = { "${it.group}:${it.talker}" }) { row ->
-                val click = if (row.group) null else ({ pick(row) })
-                val shade = if (current == row.talker && !row.group)
+                val shade = if (current?.talker == row.talker && current.group == row.group)
                     ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
                 else ListItemDefaults.colors()
                 ListItem({ Text(row.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    if (click == null) Modifier else Modifier.clickable(onClick = click),
+                    Modifier.clickable { pick(row) },
                     leadingContent = { WhisperAvatar(row.face) },
                     supportingContent = {
                         Column {
                             Text(row.preview, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             val status = listOfNotNull(row.time.takeIf { it.isNotBlank() },
                                 if (row.pinned) "置顶" else null, if (row.unread > 0) "未读 ${row.unread}" else null,
-                                if (row.group) "应援团会话暂不支持查看" else null)
+                                if (row.group) "应援团" else null)
                             if (status.isNotEmpty()) Text(status.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                         }
                     }, colors = shade)

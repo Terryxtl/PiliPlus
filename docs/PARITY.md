@@ -87,7 +87,7 @@
 |[live_search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_search/view.dart)|直播搜索|部分 · 网页搜索直播间与主播|
 |[live_search/child](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/live_search/child/view.dart)|分类结果、进房|部分 · 分类结果、分页、进房|
 |[log_table](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/log_table/view.dart)|登录、经验、硬币日志|部分 · 登录、经验、硬币记录分页签与表格|
-|[login](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/login/view.dart)|多账号、扫码、短信、Cookie、退出|部分 · 网页扫码添加与更新、分账号加密、切换与退出，缺分用途账号、短信、手动 Cookie 和 HD 登录|
+|[login](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/login/view.dart)|多账号、扫码、短信、Cookie、退出|部分 · [网页扫码、密码、短信、手动 Cookie](ACCOUNTS.md)、分账号加密、切换与退出，缺独立分用途账号、HD 扫码和应用内二次验证|
 |[login_devices](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/login_devices/view.dart)|设备管理|部分 · 登录设备列表与本机标记，只读|
 |[main](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/main/view.dart)|首页、动态、我的、返回栈、侧栏|部分 · 三栏导航、返回与宽屏侧栏（个人中心、消息、搜索）；缺动态未读角标（原版用 gRPC）|
 |[main_reply](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/main_reply/view.dart)|主评论定位、回复|部分 · 视频、专栏共用评论列表，可发评与回复，缺定位|
@@ -134,7 +134,7 @@
 |[popular_series](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/popular_series/view.dart)|每周必看、切换期数|部分 · 热门、周榜、必刷列表|
 |[rank](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/rank/view.dart)|分区排行、切换|部分 · [21 个榜单](HOME.md)、独立列表和位置、刷新、错误重试，待接口与真机核对|
 |[rank/zone](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/rank/zone/view.dart)|分区内列表、播放|部分 · 15 个投稿榜、6 个剧集榜，按来源解析，进入视频、季或分集并返回，待真机对照|
-|[rcmd](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/rcmd/view.dart)|推荐双列、刷新、翻页、屏蔽|部分 · [Web、桌面和 App 游客推荐](HOME.md)、本机撤销、刷新时保留旧推荐、上次位置提示和分页；本机过滤：点赞率、标题关键词、时长、播放量、已关注豁免、屏蔽UP主、不感兴趣（仅本机隐藏）；缺服务端不感兴趣反馈（原版只有需 access_key 的 App 接口）|
+|[rcmd](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/rcmd/view.dart)|推荐双列、刷新、翻页、屏蔽|部分 · [Web、桌面和 App 游客与授权推荐](HOME.md)、本机撤销、刷新时保留旧推荐、上次位置提示和分页；本机过滤：点赞率、标题关键词、时长、播放量、已关注豁免、屏蔽UP主、不感兴趣、App 授权下可提交与撤销平台反馈。生产接口待验证|
 |[save_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/save_panel/view.dart)|保存图文、评论|部分 · 动态生成带二维码的图片，可隐藏二维码，保存到相册或系统分享；评论卡片已实现但未接入口|
 |[search](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search/view.dart)|默认词、热搜、历史、联想|部分 · 热搜、联想、历史、BV/av 号和网页链接、搜索默认词（设置开启，空输入按默认词搜索），功能齐全，待真机对照|
 |[search_panel](https://github.com/bggRGjQaUbCoE/PiliPlus/blob/cc14046fe1af6a1722e3929fa44e835d1a82ef5e/lib/pages/search_panel/view.dart)|搜索分类切换|部分 · 综合与六类检索，分组切换，标签独立保留分页与滚动，换词复位筛选和页码|

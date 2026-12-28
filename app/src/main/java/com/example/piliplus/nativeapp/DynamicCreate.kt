@@ -71,6 +71,14 @@ internal fun DynamicCreatePage(
     }
     key(active, route) {
         when (parsed) {
+            is DynCreateRoute.Edit -> {
+                val accounts = LocalApp.current.accounts
+                Load(parsed.id, { accounts.scoped(active) { dynamicDetail(it, parsed.id) } }) { post ->
+                    if (!post.ownedBy(active.profile.mid) || post.id != parsed.id || !post.editable) {
+                        Column { Heading("编辑动态", back); Text("此动态无法编辑", Modifier.padding(16.dp)) }
+                    } else DynCreateEditor(active, DynCreateRoute.Create(), open, back, emotePanel, post)
+                }
+            }
             is DynCreateRoute.Create -> DynCreateEditor(active, parsed, open, back, emotePanel)
             is DynCreateRoute.Repost -> DynRepostEditor(active, parsed.id, open, back, emotePanel)
         }
@@ -126,13 +134,28 @@ private fun DynPickerLayout(picker: DynPicker?, close: () -> Unit, editor: @Comp
 
 @Composable
 private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: Open, back: () -> Unit,
-                            emotePanel: (@Composable (insert: (String) -> Unit) -> Unit)?) {
+                            emotePanel: (@Composable (insert: (String) -> Unit) -> Unit)?, edit: DynamicPost? = null) {
     val app = LocalApp.current
-    val editor = remember { DynEditorState() }
-    var title by remember { mutableStateOf("") }
-    var topic by remember { mutableStateOf(route.topicId?.let { DynamicTopic(it, route.topicName ?: "话题 $it") }) }
-    var reply by remember { mutableIntStateOf(0) }
-    var onlyMe by remember { mutableStateOf(false) }
+    val editor = remember {
+        DynEditorState().apply {
+            if (edit != null) {
+                val text = edit.editParts.joinToString("") { it.raw }.ifBlank { edit.text }
+                value = TextFieldValue(text, TextRange(text.length))
+                tokens = edit.editParts.filter { it.type != DYN_PART_TEXT }.map { DynToken(it.raw, it.type, it.biz) }
+            }
+        }
+    }
+    var retained by remember { mutableStateOf(edit?.pictures.orEmpty()) }
+    // Some web details only expose the vote as an additional card, outside rich_text_nodes.
+    var attachedVote by remember {
+        mutableStateOf(edit?.voteId?.takeIf { edit.editParts.none { part -> part.type == DYN_PART_VOTE } }?.let {
+            DynPart(edit.extra?.title.orEmpty().ifBlank { "投票" }, DYN_PART_VOTE, it.toString())
+        })
+    }
+    var title by remember { mutableStateOf(edit?.title.orEmpty()) }
+    var topic by remember { mutableStateOf(edit?.topic ?: route.topicId?.let { DynamicTopic(it, route.topicName ?: "话题 $it") }) }
+    var reply by remember { mutableIntStateOf(edit?.replyMode ?: 0) }
+    var onlyMe by remember { mutableStateOf(edit?.onlyMe ?: false) }
     var publishAt by remember { mutableStateOf<Long?>(null) }
     var reserve by remember { mutableStateOf<DynReserveDraft?>(null) }
     var vote by remember { mutableStateOf<DynVoteDraft?>(null) }
@@ -144,7 +167,7 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
     val created = remember { AtomicReference("") }
     var images by remember { mutableStateOf(listOf<Uri>()) }
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(DYN_PIC_LIMIT)) { uris ->
-        images = (images + uris).distinct().take(DYN_PIC_LIMIT)
+        images = (images + uris).distinct().take(DYN_PIC_LIMIT - retained.size)
     }
     LaunchedEffect(route.topicId) {
         val id = route.topicId ?: return@LaunchedEffect
@@ -158,19 +181,22 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
     val finished = published
     if (finished != null) {
         val scheduled = publishAt
-        if (scheduled != null) DynDone("已定时发布", "将在 ${dynTimeText(scheduled)} 发布", null, open, back)
+        if (edit != null) DynDone("编辑动态", "修改成功", edit.id, open, back)
+        else if (scheduled != null) DynDone("已定时发布", "将在 ${dynTimeText(scheduled)} 发布", null, open, back)
         else DynDone("发布动态", "发布成功", finished, open, back)
         return
     }
     val voteToken = editor.tokens.firstOrNull { it.type == DYN_PART_VOTE }
     DynPickerLayout(picker, { picker = null }, editor = { modifier ->
         Column(modifier) {
-            Heading("发布动态", back) {
+            Heading(if (edit == null) "发布动态" else "编辑动态", back) {
                 FilledTonalButton({
-                    pending = DynPublish(editor.contents(), title.trim(), topic, onlyMe, reply, publishAt?.let { it / 1000 },
-                        reserve?.id)
-                }, Modifier.padding(end = 8.dp), enabled = (editor.value.text.isNotBlank() || images.isNotEmpty()) && pending == null) {
-                    Text(if (publishAt == null) "发布" else "定时发布")
+                    pending = DynPublish(editor.contents() + listOfNotNull(attachedVote), title.trim(), topic, onlyMe, reply, publishAt?.let { it / 1000 },
+                        reserve?.id ?: edit?.reserveId, edit?.original?.id,
+                        retained.map { DynPicture(it.url, it.width, it.height, 0.0) })
+                }, Modifier.padding(end = 8.dp), enabled = (editor.value.text.isNotBlank() || images.isNotEmpty() ||
+                    retained.isNotEmpty()) && pending == null && title.length <= DYN_TITLE_LIMIT) {
+                    Text(if (edit != null) "保存修改" else if (publishAt == null) "发布" else "定时发布")
                 }
             }
             ContentWidth(Modifier.weight(1f)) {
@@ -192,8 +218,12 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
                         placeholder = { Text("说点什么吧") },
                         supportingText = { Text("${editor.value.text.length} 字") })
                     DynToolbar(onMention = { picker = DynPicker.MENTION }, emotePanel != null, { emotes = !emotes }) {
-                        TextButton({ picker = DynPicker.VOTE }) { Text(if (voteToken != null) "编辑投票" else "投票") }
-                        TextButton({ picker = DynPicker.RESERVE }) { Text("直播预约") }
+                        if (edit?.voteId == null) TextButton({ picker = DynPicker.VOTE }) { Text(if (voteToken != null) "编辑投票" else "投票") }
+                        if (edit?.reserveId == null) TextButton({ picker = DynPicker.RESERVE }) { Text("直播预约") }
+                    }
+                    attachedVote?.let { part ->
+                        InputChip(true, { attachedVote = null }, { Text("附加投票：${part.raw}") },
+                            trailingIcon = { Icon(Icons.Default.Close, "移除附加投票") })
                     }
                     // EMOTE HOOK: the shared emote panel goes here; it reports emote text such as "[doge]".
                     if (emotes && emotePanel != null) emotePanel { editor.emote(it) }
@@ -210,11 +240,13 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
                             }
                         }
                     }
-                    Text("发布时间", style = MaterialTheme.typography.labelLarge)
-                    val at = publishAt
-                    if (at == null) OutlinedButton({ timer = true }, enabled = !onlyMe) { Text("定时发布") }
-                    else AssistChip({ publishAt = null }, { Text(dynTimeText(at)) },
-                        trailingIcon = { Icon(Icons.Default.Close, "取消定时") })
+                    if (edit == null) {
+                        Text("发布时间", style = MaterialTheme.typography.labelLarge)
+                        val at = publishAt
+                        if (at == null) OutlinedButton({ timer = true }, enabled = !onlyMe) { Text("定时发布") }
+                        else AssistChip({ publishAt = null }, { Text(dynTimeText(at)) },
+                            trailingIcon = { Icon(Icons.Default.Close, "取消定时") })
+                    }
                     Text("评论设置", style = MaterialTheme.typography.labelLarge)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("允许评论", "关闭评论", "精选评论").forEachIndexed { index, label ->
@@ -226,14 +258,18 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
                         FilterChip(!onlyMe, { onlyMe = false }, { Text("所有人可见") })
                         FilterChip(onlyMe, { onlyMe = true }, { Text("仅自己可见") }, enabled = publishAt == null)
                     }
-                    Text("图片 ${images.size}/$DYN_PIC_LIMIT", style = MaterialTheme.typography.labelLarge)
-                    DynImageStrip(images, { index -> images = images.filterIndexed { i, _ -> i != index } }) {
-                        if (images.size < DYN_PIC_LIMIT) OutlinedButton({
-                            pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        }) { Text("添加图片") }
+                    if (edit?.original == null) {
+                        Text("图片 ${retained.size + images.size}/$DYN_PIC_LIMIT", style = MaterialTheme.typography.labelLarge)
+                        if (retained.isNotEmpty()) DynImageStrip(retained.map { Uri.parse(it.url) },
+                            { index -> retained = retained.filterIndexed { i, _ -> i != index } }) {}
+                        DynImageStrip(images, { index -> images = images.filterIndexed { i, _ -> i != index } }) {
+                            if (images.size + retained.size < DYN_PIC_LIMIT) OutlinedButton({
+                                pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }) { Text("添加图片") }
+                        }
+                        if (images.isNotEmpty()) Text("图片会在确认发布后上传", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (images.isNotEmpty()) Text("图片会在确认发布后上传", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(16.dp))
                 }
             }
@@ -261,21 +297,31 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
             append(if (text.length > 80) text.take(80) + "…" else text)
             if (request.title.isNotEmpty()) append("\n标题：").append(request.title)
             request.topic?.let { append("\n话题：#").append(it.name) }
+            attachedVote?.let { append("\n投票：").append(it.raw) }
             reserve?.let { append("\n直播预约：").append(it.title) }
             append("\n").append(if (request.privatePub) "仅自己可见" else "所有人可见")
             append("，").append(listOf("允许评论", "关闭评论", "精选评论")[request.reply ?: 0])
             request.publishAt?.let { append("\n定时：").append(dynTimeText(it * 1000)) }
+            if (edit != null) append("\n保留原图：${request.pics.size} 张")
             if (images.isNotEmpty()) append("\n图片：").append(images.size).append(" 张（确认后上传）")
         }
         val picked = images
-        ConfirmWrite(if (request.publishAt != null) "定时发布这条动态？" else "发布这条动态？", summary, "确认发布",
+        ConfirmWrite(if (edit != null) "保存动态修改？" else if (request.publishAt != null) "定时发布这条动态？" else "发布这条动态？",
+            summary, if (edit == null) "确认发布" else "确认修改",
             { pending = null }, {
                 // Runs on IO after the confirmation: upload every picture, then publish once.
                 val pics = picked.map { uri ->
                     val (bytes, mime) = readPickedImage(app, uri)
                     app.accounts.scoped(active) { uploadDynamicPicture(app.mediaClient, it, bytes, mime, "new_dyn") }
                 }
-                created.set(app.accounts.scoped(active) { publishDynamic(it, request.copy(pics = pics)) })
+                val complete = request.copy(pics = request.pics + pics)
+                created.set(app.accounts.scoped(active) {
+                    if (edit == null) publishDynamic(it, complete)
+                    else {
+                        editPost(it, edit, complete, active.profile.webKey)
+                        edit.id
+                    }
+                })
             }, {
                 pending = null
                 published = created.get()
@@ -285,7 +331,7 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
 
 /** Picked pictures as thumbnails with a remove button each; [trailing] follows them (the add button). */
 @Composable
-private fun DynImageStrip(images: List<Uri>, remove: (Int) -> Unit, trailing: @Composable () -> Unit) {
+internal fun DynImageStrip(images: List<Uri>, remove: (Int) -> Unit, trailing: @Composable () -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         images.forEachIndexed { index, uri ->
@@ -313,9 +359,9 @@ internal fun readPickedImage(context: Context, uri: Uri): Pair<ByteArray, String
             out.write(buffer, 0, read)
         }
         out.toByteArray()
-    } ?: throw java.io.IOException("无法读取图片")
-    if (bytes.isEmpty()) throw java.io.IOException("无法读取图片")
-    if (bytes.size > DYN_PIC_MAX_BYTES) throw java.io.IOException("图片超过 20MB")
+    } ?: throw AccountFailure("无法读取图片")
+    if (bytes.isEmpty()) throw AccountFailure("无法读取图片")
+    if (bytes.size > DYN_PIC_MAX_BYTES) throw AccountFailure("图片超过 20MB")
     return bytes to (resolver.getType(uri) ?: "image/jpeg")
 }
 
@@ -424,7 +470,7 @@ private fun DynDone(title: String, message: String, id: String?, open: Open, bac
 // ---- @ 用户 ----
 
 @Composable
-private fun DynMentionPicker(active: Active, close: () -> Unit, modifier: Modifier, pick: (List<DynMentionUser>) -> Unit) {
+internal fun DynMentionPicker(active: Active, close: () -> Unit, modifier: Modifier, pick: (List<DynMentionUser>) -> Unit) {
     val app = LocalApp.current
     var checked by remember { mutableStateOf(listOf<DynMentionUser>()) }
     var input by remember { mutableStateOf("") }

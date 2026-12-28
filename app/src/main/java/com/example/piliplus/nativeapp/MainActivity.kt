@@ -109,29 +109,32 @@ val LocalApp = staticCompositionLocalOf<PiliApp> { error("No application") }
 
 @Composable
 private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channels.ReceiveChannel<String>) {
-    var mode by remember { mutableIntStateOf(app.prefs.getInt("theme", 0)) }
-    val dark = when (mode) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
-    val colors = if (dark) darkColorScheme(primary = Color(0xff80d89e), secondaryContainer = Color(0xff225039),
-        surface = Color(0xff101512), background = Color(0xff101512), surfaceContainer = Color(0xff1c261f))
-    else lightColorScheme(primary = Color(0xff006d40), secondaryContainer = Color(0xffceead6),
-        surface = Color(0xfff8fbf6), background = Color(0xfff8fbf6), surfaceContainer = Color(0xffe7f1e9),
-        surfaceVariant = Color(0xffe5eee6), onSurfaceVariant = Color(0xff526057))
+    val preferences = rememberSettings(app.prefs)
     var stack by rememberSaveable { mutableStateOf<List<String>>(listOfNotNull(initial)) }
-    var root by rememberSaveable { mutableIntStateOf(0) }
+    val order = NavigationOrder.indices(preferences)
+    var root by rememberSaveable {
+        mutableIntStateOf(AppSettings.initial.read(preferences).takeIf { it in order } ?: order.first())
+    }
+    LaunchedEffect(order) { if (root !in order) root = order.first() }
     val holder = rememberSaveableStateHolder()
     // Keep public room pages above the destination switch, out of the saved-state Bundle.
     val liveAreas = remember { LiveAreaState() }
-    val ranks = remember { RankSession() }
+    val identity by app.accounts.state.collectAsState()
+    val ranks = remember(identity) { RankSession() }
     // As in bar_set.dart, edits apply next launch, never halfway through a restored pager.
     val homeTabs = rememberSaveable { readHomeTabs(app.prefs).map { it.name } }
-    val searches = remember { mutableMapOf<String, SearchSession>() }
+    val searches = remember(identity) { mutableMapOf<String, SearchSession>() }
     val screen = stack.lastOrNull()
-    val stateKey = if (screen == null) "root$root" else "${stack.size}:$screen"
+    val partition = (identity as? Identity.Signed)?.account?.profile?.mid ?: 0L
+    fun destinationKey(size: Int, target: String) =
+        if (target.startsWith("search") || target.startsWith("shelf:")) "$partition/$size:$target"
+        else "$size:$target"
+    val stateKey = if (screen == null) "root$root" else destinationKey(stack.size, screen)
     fun push(next: String) {
         val top = stack.lastOrNull()
         // A short link is transient. Back should go directly to the page it came from.
         if (top?.startsWith("short:") == true && next != top) {
-            holder.removeState("${stack.size}:$top")
+            holder.removeState(destinationKey(stack.size, top))
             stack = ArrayList(stack.dropLast(1))
         }
         if (next != stack.lastOrNull()) stack = ArrayList(stack + next)
@@ -157,16 +160,18 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
             stack = ArrayList(stack.dropLast(1))
             searches.remove(stateKey)
             holder.removeState(stateKey)
-        } else root = 0
+        } else root = order.first()
     }
-    BackHandler(stack.isNotEmpty() || root != 0, back)
+    BackHandler(stack.isNotEmpty() || (root != order.first() && !AppSettings.directExit.read(preferences)), back)
     CompositionLocalProvider(LocalApp provides app) {
-        MaterialTheme(colorScheme = colors) {
+        SettingsTheme(preferences) {
             val layout = rememberWindowLayout()
             val tabs = listOf("首页" to Icons.Default.Home, "动态" to Icons.Default.Refresh, "我的" to Icons.Default.Person)
+            val hideLabel = AppSettings.labels.read(preferences)
             Scaffold(bottomBar = {
                 if (screen == null && !layout.rail) NavigationBar {
-                    tabs.forEachIndexed { i, (name, icon) ->
+                    order.forEach { i ->
+                        val (name, icon) = tabs[i]
                         NavigationBarItem(selected = root == i, onClick = { root = i },
                             icon = { Icon(icon, null) }, label = { Text(name) })
                     }
@@ -176,9 +181,11 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
                     // Wide windows keep the top-level destinations in a rail beside the content.
                     if (screen == null && layout.rail) NavigationRail(header = { RailHeader(open) }) {
                         Spacer(Modifier.weight(1f))
-                        tabs.forEachIndexed { i, (name, icon) ->
+                        order.forEach { i ->
+                            val (name, icon) = tabs[i]
                             NavigationRailItem(selected = root == i, onClick = { root = i },
-                                icon = { Icon(icon, null) }, label = { Text(name) })
+                                icon = { Icon(icon, name.takeIf { hideLabel }) },
+                                label = if (hideLabel) null else ({ Text(name) }))
                         }
                         Spacer(Modifier.weight(1f))
                     }
@@ -204,12 +211,8 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
                                 screen == "messages" -> Messages(open, back)
                                 screen == "following" -> Following(open, back)
                                 screen == "profile" -> Column { Heading("个人中心", back); Mine(open) }
-                                screen == "settings" || screen.startsWith("settings:") -> Settings(mode, {
-                                    mode = it
-                                    app.prefs.edit().putInt("theme", it).apply()
-                                }, back, blockRules = { open("danmakuBlock") }, sponsorBlock = { open("sponsorBlock") },
-                                    webDav = { open("webdav") }, focus = settingsFocus(screen), search = { open("settingsSearch") },
-                                    feedFilters = { open("feedSettings") }, homeTabs = { open("homeTabs") })
+                                screen == "settings" || screen.startsWith("settings:") ->
+                                    Settings(open, back, settingsFocus(screen))
                                 screen == "homeTabs" -> HomeTabsEditor(back)
                                 screen == "settingsSearch" -> SettingsSearchPage(open, back)
                                 screen == "webdav" -> WebDavPage(back)
@@ -253,7 +256,7 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
                                 screen == "followSearch" || screen.startsWith("followSearch:") -> FollowSearchPage(screen, open, back)
                                 screen.startsWith("user:") -> Member(screen.substringAfter(':'), open, back)
                                 screen == "downloads" -> ShelfPage(Shelf.LOCAL, open, back, startQueue = true)
-                                screen.startsWith("cache:") -> LocalPlayer(screen, back)
+                                screen.startsWith("cache:") -> CachePlayer(screen, open, back)
                                 screen.startsWith("content:") -> LocalPlayer(screen, back)
                                 screen.startsWith("audio:") -> AudioPage(screen, open, back)
                                 screen.startsWith("music:") -> MusicPage(screen, open, back)
@@ -396,15 +399,16 @@ internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true,
 @Composable
 private fun Hot(open: Open) {
     val app = LocalApp.current
+    val owner = signedIn()
     val api = app.api
     val cell = feedCell(rememberWindowLayout())
     var tab by rememberSaveable { mutableIntStateOf(0) }
     Choices(listOf("综合热门", "每周必看", "入站必刷"), tab) { tab = it }
     when (tab) {
-        0 -> Feed("popular", open, cell = cell) { page ->
+        0 -> Feed("popular" to owner, open, cell = cell) { page ->
             api.guest {
                 rankedVideos(api("/x/web-interface/popular", "pn" to page, "ps" to 20).obj("data").list("list"),
-                    RcmdRules.read(app.prefs))
+                    RcmdRules.read(app.prefs, app.feedbackPrefs(owner)))
             }
         }
         1 -> Load("weekly", { api.weekly() }) { weeks ->

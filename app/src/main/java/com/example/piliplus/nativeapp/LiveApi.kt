@@ -13,7 +13,9 @@ internal data class Room(val id: Long, val title: String, val anchor: String, va
 internal data class LiveLine(val url: String, val format: String)
 internal data class LivePlay(val status: Int, val quality: Int = 0, val options: Map<Int, String> = emptyMap(),
                              val lines: List<LiveLine> = emptyList())
-internal data class LiveMessage(val author: String, val text: String)
+internal class LiveMessage(val author: String, val text: String, val uid: Long = 0, val id: String = "",
+                           val color: Int = 0xffffff, val mode: Int = 1, val reply: String = "",
+                           val dmType: Int = 0, val ts: Long = 0, val sign: String = "")
 
 internal fun JSONObject.liveEntry(): Entry? {
     val id = optLong("roomid", optLong("room_id"))
@@ -70,7 +72,8 @@ internal fun Bili.recentMessages(id: Long) =
     api("$ROOM/v1/dM/gethistory", "roomid" to id).getJSONObject("data").list("room").mapNotNull {
         val text = it.str("text").trim()
         if (text.isBlank()) null else LiveMessage(
-            it.obj("user").obj("base").str("name").ifBlank { it.str("nickname") }, text)
+            it.obj("user").obj("base").str("name").ifBlank { it.str("nickname") }, text.take(500),
+            it.obj("user").optLong("uid", it.optLong("uid")), it.str("id_str"))
     }.takeLast(50)
 
 internal fun Bili.livePlay(id: Long, qn: Int): LivePlay {

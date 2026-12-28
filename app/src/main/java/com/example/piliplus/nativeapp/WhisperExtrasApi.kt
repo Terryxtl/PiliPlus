@@ -37,7 +37,7 @@ internal enum class WhisperFoldedKind(val key: String, val title: String, val se
 internal data class WhisperThread(
     val talker: Long, val group: Boolean, val name: String, val face: String,
     val preview: String, val time: String, val unread: Int, val pinned: Boolean,
-    val muted: Boolean? = null,
+    val muted: Boolean? = null, val mine: Boolean = false,
 )
 internal class WhisperThreads(val rows: List<WhisperThread>, val next: Long?)
 
@@ -99,7 +99,7 @@ private fun whisperPreview(last: JSONObject?): String {
             .ifBlank { "［消息］" }
         2 -> "［图片］"
         5 -> "［撤回消息］"
-        7 -> "［分享］"
+        7, 10, 11, 12, 13, 14, 16 -> last.whisperContent()?.whisperCard(last.optInt("msg_type"))?.text ?: "［分享］"
         else -> "［暂不支持的消息类型］"
     }
 }
@@ -118,7 +118,7 @@ internal fun parseWhisperThreads(data: JSONObject, me: Long, names: Map<Long, Wh
         val last = it.optJSONObject("last_msg")
         WhisperThread(talker, group, name, face, whisperPreview(last),
             whisperStamp(last?.optLong("timestamp") ?: 0L), it.optInt("unread_count").coerceAtLeast(0),
-            it.optLong("top_ts") > 0)
+            it.optLong("top_ts") > 0, mine = last?.optLong("sender_uid") == me)
     }.distinctBy { it.group to it.talker }
     val cursor = sessions.lastOrNull()?.optLong("session_ts") ?: 0L
     val next = if (data.optInt("has_more") == 1 && rows.isNotEmpty() && cursor > 0) cursor else null
@@ -269,6 +269,7 @@ internal data class WhisperImage(val url: String, val width: Int, val height: In
 internal data class WhisperMessage(
     val seq: Long, val key: String, val mine: Boolean, val type: Int, val text: String,
     val image: WhisperImage?, val recalled: Boolean, val time: String,
+    val sender: Long = 0, val card: WhisperCard? = null, val emotes: Map<String, String> = emptyMap(),
 ) {
     /** Upstream offers 撤回 on the account's own messages. */
     val canRecall get() = mine && !recalled && key.isNotEmpty() && type != 18
@@ -286,33 +287,40 @@ private val msgKeyPattern = Regex("[1-9][0-9]{0,19}")
 private fun JSONObject.whisperContent(): JSONObject? = runCatching { JSONObject(str("content")) }.getOrNull()
 
 /** Parses fetch_session_msgs. Messages of other conversations, without a seqno, or recall markers are dropped. */
-internal fun parseWhisperChat(data: JSONObject, me: Long, peer: Long): WhisperChatPage {
+internal fun parseWhisperChat(data: JSONObject, me: Long, peer: Long, group: Boolean = false): WhisperChatPage {
+    val emotes = data.whisperEmotes()
     val raw = data.list("messages")
     val rows = raw.mapNotNull {
         val seq = it.optLong("msg_seqno")
         val from = it.optLong("sender_uid")
         val to = it.optLong("receiver_id")
-        if (seq <= 0 || it.optInt("receiver_type", 1) != 1) return@mapNotNull null
-        if (!(from == me && to == peer || from == peer && to == me)) return@mapNotNull null
+        if (seq <= 0 || from <= 0) return@mapNotNull null
+        val receiverType = it.optInt("receiver_type", 1)
+        if (group) {
+            if (receiverType != 2 || to != peer) return@mapNotNull null
+        } else if (receiverType != 1 || !(from == me && to == peer || from == peer && to == me)) return@mapNotNull null
         val type = it.optInt("msg_type")
         if (type == PM_RECALL) return@mapNotNull null
         val content = it.whisperContent()
+        val card = content?.whisperCard(type)
         var image: WhisperImage? = null
         val text = when (type) {
             PM_TEXT -> content?.str("content").orEmpty().ifEmpty { "［消息］" }
             PM_IMAGE -> {
-                val url = content?.str("url").orEmpty().https()
+                val url = content?.str("url").orEmpty().whisperCdn().orEmpty()
                 if (url.isNotEmpty()) image = WhisperImage(url, content!!.optInt("width"), content.optInt("height"))
                 "［图片］"
             }
-            PM_SHARE -> "［分享］" + content?.str("title").orEmpty()
-            PM_TIP -> content?.optJSONArray("content").objects().joinToString("") { part -> part.str("text") }
+            PM_SHARE -> card?.text ?: "［分享］"
+            PM_TIP -> (content?.optJSONArray("content") ?: runCatching {
+                org.json.JSONArray(content?.str("content"))
+            }.getOrNull()).objects().joinToString("") { part -> part.str("text") }
                 .ifBlank { "［提示］" }
-            else -> "［暂不支持的消息类型］"
+            else -> card?.text ?: "［暂不支持的消息类型］"
         }
         val key = it.str("msg_key").takeIf { k -> msgKeyPattern.matches(k) }.orEmpty()
         WhisperMessage(seq, key, from == me, type, text, image, it.optInt("msg_status") == 1,
-            whisperStamp(it.optLong("timestamp")))
+            whisperStamp(it.optLong("timestamp")), from, card, emotes)
     }.distinctBy { it.seq }.sortedByDescending { it.seq }
     val oldest = raw.map { it.optLong("msg_seqno") }.filter { it > 0 }.minOrNull()
     val next = if (data.optInt("has_more") == 1 && oldest != null && oldest > 1) oldest else null
@@ -321,27 +329,27 @@ internal fun parseWhisperChat(data: JSONObject, me: Long, peer: Long): WhisperCh
     return WhisperChatPage(rows, next, ack)
 }
 
-internal fun AccountApi.whisperChat(session: Session, key: String, talker: Long, endSeqno: Long?): WhisperChatPage {
-    require(talker > 0 && talker != session.mid)
-    val params: Map<String, Any> = WEB_CLIENT + mapOf<String, Any>("talker_id" to talker, "session_type" to 1,
+internal fun AccountApi.whisperChat(session: Session, key: String, talker: Long, endSeqno: Long?, group: Boolean = false): WhisperChatPage {
+    require(talker > 0 && (group || talker != session.mid))
+    val params: Map<String, Any> = WEB_CLIENT + mapOf<String, Any>("talker_id" to talker, "session_type" to if (group) 2 else 1,
         "size" to 20, "sender_device_id" to 1, "web_location" to "333.1296") +
         (if (endSeqno != null) mapOf<String, Any>("end_seqno" to endSeqno) else emptyMap<String, Any>())
     val data = signed("/svr_sync/v1/svr_sync/fetch_session_msgs", session, whisperWbi(params, key), host = WHISPER_VC)
-    return parseWhisperChat(data, session.mid, talker)
+    return parseWhisperChat(data, session.mid, talker, group)
 }
 
 /** Upstream MsgHttp.ackSessionMsg (消息标记已读), sent after the newest page of a conversation is shown. */
-internal fun AccountApi.ackWhisper(session: Session, key: String, talker: Long, seq: Long) {
-    require(talker > 0 && talker != session.mid && seq > 0)
+internal fun AccountApi.ackWhisper(session: Session, key: String, talker: Long, seq: Long, group: Boolean = false) {
+    require(talker > 0 && (group || talker != session.mid) && seq > 0)
     signed("/session_svr/v1/session_svr/update_ack", session, whisperWbi(WEB_CLIENT + mapOf("talker_id" to talker,
-        "session_type" to 1, "ack_seqno" to seq, "csrf_token" to session.csrf, "csrf" to session.csrf), key),
+        "session_type" to if (group) 2 else 1, "ack_seqno" to seq, "csrf_token" to session.csrf, "csrf" to session.csrf), key),
         host = WHISPER_VC)
 }
 
 /** Sends a text message. Only call from the page's 发送 button. */
-internal fun AccountApi.sendWhisperText(session: Session, key: String, talker: Long, text: String, devId: String) {
+internal fun AccountApi.sendWhisperText(session: Session, key: String, talker: Long, text: String, devId: String, group: Boolean = false) {
     require(text.isNotBlank())
-    sendPrivateMessage(session, key, talker, PM_TEXT, JSONObject().put("content", text).toString(), devId)
+    sendPrivateMessage(session, key, talker, PM_TEXT, JSONObject().put("content", text).toString(), devId, group)
 }
 
 /** What upload_bfs returned for a picture; [imageType] is the MIME subtype, as upstream sends it. */
@@ -351,14 +359,14 @@ internal data class WhisperUpload(val url: String, val width: Int, val height: I
 }
 
 /** Sends an uploaded picture. Only call after the user confirmed it. */
-internal fun AccountApi.sendWhisperImage(session: Session, key: String, talker: Long, image: WhisperUpload, devId: String) {
-    sendPrivateMessage(session, key, talker, PM_IMAGE, image.content(), devId)
+internal fun AccountApi.sendWhisperImage(session: Session, key: String, talker: Long, image: WhisperUpload, devId: String, group: Boolean = false) {
+    sendPrivateMessage(session, key, talker, PM_IMAGE, image.content(), devId, group)
 }
 
 /** Upstream recall: a message of type 5 whose content is the recalled msg_key. Only call after confirmation. */
-internal fun AccountApi.recallWhisper(session: Session, key: String, talker: Long, message: WhisperMessage, devId: String) {
+internal fun AccountApi.recallWhisper(session: Session, key: String, talker: Long, message: WhisperMessage, devId: String, group: Boolean = false) {
     require(message.canRecall)
-    sendPrivateMessage(session, key, talker, PM_RECALL, message.key, devId)
+    sendPrivateMessage(session, key, talker, PM_RECALL, message.key, devId, group)
 }
 
 // Upload and the space report answer outside the gateway's routes (multipart; a "status" root without

@@ -529,8 +529,8 @@ private fun AudioTools(queue: AudioQueue, song: AudioSong, sleepMinutes: Int, sl
             }
         }
         TextButton(sleep) { Text(if (sleepMinutes > 0) "定时 ${sleepLabel(sleepMinutes)}" else "定时关闭") }
-        AudioFavButton(song, open)
     }
+    AudioReactions(song, open)
 }
 
 /** Upstream's 定时关闭 sheet: preset and custom times, 额外等待音频播放完毕, and what happens at the end. */
@@ -582,10 +582,10 @@ private fun CustomSleepDialog(choose: (Int) -> Unit, dismiss: () -> Unit) {
 
 /** 收藏 the 音频 to online folders. Signed out it says 请先登录; the folder choice is sent on 保存. */
 @Composable
-private fun AudioFavButton(song: AudioSong, open: Open) {
+internal fun AudioFavButton(song: AudioSong, open: Open, initial: Boolean) {
     val active = signedIn()
     var dialog by remember(song.id) { mutableStateOf(false) }
-    var saved by remember(song.id) { mutableStateOf(false) }
+    var saved by remember(active, song.id, initial) { mutableStateOf(initial) }
     TextButton({ dialog = true }) { Text(if (saved) "已收藏" else "收藏") }
     if (!dialog) return
     if (active == null) LoginNeeded("收藏", { dialog = false }, open)

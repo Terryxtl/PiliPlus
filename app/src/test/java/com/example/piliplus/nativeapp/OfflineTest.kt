@@ -29,6 +29,12 @@ class OfflineFixture {
     val bytes = javaClass.getResourceAsStream("/player/16.mp4")!!.use { it.readBytes() }
     val detail get() = JSONObject(VIDEO).put("rights", JSONObject().put("download", if (authorized) 1 else 0))
     val stream get() = """{"quality":16,"durl":[{"url":"https://test.bilivideo.com/demo?token=discard","size":${bytes.size}}]}"""
+    val audio = javaClass.getResourceAsStream("/player/30216.m4a")!!.use { it.readBytes() }
+    val fragment = javaClass.getResourceAsStream("/player/offline-frag.mp4")!!.use { it.readBytes() }
+    val dash get() = """{"quality":16,"dash":{
+        "video":[{"id":16,"baseUrl":"https://test.bilivideo.com/video?token=x","codecs":"avc1.4d"}],
+        "audio":[{"id":30216,"base_url":"https://test.bilivideo.com/audio?token=y","codecs":"mp4a.40","size":${audio.size}}]}}"""
+    @Volatile var useDash = false
     val requests = CopyOnWriteArrayList<Request>()
     val media get() = requests.filter { it.url.host == "test.bilivideo.com" }
     @Volatile var wifi = false
@@ -45,7 +51,11 @@ class OfflineFixture {
         "/nav" in url -> """{"code":-101,"data":{"wbi_img":{"img_url":"0123456789abcdef0123456789abcdef.png","sub_url":"0123456789abcdef0123456789abcdef.png"}}}"""
         "/feed/rcmd" in url -> """{"code":0,"data":{"item":[$VIDEO]}}"""
         "/view?" in url -> """{"code":$apiCode,"data":$detail}"""
-        "/playurl?" in url -> """{"code":0,"data":$stream}"""
+        "/playurl?" in url -> """{"code":0,"data":${if (useDash) dash else stream}}"""
+        "/player/wbi/v2?" in url -> """{"code":0,"data":{"subtitle":{"subtitles":[
+            {"lan_doc":"简体中文","subtitle_url":"//i0.hdslb.com/caption?token=z"},
+            {"lan_doc":"受限","no_download":1,"subtitle_url":"//i0.hdslb.com/restricted"}]}}}"""
+        "/caption?" in url -> """{"body":[{"from":1,"to":4,"content":"合成离线字幕"}]}"""
         else -> """{"code":-352}"""
     }
 
@@ -59,18 +69,24 @@ class OfflineFixture {
             } else {
                 val ranged = request.header("Range") != null && mode != "ignore"
                 val start = if (ranged) 1024 else 0
-                val end = bytes.size
+                val track = when (request.url.encodedPath) {
+                    "/video" -> fragment
+                    "/audio" -> audio
+                    else -> bytes
+                }
+                val end = track.size
+                response.header("Content-Length", (end - start).toString())
                 if (ranged) response.header("Content-Range", "bytes $start-${end - 1}/$end")
-                val payload = if (mode == "invalid") ByteArray(end) else bytes
+                val payload = if (mode == "invalid") ByteArray(end) else track
                 val data = Buffer().write(payload, start, end - start)
                 val source = object : Source {
                     var first = true
                     override fun read(sink: Buffer, byteCount: Long): Long {
                         if (!first && mode == "short") return -1
-                        if (!first && mode == "block") {
+                        if (!first && (mode == "block" || mode == "blockAudio" && track === audio)) {
                             blocked = true
                             val deadline = System.nanoTime() + 10_000_000_000
-                            while (!chain.call().isCanceled() && mode == "block" &&
+                            while (!chain.call().isCanceled() && mode.startsWith("block") &&
                                 System.nanoTime() < deadline) Thread.sleep(5)
                             throw IOException("cancelled")
                         }
@@ -86,9 +102,9 @@ class OfflineFixture {
             }
         }.build() }, { available })
 
-    internal fun enqueue(queue: OfflineQueue, parts: Set<Long> = setOf(19L)) {
+    internal fun enqueue(queue: OfflineQueue, parts: Set<Long> = setOf(19L), options: OfflineOptions = OfflineOptions()) {
         val data = Bili { api(it).toByteArray() }.detail("BV17x411w7KC")
-        queue.enqueue(data, parts, 16)
+        queue.enqueue(data, parts, 16, options)
     }
 }
 
@@ -137,6 +153,7 @@ class OfflineTest {
         queue.pause(key)
         queue.until { it.active == null && it.items.singleOrNull()?.state == OfflineState.PAUSED }
         assertEquals(1024L, file.length())
+        assertEquals(1024L, queue.snapshot.value.items.single().downloaded)
         queue.shutdown()
         mock.mode = "complete"
         queue = mock.queue()
@@ -239,5 +256,81 @@ class OfflineTest {
         val restored = mock.queue()
         restored.until { !it.wifiOnly }
         restored.shutdown()
+    }
+
+    @Test fun dashResumeAfterVideoChecksAudioRangeAndOfflineCaptions() = runBlocking {
+        mock.wifi = true
+        mock.useDash = true
+        mock.mode = "blockAudio"
+        var queue = mock.queue()
+        val options = OfflineOptions(OfflineFormat.DASH, 30216, true)
+        mock.enqueue(queue, options = options)
+        withTimeout(8000) { while (!mock.blocked) delay(10) }
+        queue.pause(key)
+        queue.until { it.active == null && it.items.singleOrNull()?.state == OfflineState.PAUSED }
+        queue.shutdown()
+        queue = mock.queue()
+        val restored = queue.until { it.items.isNotEmpty() }.items.single()
+        assertEquals(mock.fragment.size + 1024L, restored.downloaded)
+        assertEquals(mock.fragment.size.toLong() + mock.audio.size, restored.expected)
+        assertEquals(options, restored.options)
+        mock.mode = "complete"
+        queue.resume(key)
+        queue.until { it.items.single().state in listOf(OfflineState.READY, OfflineState.FAILED) }
+        assertEquals(OfflineState.READY, queue.snapshot.value.items.single().state)
+        assertEquals(1, mock.media.count { it.method == "GET" && it.url.encodedPath == "/video" })
+        assertEquals("bytes=1024-", mock.media.last().header("Range"))
+        assertArrayEquals(mock.fragment, file.readBytes())
+        assertArrayEquals(mock.audio, mock.root.resolve("$key/audio.m4a").readBytes())
+        assertFalse(mock.root.resolve("$key/captions.json").readText().contains("token"))
+        assertFalse(mock.requests.any { it.url.encodedPath == "/restricted" || it.header("Cookie") != null })
+        queue.shutdown()
+        mock.online = false
+        queue = mock.queue()
+        val playback = queue.media(key)
+        assertTrue(playback.stream.audio!!.endsWith("audio.m4a"))
+        assertEquals("合成离线字幕", CueTimeline(playback.subtitles.single().cues).textAt(1500))
+        queue.shutdown()
+        mock.root.resolve("$key/audio.m4a").delete()
+        queue = mock.queue()
+        queue.until { it.items.singleOrNull()?.state == OfflineState.FAILED }
+        queue.shutdown()
+    }
+
+    @Test fun audioOnlyBatchRestartAndDeletionNeverRequestVideo() = runBlocking {
+        mock.useDash = true
+        val queue = mock.queue()
+        mock.enqueue(queue, setOf(19L, 20L), OfflineOptions(OfflineFormat.AUDIO))
+        val keys = queue.until { it.items.size == 2 }.items.map { it.key }.toSet()
+        queue.pause(keys)
+        queue.until { it.items.all { task -> task.state == OfflineState.PAUSED } }
+        mock.wifi = true
+        queue.restart(keys)
+        queue.until { it.items.all { task -> task.state == OfflineState.READY } }
+        assertEquals(listOf("/audio", "/audio"), mock.media.map { it.url.encodedPath })
+        assertNull(queue.media(key).stream.audio)
+        assertTrue(queue.media(key).stream.urls.single().endsWith(".m4a"))
+        assertFalse(file.exists())
+        queue.remove(keys)
+        queue.until { it.items.isEmpty() }
+        assertTrue(keys.none { mock.root.resolve(it).exists() })
+        queue.shutdown()
+    }
+
+    @Test fun protectedDashAndWrongAudioAreRejectedBeforeTransfer() {
+        val task = OfflineItem("BV17x411w7KC", 19L, "测试", "P1 开场", 16, options = OfflineOptions(OfflineFormat.DASH))
+        for (field in listOf("contentProtection", "drm", "no_download", "is_preview", "encrypted", "need_vip")) {
+            for (track in listOf("video", "audio")) {
+                val data = JSONObject(mock.dash)
+                data.obj("dash").list(track).single().put(field, 1)
+                assertThrows(OfflineError::class.java) { data.offlineDash(task) }
+            }
+        }
+        assertThrows(OfflineError::class.java) {
+            JSONObject(mock.dash).offlineDash(task.copy(options = OfflineOptions(OfflineFormat.AUDIO, 30280)))
+        }
+        assertThrows(OfflineError::class.java) {
+            JSONObject(mock.dash.replace("https:", "http:")).offlineDash(task)
+        }
     }
 }

@@ -22,10 +22,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.*
-import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,7 +36,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 
-fun qualityLabel(q: Int) = mapOf(16 to "360P", 32 to "480P", 64 to "720P", 80 to "1080P")[q] ?: "画质 $q"
+fun qualityLabel(q: Int) = when (q) {
+    6 -> "240P"
+    16 -> "360P"
+    32 -> "480P"
+    64 -> "720P"
+    74 -> "720P60"
+    80 -> "1080P"
+    100 -> "智能修复"
+    112 -> "1080P+"
+    116 -> "1080P60"
+    120 -> "4K"
+    125 -> "HDR"
+    126 -> "杜比视界"
+    127 -> "8K"
+    129 -> "HDR Vivid"
+    else -> "画质 $q"
+}
 
 @Composable
 fun Video(route: String, open: Open, back: () -> Unit) {
@@ -53,6 +67,9 @@ fun Video(route: String, open: Open, back: () -> Unit) {
     // SaveableStateProvider restores a covered page without checking the old inputs.
     // Validate the owner on restoration as well as resetting on a live account switch.
     val ownerMid = account?.profile?.mid ?: 0L
+    val playlist = remember(ownerMid) { VideoPlaylist(app, ownerMid) }
+    val playAll = route.option("playlist") == 1L && route.option("playlistOwner") == ownerMid
+    val order = rememberVideoOrder(local = false, playAll = playAll)
     var chosenPart by rememberSaveable(id, account, saver = Saver<MutableIntState, LongArray>(
         save = { longArrayOf(ownerMid, it.intValue.toLong()) },
         restore = { if (it[0] == ownerMid) mutableIntStateOf(it[1].toInt()) else null }
@@ -60,7 +77,11 @@ fun Video(route: String, open: Open, back: () -> Unit) {
     var initialPart by remember(id, account) { mutableIntStateOf(0) }
     val sharePart = chosenPart.takeIf { it >= 0 } ?: initialPart
     var full by rememberSaveable { mutableStateOf(false) }
-    var tab by rememberSaveable { mutableIntStateOf(if (route.option("root") != null) 1 else 0) }
+    val showRelated = AppSettings.related.read(app.prefs)
+    var tab by rememberSaveable {
+        mutableIntStateOf(if (route.option("root") != null ||
+            (AppSettings.defaultComments.read(app.prefs) && AppSettings.comments.read(app.prefs))) 1 else 0)
+    }
     // 听视频 (upstream onlyPlayAudio): kept across parts and episodes while the page is open.
     var audioOnly by rememberSaveable { mutableStateOf(false) }
     val switchTo: (String) -> Unit = { bvid ->
@@ -115,6 +136,9 @@ fun Video(route: String, open: Open, back: () -> Unit) {
         }) { (detail, start) ->
             SideEffect { initialPart = start.part }
             val index = chosenPart.takeIf { it in detail.parts.indices } ?: start.part
+            LaunchedEffect(playAll, playlist, id, index) {
+                if (playAll) playlist.mark(id, detail.parts[index].cid)
+            }
             val story = remember(index) {
                 if (detail.interactive) SteinPath(SteinNode(detail.parts[index].cid)) else null
             }
@@ -127,12 +151,11 @@ fun Video(route: String, open: Open, back: () -> Unit) {
             // Movable so switching between the stacked and side-by-side layouts (rotation, fold,
             // fullscreen) moves the player and tab content with their state instead of rebuilding them.
             // Keyed on the video: picking another 合集 episode changes [id] in place.
-            val player = remember(id) {
+            val player = remember(id, account, playAll) {
                 movableContentOf { video: Detail, index: Int, sideBySide: Boolean, path: SteinPath? ->
                     val item = video.video
                     val step = path?.current
                     val cid = step?.node?.cid ?: video.parts[index].cid
-                    val loop = rememberSaveable(index) { mutableStateOf(false) }
                     if (step?.node?.edgeId != null && !pip) {
                         TextButton(path::previous) { Text("上一节点") }
                     }
@@ -144,40 +167,36 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                                 step != null && !step.initial -> 0L
                                 index == start.part && chosenPart < 0 && start.position != null -> start.position
                                 !app.prefs.getBoolean("resume", true) || app.prefs.getBoolean("private", false) -> 0L
-                                account != null -> 0L
+                                account != null -> app.resumePosition(Shelf.HISTORY, history.id, account.profile.mid)
                                 else -> app.resumePosition(Shelf.HISTORY, history.id)
                             }
                             app.api.guest { stream(id, cid, quality, app.prefs.getBoolean("separateTracks", false)) } to position
                         }) { (stream, position) ->
-                            // Parts first, then the 合集 (upstream nextPlay / prevPlay: part -> season).
-                            val before = season?.neighbor(id, -1)
-                            val after = season?.neighbor(id, 1)
+                            val fromList = playAll && playlist.videos.any { it.id == id }
+                            val outer = if (fromList)
+                                playlist.videos.map { it.id } else season?.episodes.orEmpty().map { it.bvid }
+                            fun neighbor(direction: Int) = videoStep(video, index, outer, direction, order.value,
+                                { chosenPart = it }, switchTo) { target ->
+                                fromList || season?.episodes?.none { it.bvid == target && it.charging } != false
+                            }
                             Playback(stream, cid, position, history, full, { full = !full },
-                                previous = when {
-                                    index > 0 -> ({ chosenPart = index - 1 })
-                                    before != null -> ({ switchTo(before.bvid) })
-                                    else -> null
-                                },
-                                next = when {
-                                    index < video.parts.lastIndex -> ({ chosenPart = index + 1 })
-                                    after != null -> ({ switchTo(after.bvid) })
-                                    else -> null
-                                },
-                                wide = sideBySide, extras = extras, story = path, visit = step, loop = loop,
+                                previous = neighbor(-1), next = neighbor(1), order = order, playAll = fromList,
+                                related = rememberRelated(id, switchTo), switchSource = offlineSwitch(id, cid, open),
+                                wide = sideBySide, extras = extras, story = path, visit = step,
                                 owner = account, audioOnly = audioOnly, toggleAudioOnly = { audioOnly = !audioOnly })
                         }
                     }
                 }
             }
-            val tabs = remember(id) {
+            val tabs = remember(id, account, showRelated) {
                 movableContentOf { video: Detail, index: Int, navigate: Open, cid: Long ->
                     val item = video.video
-                    TabRow(tab) {
-                        listOf("简介", "评论", "相关推荐").forEachIndexed { i, value ->
+                    TabRow(if (showRelated || tab != 2) tab else 0) {
+                        listOf("简介", "评论", "相关推荐").take(if (showRelated) 3 else 2).forEachIndexed { i, value ->
                             Tab(tab == i, { tab = i }, text = { Text(value) })
                         }
                     }
-                    when (tab) {
+                    when (if (showRelated || tab != 2) tab else 0) {
                         0 -> Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
                             Text(item.title, style = MaterialTheme.typography.titleMedium)
                             Text(item.info, style = MaterialTheme.typography.bodySmall)
@@ -192,6 +211,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                                 Toggle(Shelf.FAVORITE, item, if (active == null) "收藏" else "本机收藏")
                                 Toggle(Shelf.LATER, item, if (active == null) "稍后再看" else "本机稍后再看")
                                 CoinButton(video.aid, navigate, known?.copyright)
+                                PlaylistButtons(playlist, item, navigate)
                             }
                             if (video.parts.size > 1) {
                                 var parts by remember { mutableStateOf(false) }
@@ -212,7 +232,7 @@ fun Video(route: String, open: Open, back: () -> Unit) {
                             VideoTagRow(id, cid, navigate)
                         }
                         1 -> ReplyList(video.aid, 1, navigate, Modifier.fillMaxSize(),
-                            route.option("root").takeIf { fromRoute }, route.option("reply").takeIf { fromRoute })
+                            route.option("root").takeIf { fromRoute }, route.option("reply").takeIf { fromRoute }, ownerMid = item.mid.toLongOrNull() ?: 0L)
                         else -> Feed(id, navigate, false) { app.api.related(id) }
                     }
                 }
@@ -238,18 +258,16 @@ fun LocalPlayer(uri: String, back: () -> Unit) {
     BackHandler(full) { full = false }
     Column {
         if (!full && !pip) Heading("本地视频", back)
-        val cacheKey = uri.takeIf { it.startsWith("cache:") }?.substringAfter(':')
         // Wide windows center the player and cap its width. The wrappers stay in every layout
         // so rotating does not rebuild the player.
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Box(Modifier.widthIn(max = if (wide) 960.dp else Dp.Unspecified).fillMaxWidth()) {
                 Load(uri, {
-                    if (cacheKey == null) uri to app.resumePosition(Shelf.LOCAL, uri)
-                    else app.offline.playback(cacheKey)
+                    uri to app.resumePosition(Shelf.LOCAL, uri)
                 }) { (source, saved) ->
                     val position = if (app.prefs.getBoolean("resume", true) && !app.prefs.getBoolean("private", false)) saved else 0L
                     Playback(Stream(listOf(source), null, 0, emptyList()), null, position, null, full,
-                        { full = !full }, cacheKey = cacheKey, wide = wide)
+                        { full = !full }, wide = wide)
                 }
             }
         }
@@ -257,18 +275,22 @@ fun LocalPlayer(uri: String, back: () -> Unit) {
 }
 
 // Load runs on IO. Queue reads behind any pending saves when the same video reopens.
-internal suspend fun PiliApp.resumePosition(shelf: Shelf, id: String): Long {
+internal suspend fun PiliApp.resumePosition(shelf: Shelf, id: String, owner: Long = 0): Long {
     if (!prefs.getBoolean("resume", true) || prefs.getBoolean("private", false)) return 0
-    return writes.async { library.progress(shelf, id) ?: 0L }.await()
+    return writes.async { library.progress(shelf, id, owner) ?: 0L }.await()
 }
 
 @Composable
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, full: Boolean,
+internal fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, full: Boolean,
                      fullscreen: () -> Unit, previous: (() -> Unit)? = null, next: (() -> Unit)? = null,
                      cacheKey: String? = null, wide: Boolean = false, extras: VideoExtrasState? = null,
                      owner: Active? = null, audioOnly: Boolean = false, toggleAudioOnly: (() -> Unit)? = null,
-                     story: SteinPath? = null, visit: SteinVisit? = null, loop: MutableState<Boolean>? = null) {
+                     story: SteinPath? = null, visit: SteinVisit? = null,
+                     episode: EpisodeMedia? = null, refreshEpisode: (() -> Unit)? = null,
+                     cycleStart: (() -> Unit)? = null, playAll: Boolean = false,
+                     order: MutableState<VideoOrder>? = null, related: (() -> Unit)? = null,
+                     cached: List<CachedCaption> = emptyList(), switchSource: ((Long) -> Unit)? = null) {
     val app = LocalApp.current
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -295,26 +317,42 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
     }
     var danmaku by remember { mutableStateOf(app.prefs.getBoolean("dm", true)) }
     var error by remember { mutableStateOf(false) }
-    var speed by rememberSaveable { mutableFloatStateOf(1f) }
+    var speed by rememberSaveable { mutableFloatStateOf(AppSettings.speed.read(app.prefs)) }
     var quality by rememberSaveable { mutableIntStateOf(stream.quality) }
     var audio by rememberSaveable { mutableIntStateOf(0) }
+    var codec by rememberSaveable { mutableStateOf(app.prefs.getString("preferredVideoCodec", "AVC")) }
     val selected = stream.select(quality.takeIf { it in stream.options } ?: stream.quality,
-        audio.takeIf { it in stream.audioTracks.indices } ?: 0)
+        audio.takeIf { it in stream.audioTracks.indices } ?: 0,
+        VideoCodec.entries.firstOrNull { it.name == codec })
+    var clipMode by remember { mutableStateOf(SkipAction.entries.firstOrNull {
+        it.name == app.prefs.getString("episodeSkip", null)
+    } ?: SkipAction.PROMPT) }
     var resize by rememberSaveable { mutableIntStateOf(0) }
-    val repeatState: MutableState<Boolean> = loop ?: rememberSaveable { mutableStateOf(false) }
-    var repeat by repeatState
+    val mode = order ?: rememberVideoOrder(local = cid == null, playAll = false)
+    fun chooseMode(chosen: VideoOrder) {
+        mode.value = chosen
+        if (!app.prefs.getBoolean("private", false)) app.saveVideoOrder(chosen, local = cid == null)
+    }
+    val cycle = mode.value == VideoOrder.CYCLE
+    val forward = next ?: cycleStart.takeIf { cycle }
+    val repeat = mode.value == VideoOrder.SINGLE || (cycle && forward == null && episode == null)
     var endedAtChoice by remember { mutableStateOf(false) }
-    var autoNext by rememberSaveable { mutableStateOf(app.prefs.getBoolean("autoNext", false)) }
-    val advance by rememberUpdatedState(if (autoNext && !repeat) next else null)
+    val advance by rememberUpdatedState(when {
+        !mode.value.advances || repeat -> null
+        forward != null -> forward
+        mode.value == VideoOrder.RELATED -> related
+        else -> null
+    })
     val player = remember(stream) {
         app.createPlayer().apply {
             setAudioAttributes(AudioAttributes.DEFAULT, true)
             setHandleAudioBecomingNoisy(true)
             setPlaybackSpeed(speed)
             playWhenReady = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
-                app.prefs.getBoolean("auto", true)
+                (episode != null || app.prefs.getBoolean("auto", true))
         }
     }
+    val session = remember(player) { VideoSession(app, player) }
     val captions = remember(player) { CaptionState() }
     val sentDanmaku = remember(player) { SentBullets() }
     var initialized by remember(player) { mutableStateOf(false) }
@@ -332,7 +370,7 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly).build()
     }
     DisposableEffect(player, lifecycle) {
-        val progress = if (owner != null && item != null && cid != null)
+        val progress = if (episode == null && owner != null && item != null && cid != null)
             PlaybackReports(app, owner, item.id.substringBefore('#'), cid) else null
         var started = false
         fun save() {
@@ -350,6 +388,8 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
                     app.writes.launch { app.library.put(Shelf.HISTORY, item, offset) }
                 return
             }
+            if (visit?.node?.edgeId == null && (app.accounts.state.value as? Identity.Signed)?.account === owner)
+                app.writes.launch { app.library.put(Shelf.HISTORY, item, offset, owner.profile.mid) }
             progress?.save(if (ended) -1 else offset / 1000)
         }
         val listener = object : Player.Listener {
@@ -369,17 +409,7 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
                 save()
             }
         }
-        var session: MediaSession? = null
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START && !app.prefs.getBoolean("private", false)) {
-                session = foregroundSession(context, player)
-            } else if (event == Lifecycle.Event.ON_STOP) {
-                player.pause()
-                session?.release()
-                session = null
-            }
-        }
-        lifecycle.addObserver(observer)
+        lifecycle.addObserver(session)
         player.addListener(listener)
         val periodic = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
             while (true) {
@@ -390,9 +420,9 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
         onDispose {
             periodic.cancel()
             save()
-            lifecycle.removeObserver(observer)
+            lifecycle.removeObserver(session)
             player.removeListener(listener)
-            session?.release()
+            session.release()
             player.release()
         }
     }
@@ -444,12 +474,16 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
                 GestureControls(player, Modifier.matchParentSize()) { view.showController() }
             }
             if (!pip && danmaku && cid != null && !error) Overlay(cid, player, sentDanmaku)
-            if (!error) Captions(player, captions, controls && !pip)
+            if (!error) Captions(player, captions, controls && !pip, full)
             if (extras != null && cid != null && item != null)
                 PlaybackExtras(player, view, extras, item.id.substringBefore('#'), cid, showPrompt = !pip && !error)
+            if (episode != null) EpisodeSkip(player, episode.clips, clipMode, !pip && !error)
             if (audioOnly && !error && !pip) Text("听视频中", Modifier.align(Alignment.Center), color = Color.White)
             if (error && pip) Text("播放失败，请展开重试", Modifier.align(Alignment.Center), color = Color.White)
-            if (error && !pip) Button({ error = false; player.prepare(); player.play() }, Modifier.align(Alignment.Center)) {
+            if (error && !pip) Button({
+                if (refreshEpisode != null) refreshEpisode()
+                else { error = false; player.prepare(); player.play() }
+            }, Modifier.align(Alignment.Center)) {
                 Text("播放失败，重试")
             }
             if (!error && endedAtChoice && story != null && visit != null)
@@ -475,33 +509,53 @@ private fun Playback(stream: Stream, cid: Long?, position: Long, item: Entry?, f
             }
             if (cid != null && item != null) {
                 TrackMenu(qualityLabel(selected.quality), stream.options.map(::qualityLabel)) { quality = stream.options[it] }
+                val codecs = stream.videoTracks.filter { it.id == selected.quality }.mapNotNull { it.codec }
+                selected.videoCodec?.let { current ->
+                    TrackMenu("编码 · ${current.name}", codecs.map { it.name }) {
+                        codec = codecs[it].name
+                        if (!app.prefs.getBoolean("private", false))
+                            app.prefs.edit().putString("preferredVideoCodec", codec).apply()
+                    }
+                }
                 if (stream.audioTracks.isNotEmpty()) {
                     TrackMenu("音轨 · " + stream.audioTracks.getOrElse(audio) { stream.audioTracks.first() }.label,
                         stream.audioTracks.map { it.label }) { audio = it }
                 }
-                CaptionMenu(item.id.substringBefore('#'), cid, captions)
-                DanmakuSendButton(cid, item.id.substringBefore('#'), player, sentDanmaku)
-                SponsorSubmitButton(item.id.substringBefore('#'), cid, player)
-                CastTarget.ugc(item.id.substringBefore('#'), cid, item.title)?.let { DlnaButton(it, player) }
+                if (episode == null) {
+                    val bvid = item.id.substringBefore('#')
+                    CaptionMenu(bvid, cid, captions, player.volume == 0f)
+                    DanmakuSendButton(cid, bvid, player, sentDanmaku)
+                    SponsorSubmitButton(bvid, cid, player)
+                    CastTarget.ugc(bvid, cid, item.title)?.let { DlnaButton(it, player) }
+                } else {
+                    episode.episode.bvid?.let { CaptionMenu(it, cid, captions, player.volume == 0f) }
+                    if (episode.clips.isNotEmpty()) {
+                        TrackMenu("片头片尾 · ${clipMode.label}", SkipAction.entries.map { it.label }) {
+                            clipMode = SkipAction.entries[it]
+                            if (!app.prefs.getBoolean("private", false))
+                                app.prefs.edit().putString("episodeSkip", clipMode.name).apply()
+                        }
+                    }
+                    CastTarget.pgc(episode.episode.id, cid, item.title)?.let { DlnaButton(it, player) }
+                }
+            }
+            if (!app.prefs.getBoolean("private", false) && audioServiceDeclared(app)) {
+                FilterChip(session.background, session::toggleBackground, { Text("后台播放") })
             }
             val sizes = listOf("适应", "裁剪", "拉伸")
             TrackMenu(sizes[resize], sizes) { resize = it }
             FilterChip(repeat, {
-                repeat = !repeat
-                if (repeat && autoNext) {
-                    autoNext = false
-                    app.prefs.edit().putBoolean("autoNext", false).apply()
-                }
+                chooseMode(if (repeat) VideoOrder.PAUSE else VideoOrder.SINGLE)
             }, { Text("单集循环") })
             previous?.let { TextButton(it) { Text("上一集") } }
-            next?.let {
-                TextButton(it) { Text("下一集") }
-                FilterChip(autoNext, {
-                    autoNext = !autoNext
-                    if (autoNext) repeat = false
-                    app.prefs.edit().putBoolean("autoNext", autoNext).apply()
-                }, { Text("自动连播") })
+            forward?.let { TextButton(it) { Text("下一集") } }
+            if (!playAll && cid != null && (next != null || cycleStart != null || previous != null)) {
+                FilterChip(cycle, { chooseMode(if (cycle) VideoOrder.PAUSE else VideoOrder.CYCLE) },
+                    { Text("列表循环") })
             }
+            VideoOrderMenu(mode.value, local = cid == null, allowRelated = related != null, choose = ::chooseMode)
+            OfflineCaptionMenu(cached, captions)
+            switchSource?.let { SwitchPlaybackSource(player, cacheKey != null, it) }
         }
     }
 }

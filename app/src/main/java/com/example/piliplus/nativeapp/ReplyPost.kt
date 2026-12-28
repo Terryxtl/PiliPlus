@@ -1,5 +1,13 @@
 package com.example.piliplus.nativeapp
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -21,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import java.util.concurrent.atomic.AtomicReference
 
 // Upstream: lib/pages/video/reply_new (ReplyPage, the comment composer with 表情 and @) and the send in
-// VideoHttp.replyAdd. Pictures, 转到动态 and the @ user picker are not ported (插入内容 is the ReplySearch picker); @ is typed as plain text.
+// VideoHttp.replyAdd. Pictures are uploaded only once the sender confirms.
 
 /** [value] with [piece] replacing the selection, the cursor after it; unchanged when it would pass [limit]. */
 internal fun insertAt(value: TextFieldValue, piece: String, limit: Int = REPLY_LIMIT): TextFieldValue {
@@ -33,7 +41,7 @@ internal fun insertAt(value: TextFieldValue, piece: String, limit: Int = REPLY_L
 }
 
 /**
- * Comment composer: one row with 表情 ([EmotePanel]), the text field (@ mentions as plain text) and 发送.
+ * Comment composer: one row with 表情 ([EmotePanel]), the text field and 发送.
  *
  * [parent] null posts a top-level comment in the area ([oid], [type] as for [ReplyList]); otherwise it
  * replies to that comment (see [asTarget]). Nothing is sent until the user presses 发送 and confirms.
@@ -48,7 +56,6 @@ fun ReplyComposer(
     modifier: Modifier = Modifier, open: Open? = null, onCancel: (() -> Unit)? = null,
     autoFocus: Boolean = false,
 ) {
-    val app = LocalApp.current
     val active = signedIn()
     val colors = MaterialTheme.colorScheme
     if (active == null) {
@@ -62,7 +69,26 @@ fun ReplyComposer(
         }
         return
     }
-    var value by rememberSaveable(oid, type, parent, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    key(oid, type, parent, active.profile.mid) {
+        SignedReplyComposer(active, oid, type, parent, onSent, modifier, onCancel, autoFocus)
+    }
+}
+
+@Composable
+private fun SignedReplyComposer(active: Active, oid: Long, type: Int, parent: ReplyTarget?, onSent: (Reply?) -> Unit,
+                                modifier: Modifier, onCancel: (() -> Unit)?, autoFocus: Boolean) {
+    val app = LocalApp.current
+    val colors = MaterialTheme.colorScheme
+    var value by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
+    var images by rememberSaveable { mutableStateOf(arrayListOf<Uri>()) }
+    var sync by rememberSaveable { mutableStateOf(false) }
+    var mentioning by remember { mutableStateOf(false) }
+    var handles by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(DYN_PIC_LIMIT)) { selected ->
+        val merged = (images + selected).distinct()
+        if (merged.size > DYN_PIC_LIMIT) app.note("最多选择$DYN_PIC_LIMIT 张图片")
+        images = ArrayList(merged.take(DYN_PIC_LIMIT))
+    }
     var panel by rememberSaveable(oid, type, parent) { mutableStateOf(false) }
     var picking by remember(oid, type, parent) { mutableStateOf(false) }
     // The text being confirmed; the dialog is up while it is non-null.
@@ -86,6 +112,8 @@ fun ReplyComposer(
                     if (onCancel != null) IconButton(onCancel) { Icon(Icons.Default.Close, "取消回复") }
                 }
             }
+            if (images.isNotEmpty()) DynImageStrip(images, { i -> images = ArrayList(images.filterIndexed { n, _ -> n != i }) }) {}
+            if (sync && !panel) Text("将同步到动态", Modifier.padding(start = 12.dp), color = colors.primary)
             // One row, so the composer stays short under a list on phones.
             Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -98,31 +126,68 @@ fun ReplyComposer(
                     placeholder = { Text(parent?.hint ?: "输入回复内容", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     minLines = 1, maxLines = if (panel) 3 else 5, interactionSource = typing)
                 FilledTonalButton({ pending = value.text.trim() }, Modifier.padding(start = 8.dp),
-                    enabled = length in 1..REPLY_LIMIT && pending == null) { Text("发送") }
+                    enabled = (length in 1..REPLY_LIMIT || images.isNotEmpty()) && pending == null) { Text("发送") }
             }
             if (length > REPLY_LIMIT - 100) Text("$length/$REPLY_LIMIT", Modifier.align(Alignment.End).padding(end = 16.dp, bottom = 4.dp),
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             if (panel) {
-                TextButton({ picking = true }, Modifier.padding(start = 8.dp)) { Text("插入内容") }
+                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ picking = true }) { Text("插入内容") }
+                    if (parent == null) TextButton({
+                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }, enabled = images.size < DYN_PIC_LIMIT) { Text("图片") }
+                    TextButton({ mentioning = true }) { Text("@用户") }
+                    FilterChip(sync, { sync = !sync }, { Text("转到动态") })
+                }
                 EmotePanel({ value = insertAt(value, it) })
             }
         }
     }
     if (picking) ReplySearchDialog({ item -> value = insertAt(value, item.insertText); picking = false }, { picking = false })
 
+    if (mentioning) Dialog({ mentioning = false }, DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            ContentWidth(Modifier.fillMaxSize()) {
+                DynMentionPicker(active, { mentioning = false }, Modifier.fillMaxSize()) { users ->
+                    val inserted = insertAt(value, users.joinToString("") { "@${it.name} " })
+                    if (inserted == value) app.note("评论不能超过 $REPLY_LIMIT 字")
+                    else {
+                        value = inserted
+                        handles = ArrayList((handles + users.map { "${it.uid}:${it.name}" }).distinct())
+                    }
+                    mentioning = false
+                }
+            }
+        }
+    }
     val text = pending
     if (text != null) {
         val preview = replyMessage(text, parent).trim().let { if (it.length > 200) it.take(200) + "…" else it }
-        ConfirmWrite(if (parent == null) "发表评论？" else "回复 @${parent.name}？", preview, "发送",
+        val picked = images.toList()
+        val extras = ReplyExtras(replyMentions(text, handles.map {
+            DynMentionUser(it.substringBefore(':'), it.substringAfter(':'))
+        }), sync = sync)
+        val summary = preview + (if (picked.isEmpty()) "" else "\n确认后上传 ${picked.size} 张图片") +
+            (if (sync) "\n同时转到动态" else "")
+        ConfirmWrite(if (parent == null) "发表评论？" else "回复 @${parent.name}？", summary, "发送",
             { pending = null }, {
-                val result = app.accounts.scoped(active) { addReply(it, oid, type, text, parent) }
-                result.saved?.let { MyReplies.record(app, it) }
+                val pictures = picked.map { uri ->
+                    val (bytes, mime) = readPickedImage(app, uri)
+                    app.accounts.scoped(active) { uploadDynamicPicture(app.mediaClient, it, bytes, mime) }
+                }
+                val result = app.accounts.scoped(active) { addReply(it, oid, type, text, parent, extras.copy(pictures = pictures)) }
+                if (AppSettings.record.read(app.prefs)) result.saved?.let { saved ->
+                    MyReplies.record(app, if (saved.root == 0L && parent != null) saved.copy(root = parent.root) else saved)
+                }
                 sent.set(result)
             }, {
                 val result = sent.getAndSet(null)
                 pending = null
                 panel = false
                 value = TextFieldValue()
+                images = arrayListOf()
+                handles = arrayListOf()
+                sync = false
                 app.note("发送成功")
                 onSent(result?.reply)
             })

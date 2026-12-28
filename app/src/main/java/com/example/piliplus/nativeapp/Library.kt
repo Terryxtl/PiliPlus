@@ -17,16 +17,43 @@ class Library(private val db: SQLiteConnection) {
             mid TEXT, info TEXT, progress INTEGER, PRIMARY KEY (shelf,id))""")
     }
 
+    // Keep pre-existing rows in the guest partition. Imported files remain device resources.
+    private fun key(shelf: Shelf, owner: Long): String {
+        require(owner >= 0)
+        return if (owner == 0L || shelf == Shelf.LOCAL) shelf.name else "$owner/${shelf.name}"
+    }
+
+    /** Uses the same connection and reentrant monitor as the shelf operations. */
     @Synchronized
-    fun put(shelf: Shelf, item: Entry, position: Long = 0) {
+    internal fun backupTransaction(write: () -> Unit) {
+        db.execSQL("BEGIN IMMEDIATE")
+        try {
+            write()
+            db.execSQL("COMMIT")
+        } catch (failure: Throwable) {
+            try {
+                db.execSQL("ROLLBACK")
+            } catch (rollback: Throwable) {
+                failure.addSuppressed(rollback)
+            }
+            throw failure
+        }
+    }
+
+    @Synchronized
+    fun put(shelf: Shelf, item: Entry, position: Long = 0, owner: Long = 0) {
         db.prepare("INSERT OR REPLACE INTO items VALUES(?,?,?,?,?,?,?,?)").use { s ->
-            listOf(shelf.name, item.id, item.title, item.image, item.by, item.mid, item.info)
+            listOf(key(shelf, owner), item.id, item.title, item.image, item.by, item.mid, item.info)
                 .forEachIndexed { i, text -> s.bindText(i + 1, text) }
             s.bindLong(8, position)
             s.step()
         }
         if (shelf == Shelf.QUERY) {
-            db.execSQL("DELETE FROM items WHERE shelf='QUERY' AND rowid NOT IN (SELECT rowid FROM items WHERE shelf='QUERY' ORDER BY rowid DESC LIMIT 30)")
+            db.prepare("DELETE FROM items WHERE shelf=? AND rowid NOT IN (SELECT rowid FROM items WHERE shelf=? ORDER BY rowid DESC LIMIT 30)").use {
+                it.bindText(1, key(shelf, owner))
+                it.bindText(2, key(shelf, owner))
+                it.step()
+            }
         }
     }
 
@@ -40,26 +67,26 @@ class Library(private val db: SQLiteConnection) {
     }
 
     @Synchronized
-    fun remove(shelf: Shelf, id: String? = null) {
+    fun remove(shelf: Shelf, id: String? = null, owner: Long = 0) {
         db.prepare("DELETE FROM items WHERE shelf=?" + if (id == null) "" else " AND id=?").use {
-            it.bindText(1, shelf.name)
+            it.bindText(1, key(shelf, owner))
             if (id != null) it.bindText(2, id)
             it.step()
         }
     }
 
     @Synchronized
-    fun progress(shelf: Shelf, id: String): Long? =
+    fun progress(shelf: Shelf, id: String, owner: Long = 0): Long? =
         db.prepare("SELECT progress FROM items WHERE shelf=? AND id=?").use {
-            it.bindText(1, shelf.name)
+            it.bindText(1, key(shelf, owner))
             it.bindText(2, id)
             if (it.step()) it.getLong(0) else null
         }
 
     @Synchronized
-    fun list(shelf: Shelf): List<Entry> =
+    fun list(shelf: Shelf, owner: Long = 0): List<Entry> =
         db.prepare("SELECT id,title,image,author,mid,info FROM items WHERE shelf=? ORDER BY rowid DESC").use {
-            it.bindText(1, shelf.name)
+            it.bindText(1, key(shelf, owner))
             buildList { while (it.step()) add(it.entry()) }
         }
 

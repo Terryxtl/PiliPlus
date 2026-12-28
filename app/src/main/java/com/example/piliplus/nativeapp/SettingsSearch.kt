@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 // Port of upstream lib/pages/settings_search: search every native setting row and open it.
 
@@ -60,7 +61,7 @@ private const val SET_ACCOUNT = "账号"
 private const val SET_MESSAGE = "消息"
 private const val SET_LIVE = "直播"
 
-/** Every native setting row that exists today (Personal.kt Settings, Online.kt account rows and the setting pages). */
+/** Existing shortcuts and account destinations, extended by the category fields below. */
 internal val SETTING_ENTRIES: List<SettingEntry> = listOf(
     SettingEntry("首页标签页", SET_GENERAL, "homeTabs", keywords = listOf("标签", "排序", "分区", "隐藏")),
     SettingEntry("首页推荐来源", SET_GENERAL, "feedSettings", keywords = listOf("推荐与动态过滤", "关键词", "Web", "App", "桌面端", "保留首页推荐刷新", "显示上次看到位置提示")),
@@ -73,9 +74,9 @@ internal val SETTING_ENTRIES: List<SettingEntry> = listOf(
     SettingEntry("无痕模式", SET_GENERAL, "settings", "private", listOf("隐私", "历史", "观看记录", "搜索记录", "搜索历史"),
         "不新增观看和搜索记录", toggle = false),
     SettingEntry("弹幕屏蔽", SET_GENERAL, "danmakuBlock", null,
-        listOf("关键词", "正则", "用户", "UID", "过滤", "弹幕", "屏蔽词"), "按关键词、正则或用户隐藏弹幕，仅保存在本机"),
+        listOf("关键词", "正则", "用户", "UID", "过滤", "弹幕", "屏蔽词"), "按关键词、正则或用户过滤，登录后可管理云端规则"),
     SettingEntry("WebDAV 备份", SET_GENERAL, "webdav", null, listOf("备份", "恢复", "还原", "WebDAV", "同步", "导出", "导入"),
-        "把本机设置与资料库备份到自己的 WebDAV 服务，或从中恢复"),
+        "通过本地文件或 WebDAV 备份与恢复，支持上游设置迁移"),
     SettingEntry("空降助手", SET_GENERAL, "sponsorBlock", null,
         listOf("SponsorBlock", "跳过", "赞助", "恰饭", "推广", "三连", "片头", "片尾", "开场", "片段", "精彩时刻", "填充", "离题", "非音乐"),
         "跳过赞助、片头片尾等片段（第三方服务，默认关闭）"),
@@ -85,7 +86,7 @@ internal val SETTING_ENTRIES: List<SettingEntry> = listOf(
         listOf("画质", "分辨率", "清晰度", "360P", "480P", "720P", "1080P")),
     SettingEntry("关于", SET_PLAYBACK, "settings", "about", listOf("版本", "PiliPlus", "许可", "GPL", "开源", "署名", "声明")),
     SettingEntry("账号管理", SET_ACCOUNT, "accounts", null, listOf("切换账号", "多账号", "退出登录", "登出", "移除账号")),
-    SettingEntry("扫码登录", SET_ACCOUNT, "login", null, listOf("登录", "二维码", "添加账号")),
+    SettingEntry("扫码登录", SET_ACCOUNT, "login", null, listOf("登录", "二维码", "添加账号", "密码登录", "短信登录", "Cookie 导入")),
     SettingEntry("同步播放进度", SET_ACCOUNT, "profile", null, listOf("历史", "上传", "进度", "心跳", "观看记录"),
         "在“我的”页的哔哩哔哩账号分组中", signed = true),
     SettingEntry("关注分组", SET_ACCOUNT, "followGroups", null, listOf("分组", "关注", "标签", "新建分组"), signed = true),
@@ -107,7 +108,11 @@ internal val SETTING_ENTRIES: List<SettingEntry> = listOf(
     SettingEntry("应援团消息", SET_MESSAGE, "whisperFolded:group", null, listOf("私信", "折叠", "应援团"), signed = true),
     SettingEntry("直播弹幕屏蔽", SET_LIVE, null, null, listOf("直播", "弹幕", "屏蔽", "关键词", "用户", "等级", "全局屏蔽"),
         "在直播间的弹幕区点“屏蔽”打开，规则保存在账号", signed = true),
-)
+) + AppSettings.fields.filterNot { it.key in setOf("theme", "auto", "dm", "resume", "continuePlayingPart", "private", "separateTracks", "quality") }
+    .map { field ->
+        SettingEntry(field.title, field.group.title, "settings:" + field.key,
+            keywords = (field as? Choice<*>)?.choices?.values?.toList().orEmpty(), summary = field.description)
+    }
 
 /** Case-insensitive match of every whitespace-separated word; titles that match rank first. */
 internal fun searchSettings(query: String, entries: List<SettingEntry> = SETTING_ENTRIES): List<SettingEntry> {
@@ -186,16 +191,17 @@ private fun SettingResult(entry: SettingEntry, open: Open) {
     val details = listOf(entry.group, entry.summary, if (entry.signed) "需登录" else "")
         .filter { it.isNotEmpty() }.joinToString(" · ")
     val prefKey = entry.key
-    val default = entry.toggle
-    if (prefKey != null && default != null) {
-        var checked by remember(prefKey) { mutableStateOf(app.prefs.getBoolean(prefKey, default)) }
+    val field = AppSettings.fields.find { it.key == prefKey || entry.target == "settings:" + it.key }
+    if (field is Flag) {
+        val checked = field.read(rememberSettings(app.prefs))
+        val store = remember(app) { SettingsStore(app.prefs) }
         val change = { on: Boolean ->
-            checked = on
-            app.prefs.edit().putBoolean(prefKey, on).apply()
+            app.writes.launch { if (!store.save(field, on)) app.note("保存失败，请重试") }
+            Unit
         }
         ListItem({ Text(entry.title) }, Modifier.clickable { change(!checked) },
             supportingContent = { Text(details) },
-            trailingContent = { Switch(checked, { change(it) }) })
+            trailingContent = { Switch(checked, change) })
         return
     }
     ListItem({ Text(entry.title) }, Modifier.clickable {

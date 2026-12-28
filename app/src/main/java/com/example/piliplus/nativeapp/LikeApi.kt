@@ -10,7 +10,7 @@ import org.json.JSONObject
 /** A loaded value plus the account's vote on each comment in it, by rpid: 1 liked, 2 disliked, 0 none. */
 internal class Voted<T>(val value: T, val actions: Map<Long, Int>)
 
-private fun JSONObject.voteId(): Long = optLong("rpid").takeIf { it != 0L } ?: str("rpid_str").toLongOrNull() ?: 0L
+private fun JSONObject.voteId(): Long = socialId("rpid")
 
 private fun JSONObject.collectVotes(into: MutableMap<Long, Int>) {
     val id = voteId()
@@ -50,7 +50,7 @@ private fun AccountApi.signedMain(session: Session, oid: Long, type: Int, sort: 
     val next = cursor.obj("pagination_reply").str("next_offset")
     val end = cursor.optBoolean("is_end", false) || next.isEmpty() || next == offset || replies.isEmpty()
     return Voted(ReplyPage(replies.exceptPinned(pinned), pinned, cursor.optInt("all_count", -1),
-        if (end) null else ReplyCursor.Offset(next)), replyVotes(data))
+        if (end) null else ReplyCursor.Offset(next), data.obj("upper").socialId("mid")), replyVotes(data))
 }
 
 private fun AccountApi.signedPaged(session: Session, oid: Long, type: Int, sort: ReplySort, page: Int): Voted<ReplyPage> {
@@ -63,7 +63,7 @@ private fun AccountApi.signedPaged(session: Session, oid: Long, type: Int, sort:
     val size = info.optInt("size", 20).takeIf { it > 0 } ?: 20
     val end = replies.isEmpty() || (count >= 0 && page * size >= count)
     val total = info.optInt("acount", -1).takeIf { it >= 0 } ?: count
-    return Voted(ReplyPage(replies.exceptPinned(pinned), pinned, total, if (end) null else ReplyCursor.Page(page + 1)),
+    return Voted(ReplyPage(replies.exceptPinned(pinned), pinned, total, if (end) null else ReplyCursor.Page(page + 1), data.obj("upper").socialId("mid")),
         replyVotes(data))
 }
 

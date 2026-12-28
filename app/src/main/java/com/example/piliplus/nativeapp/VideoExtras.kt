@@ -166,6 +166,13 @@ internal fun BoxScope.PlaybackExtras(player: Player, view: PlayerView, extras: V
         }
     }
     var prompt by remember(player, cid) { mutableStateOf<SkipSegment?>(null) }
+    var skipped by remember(player, cid) { mutableStateOf<SkipSegment?>(null) }
+    LaunchedEffect(skipped) {
+        if (skipped != null) {
+            delay(6000)
+            skipped = null
+        }
+    }
     LaunchedEffect(player, segments) {
         if (segments.isEmpty() || actions.values.all { it == SkipAction.OFF }) return@LaunchedEffect
         val handled = mutableSetOf<String>()
@@ -177,6 +184,7 @@ internal fun BoxScope.PlaybackExtras(player: Player, view: PlayerView, extras: V
                 first = false
                 if (due != null) {
                     handled += due.id
+                    skipped = due
                     player.seekTo(due.end)
                     app.note("已跳过：${due.category.short}")
                 }
@@ -185,16 +193,22 @@ internal fun BoxScope.PlaybackExtras(player: Player, view: PlayerView, extras: V
             delay(250)
         }
     }
-    val current = prompt
+    val current = prompt ?: skipped
     if (showPrompt && current != null) {
         Surface(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp), shape = MaterialTheme.shapes.small,
             color = MaterialTheme.colorScheme.surface.copy(alpha = .85f)) {
             Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(current.category.short, style = MaterialTheme.typography.labelMedium)
-                TextButton({
+                key(current.id) { SkipVote(current) }
+                if (prompt != null) TextButton({
+                    skipped = current
                     player.seekTo(current.end)
                     prompt = null
                 }) { Text("跳过") }
+                else TextButton({
+                    skipped = null
+                    player.seekTo(current.start)
+                }) { Text("撤销跳过") }
             }
         }
     }

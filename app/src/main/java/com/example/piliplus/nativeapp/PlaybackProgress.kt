@@ -83,7 +83,8 @@ internal fun PiliApp.videoStart(detail: Detail, route: String, account: Active?,
     if (!prefs.getBoolean("resume", true) || prefs.getBoolean("private", false)) return VideoStart(index, 0)
     path.substringAfter('@', "").toLongOrNull()?.let { return VideoStart(index, it.coerceIn(0, MAX_POSITION)) }
     if (account == null) return VideoStart(index, null)
-    val fallback = VideoStart(index, 0)
+    // A valid remote zero means restart. Only missing history can fall back to this UID's local part.
+    val fallback = VideoStart(index, null)
     val key = account.profile.webKey
     if (key.length < 59) return fallback
     return try {

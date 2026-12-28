@@ -13,8 +13,7 @@ import java.util.Locale
 // 音频 (au) items: song/info for the details, web/url for the stream and the uploader's song list
 // (MemberHttp.spaceAudio, the MEM_SPACE playlist upstream opens from 用户音频) for the queue.
 // Music detail and its videos follow lib/http/music.dart (MusicHttp.bgmDetail, bgmRecommend, wishUpdate).
-// 点赞 and 投币 on an 音频 exist only as listener gRPC calls (ThumbUp, CoinAdd, TripleLike) and upstream
-// has no web equivalent for them, so they are left out; 收藏 uses the web folder endpoints upstream uses.
+// Account-specific listener actions are in AudioReactions.kt. Folder changes use the web API.
 
 private const val AUDIO_WEB = "https://www.bilibili.com/audio/music-service-c/web"
 private const val AUDIO_UPPER = "/audio/music-service/web/song/upper"

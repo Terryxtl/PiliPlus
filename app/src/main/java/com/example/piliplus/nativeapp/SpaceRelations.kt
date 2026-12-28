@@ -1,0 +1,65 @@
+package com.example.piliplus.nativeapp
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+
+private enum class Change(val title: String) {
+    FOLLOW("关注这个用户"), UNFOLLOW("取消关注"), BLOCK("加入黑名单"), UNBLOCK("移除黑名单")
+}
+
+@Composable
+internal fun SpaceRelationActions(active: Active, uid: Long, name: String, chat: () -> Unit) {
+    if (active.profile.mid == uid) return
+    val accounts = LocalApp.current.accounts
+    var revision by remember { mutableIntStateOf(0) }
+    Load(uid to revision, {
+        accounts.scoped(active) {
+            val data = signed("/x/relation", it, mapOf("fid" to uid))
+            if (data.optInt("attribute", -1) !in listOf(0, 1, 2, 6, 128) || data.optLong("mid", uid) != uid)
+                throw AccountFailure("当前关系不支持在此修改")
+            parseRelationState(data)
+        }
+    }) { state ->
+        val blocked = state.attribute == 128
+        var ask by remember { mutableStateOf<Change?>(null) }
+        var groups by remember { mutableStateOf(false) }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!blocked) {
+                FilterChip(state.following, { ask = if (state.following) Change.UNFOLLOW else Change.FOLLOW },
+                    { Text(when {
+                        state.special -> "特别关注"
+                        state.attribute == 6 -> "互相关注"
+                        state.attribute == 1 -> "悄悄关注"
+                        state.following -> "已关注 · 在线"
+                        else -> "在线关注"
+                    }) })
+                if (state.following) TextButton({ groups = true }) { Text("设置分组") }
+                TextButton(chat) { Text("发私信") }
+            }
+            val action = if (blocked) Change.UNBLOCK else Change.BLOCK
+            TextButton({ ask = action }) { Text(action.title) }
+        }
+        if (groups) FollowGroupPanel(active, RelationUser(uid, name), { groups = false }) {
+            groups = false
+            revision++
+        }
+        ask?.let { action ->
+            ConfirmWrite("${action.title}？", "$name · UID $uid", "确认", { ask = null }, {
+                accounts.scoped(active) {
+                    when (action) {
+                        Change.FOLLOW, Change.UNFOLLOW -> follow(it, uid, action == Change.FOLLOW)
+                        Change.BLOCK -> whisperApply(it, active.profile.webKey, uid, WhisperLinkChange.Block(true))
+                        Change.UNBLOCK -> unblock(it, uid)
+                    }
+                }
+            }, { ask = null; revision++ })
+        }
+    }
+}

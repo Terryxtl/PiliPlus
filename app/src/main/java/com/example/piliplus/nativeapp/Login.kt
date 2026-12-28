@@ -6,6 +6,8 @@ import android.view.WindowManager
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material3.*
@@ -40,7 +42,7 @@ fun AccountCard(open: Open) {
     }, supportingContent = {
         Text(when {
             active != null -> "UID ${active.profile.mid}"
-            guest != null -> guest.reason.ifEmpty { "记录和收藏仅保存在本机" }
+            guest != null -> guest.reason.ifEmpty { "资料仅存本机 · 也可用密码、短信或 Cookie 登录" }
             else -> "验证通过前不会读取在线记录"
         })
     }, leadingContent = {
@@ -93,7 +95,7 @@ fun ManageAccounts(open: Open, back: () -> Unit) {
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Heading("账号管理", back)
         ContentWidth { Column(Modifier.fillMaxWidth()) {
-            Text("切换前会验证登录状态。切换成功后需重新开启进度同步。", Modifier.padding(16.dp))
+            Text("切换前会验证登录状态。切换成功后需重新开启进度同步和个性化推荐。", Modifier.padding(16.dp))
             for (mid in roster.ids) {
                 ListItem({ Text("UID $mid") }, supportingContent = {
                     if (current?.mid == mid) Text("当前账号 · ${current.name}")
@@ -107,7 +109,7 @@ fun ManageAccounts(open: Open, back: () -> Unit) {
                             val token = accounts.ticket()
                             scope.launch {
                                 try {
-                                    withContext(Dispatchers.IO) { accounts.switchTo(token, mid) }
+                                    cancellableCalls { accounts.switchTo(token, mid, it) }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -125,6 +127,16 @@ fun ManageAccounts(open: Open, back: () -> Unit) {
             if (error.isNotEmpty()) Text(error, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
             OutlinedButton({ open("login") }, Modifier.padding(16.dp), enabled = switching == null) {
                 Text("扫码添加账号")
+            }
+            (identity as? Identity.Signed)?.account?.let { owner ->
+                val enabled by owner.recommendations
+                ListItem({ Text("个性化推荐") },
+                    Modifier.toggleable(enabled, role = Role.Switch, onValueChange = owner::personalize),
+                    supportingContent = {
+                    Text("本次登录使用 UID ${owner.profile.mid} 获取推荐。仅主动选择平台反馈才提交。")
+                }, trailingContent = { Switch(enabled, null) })
+                if (!owner.session.canUseApp()) Text("当前会话仅支持 Web 和桌面端个性化推荐。App 端和平台反馈需要有效的 App 授权。",
+                    Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
             }
         } }
     }
@@ -156,6 +168,7 @@ fun Login(back: () -> Unit) {
     val window = requireNotNull(LocalActivity.current).window
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state by app.accounts.state.collectAsState()
+    var method by remember { mutableStateOf(LoginMethod.QR) }
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     var status by remember { mutableStateOf("正在生成二维码") }
     var attempt by remember { mutableIntStateOf(0) }
@@ -179,19 +192,20 @@ fun Login(back: () -> Unit) {
         LaunchedEffect(Unit) { back() }
         return
     }
-    if (active && state !is Identity.Checking) {
+    val available = active && state !is Identity.Checking
+    if (available && method == LoginMethod.QR) {
         val token = remember(attempt) { app.accounts.ticket() }
         DisposableEffect(token) { onDispose { app.accounts.cancel(token) } }
         LaunchedEffect(token) {
             bitmap = null
             status = "正在生成二维码"
             try {
-                val challenge = withContext(Dispatchers.IO) { app.accounts.api.challenge() }
+                val challenge = cancellableCalls { app.accounts.api.observing(it).challenge() }
                 bitmap = withContext(Dispatchers.Default) { qrBitmap(challenge.url) }
                 status = "等待扫码"
                 repeat(60) {
                     delay(2000)
-                    when (val scan = withContext(Dispatchers.IO) { app.accounts.api.poll(challenge) }) {
+                    when (val scan = cancellableCalls { app.accounts.api.observing(it).poll(challenge) }) {
                         Scan.Waiting -> Unit
                         Scan.Confirm -> status = "已扫码，请在官方客户端确认"
                         Scan.Timeout -> {
@@ -202,7 +216,7 @@ fun Login(back: () -> Unit) {
                         is Scan.Approved -> {
                             bitmap = null
                             status = "正在核对账号"
-                            withContext(Dispatchers.IO) { app.accounts.verify(token, scan.session) }
+                            cancellableCalls { app.accounts.verify(token, scan.session, started = it) }
                             return@LaunchedEffect
                         }
                     }
@@ -218,7 +232,19 @@ fun Login(back: () -> Unit) {
         }
     }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-        Heading("扫码登录", back)
+        Heading("登录", back)
+        ContentWidth {
+            TabRow(method.ordinal) {
+                LoginMethod.entries.forEach { option ->
+                    Tab(method == option, onClick = { method = option }, text = { Text(option.title) })
+                }
+            }
+        }
+        if (!available) return@Column
+        if (method != LoginMethod.QR) {
+            ContentWidth { key(method) { PassportForm(method) } }
+            return@Column
+        }
         // The QR code keeps a fixed size; the rest is capped so the notes stay readable on tablets.
         ContentWidth { Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("请用哔哩哔哩客户端扫一扫", style = MaterialTheme.typography.titleMedium,

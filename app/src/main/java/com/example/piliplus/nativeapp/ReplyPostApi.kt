@@ -1,6 +1,7 @@
 package com.example.piliplus.nativeapp
 
 import org.json.JSONObject
+import org.json.JSONArray
 
 // Upstream: lib/http/video.dart (VideoHttp.replyAdd) and lib/http/reply.dart (ReplyHttp.getEmoteList),
 // URLs Api.replyAdd and Api.myEmote in lib/http/api.dart.
@@ -32,13 +33,35 @@ internal data class SentReply(val reply: Reply?, val saved: SavedReply?)
 internal fun replyMessage(text: String, target: ReplyTarget?): String =
     if (target != null && target.nested && target.name.isNotBlank()) " 回复 @${target.name} : $text" else text
 
-/** The form for /x/v2/reply/add; csrf is added by the signed gateway. Plain-text @ mentions only. */
-internal fun replyForm(oid: Long, type: Int, message: String, target: ReplyTarget?): Map<String, Any> = buildMap {
+internal data class ReplyExtras(val mentions: Map<String, Long> = emptyMap(), val pictures: List<DynPicture> = emptyList(),
+                               val sync: Boolean = false)
+
+/** Only send intact handles selected in the picker. Typing @name never invents a uid. */
+internal fun replyMentions(text: String, users: List<DynMentionUser>): Map<String, Long> = buildMap {
+    val names = users.associateBy { it.name }
+    Regex("@([^\\s@]+)").findAll(text).forEach { match ->
+        val name = match.groupValues[1]
+        val uid = names[name]?.uid?.toLongOrNull()
+        if (uid != null && uid > 0) put(name, uid)
+    }
+}
+
+/** The form for /x/v2/reply/add; csrf is added by the signed gateway. */
+internal fun replyForm(oid: Long, type: Int, message: String, target: ReplyTarget?,
+                       extras: ReplyExtras = ReplyExtras()): Map<String, Any> = buildMap {
     put("type", type)
     put("oid", oid)
     if (target != null && target.root > 0) put("root", target.root)
     if (target != null && target.parent > 0) put("parent", target.parent)
     put("message", message)
+    if (extras.sync) put("sync_to_dynamic", 1)
+    if (extras.mentions.isNotEmpty()) put("at_name_to_mid", JSONObject(extras.mentions).toString())
+    if (extras.pictures.isNotEmpty()) {
+        require(target == null && extras.pictures.size <= DYN_PIC_LIMIT)
+        put("pictures", JSONArray(extras.pictures.map {
+            JSONObject().put("img_src", it.src).put("img_width", it.width).put("img_height", it.height).put("img_size", it.size)
+        }).toString())
+    }
 }
 
 /** Reads the `data` of a successful /x/v2/reply/add. */
@@ -52,13 +75,14 @@ internal fun sentReply(data: JSONObject): SentReply {
  * Posts a comment ([target] null) or a reply. Sent only from the composer's 发送 after confirmation;
  * never retried. Known refusal codes get a readable explanation.
  */
-internal fun AccountApi.addReply(session: Session, oid: Long, type: Int, text: String, target: ReplyTarget?): SentReply {
+internal fun AccountApi.addReply(session: Session, oid: Long, type: Int, text: String, target: ReplyTarget?,
+                                 extras: ReplyExtras = ReplyExtras()): SentReply {
     if (oid <= 0) throw AccountFailure("无效的评论区")
     val body = text.trim()
-    if (body.isEmpty()) throw AccountFailure("请输入评论内容")
+    if (body.isEmpty() && extras.pictures.isEmpty()) throw AccountFailure("请输入评论内容")
     if (body.length > REPLY_LIMIT) throw AccountFailure("评论不能超过 $REPLY_LIMIT 字")
     val data = try {
-        signed(REPLY_ADD, session, form = replyForm(oid, type, replyMessage(body, target), target))
+        signed(REPLY_ADD, session, form = replyForm(oid, type, replyMessage(body, target), target, extras))
     } catch (e: AccountFailure) {
         throw AccountFailure(replyFailureText(e.message.orEmpty()))
     }

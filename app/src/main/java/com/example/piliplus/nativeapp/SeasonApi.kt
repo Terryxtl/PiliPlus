@@ -22,7 +22,8 @@ internal fun contentRoute(input: String): String? {
     return "${match.groupValues[1]}:$id"
 }
 
-internal data class Episode(val id: Long, val cid: Long, val title: String, val badge: String, val available: Boolean)
+internal data class Episode(val id: Long, val cid: Long, val title: String, val badge: String, val available: Boolean,
+                            val bvid: String? = null)
 internal data class Chapter(val title: String, val episodes: List<Episode>)
 internal data class Season(val entry: Entry, val summary: String, val chapters: List<Chapter>, val siblings: List<Entry>)
 
@@ -33,7 +34,7 @@ internal fun JSONObject.seasonEntry(): Entry? {
         str("cover").https(), str("index_show").ifBlank { obj("new_ep").str("desc") })
 }
 
-private fun JSONObject.canWatch(): Boolean {
+internal fun JSONObject.canWatch(): Boolean {
     val rights = obj("rights")
     if (rights.has("can_watch") && rights.optInt("can_watch") != 1) return false
     return try {
@@ -59,9 +60,9 @@ internal fun Bili.season(route: String): Season {
             val name = listOf(item.str("title"), item.str("long_title")).filter(String::isNotBlank)
                 .joinToString(" · ").ifBlank { item.str("show_title").ifBlank { "EP$ep" } }
             val badge = item.str("badge")
-            val available = allowed && cid > 0 && item.optInt("status") == 2 && item.canWatch() &&
+            val available = allowed && group.canWatch() && cid > 0 && item.optInt("status") == 2 && item.canWatch() &&
                 listOf("会员", "付费", "试看", "购买", "限免", "预告").none { it in badge }
-            Episode(ep, cid, name, badge, available)
+            Episode(ep, cid, name, badge, available, videoId(item.str("bvid")))
         }.distinctBy { it.id }
         return if (episodes.isEmpty()) null else Chapter(title, episodes)
     }
@@ -74,19 +75,10 @@ internal fun Bili.season(route: String): Season {
     return Season(entry, data.str("evaluate"), chapters, siblings)
 }
 
+// Keep the single-source contract for existing consumers.
 internal fun Bili.episodeUrl(episode: Episode): String {
-    if (!episode.available) throw IOException("服务未明确允许公开播放")
-    val data = api("/pgc/player/web/v2/playurl", "ep_id" to episode.id, "cid" to episode.cid,
-        "qn" to 16, "fnval" to 1, "fnver" to 0).getJSONObject("result")
-    val video = data.getJSONObject("video_info")
-    data.checkAccess()
-    data.obj("arc").checkAccess()
-    video.checkAccess()
-    val segment = video.list("durl").singleOrNull()
-    segment?.checkAccess()
-    val url = segment?.str("url").orEmpty()
-    if (video.optInt("quality") != 16 || !allowedMedia(url) ||
-        video.list("support_formats").any { it.optInt("quality") == 16 && !it.canWatch() })
+    val stream = episodeMedia(episode, 16, false).stream
+    if (stream.quality != 16 || stream.urls.size != 1 || stream.videoTracks.isNotEmpty())
         throw IOException("服务未提供可用的公开单段视频")
-    return url
+    return stream.urls.single()
 }

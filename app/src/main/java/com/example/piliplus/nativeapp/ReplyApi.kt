@@ -13,6 +13,10 @@ import java.util.Locale
  * 17 text dynamic (oid = dynamic id).
  */
 
+// Android JSONObject.optLong converts string values via Double and loses low bits of large IDs.
+internal fun JSONObject.socialId(key: String): Long =
+    str("${key}_str").toLongOrNull()?.takeIf { it > 0 } ?: str(key).toLongOrNull()?.takeIf { it > 0 } ?: 0L
+
 /** [mode] is the value for /x/v2/reply/main, [legacy] the `sort` for the paged /x/v2/reply. */
 enum class ReplySort(val label: String, internal val mode: Int, internal val legacy: Int) {
     HOT("最热", 3, 1), NEW("最新", 2, 0)
@@ -36,7 +40,8 @@ data class Reply(
 )
 
 /** [next] is null at the end of the list. [total] is -1 when the service did not say. */
-data class ReplyPage(val replies: List<Reply>, val pinned: List<Reply>, val total: Int, val next: ReplyCursor?)
+data class ReplyPage(val replies: List<Reply>, val pinned: List<Reply>, val total: Int, val next: ReplyCursor?,
+                     val owner: Long = 0)
 data class ReplyThread(val root: Reply?, val replies: List<Reply>, val total: Int, val next: Int?)
 
 internal fun Bili.replies(oid: Long, type: Int, sort: ReplySort, cursor: ReplyCursor = ReplyCursor.START): ReplyPage {
@@ -114,7 +119,7 @@ internal fun JSONObject.reply(pinned: Boolean = false, nested: Boolean = false):
     val member = obj("member")
     val content = obj("content")
     val control = obj("reply_control")
-    fun id(key: String) = optLong(key).takeIf { it != 0L } ?: str(key + "_str").toLongOrNull() ?: 0L
+    fun id(key: String) = socialId(key)
     val mid = member.str("mid").ifBlank { str("mid") }.takeIf { (it.toLongOrNull() ?: 0L) > 0 }.orEmpty()
     val time = replyTime(optLong("ctime")).ifEmpty { control.str("time_desc").removeSuffix("发布") }
     return Reply(

@@ -88,27 +88,35 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
     var messages by rememberSaveable { mutableStateOf(app.prefs.getBoolean("dm", true)) }
     // Room whose recent danmaku the side pane shows; set only while a line is playing.
     var chat by remember { mutableStateOf<Long?>(null) }
+    val feed = rememberLiveFeed(chat, messages)
+    var focus by remember { mutableStateOf(false) }
+    LaunchedEffect(chat) { if (chat == null) focus = false }
+    androidx.activity.compose.BackHandler(focus) { focus = false }
     Column {
-        Heading("直播间", back) {
+        Heading("直播间", { if (focus) focus = false else back() }) {
+            if (chat != null) TextButton({ focus = !focus }) { Text(if (focus) "退出纯享" else "纯享") }
             TextButton({ revision++ }) { Text("刷新房间") }
         }
         // Both layouts share one tree (only modifiers and trailing branches differ), so
         // rotating between them keeps the loaded room, the player and the chosen line.
         BoxWithConstraints(Modifier.weight(1f)) {
             // Wide: cap the 16:9 player so it and its status row fit the pane height.
-            val playerWidth = if (wide && constraints.hasBoundedHeight)
+            val playerWidth = if (wide && !focus && constraints.hasBoundedHeight)
                 ((maxHeight - 64.dp) * (16f / 9f)).coerceAtLeast(160.dp) else Dp.Unspecified
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(if (wide) .65f else 1f).verticalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Load(revision, { app.api.guest { room(id) } }) { room ->
-                        if (!wide) RoomInfo(room)
+                        val updated = room.copy(title = feed.title.ifBlank { room.title }, watched = feed.watched.ifBlank { room.watched })
+                        if (!wide && !focus) RoomInfo(updated)
                         if (room.status != null && room.status != 1) Text(statusText(room.status))
                         else Load(quality, { app.api.guest { livePlay(room.id, quality) } }) player@{ play ->
                             if (play.status != 1) Text(statusText(play.status))
                             else {
                                 var blocked by remember { mutableStateOf(false) }
-                                val ended = if (blocked) null else watchStatus(room, play.quality)
+                                var stopped by remember { mutableStateOf(false) }
+                                if (feed.ended) SideEffect { stopped = true }
+                                val ended = if (blocked) null else if (stopped || feed.ended) "未开播或已下播" else watchStatus(room, play.quality)
                                 if (ended != null) {
                                     Failure(ended) { revision++ }
                                     return@player
@@ -124,12 +132,17 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                                             }
                                         }
                                     }
+                                    if (messages && !blocked && !focus) Box(
+                                        Modifier.widthIn(max = playerWidth).fillMaxWidth().aspectRatio(16f / 9f)
+                                    ) { LiveOverlay(feed) }
                                 }
                                 if (blocked) return@player
                                 DisposableEffect(room.id) {
                                     chat = room.id
                                     onDispose { chat = null }
                                 }
+                                if (focus) return@player
+                                feed.online?.let { Text("在线 $it", style = MaterialTheme.typography.bodySmall) }
                                 if (quality > 0 && quality != play.quality)
                                     Text("所选画质不可用，当前为${play.options[play.quality]}")
                                 Choices(play.options.values.toList(), play.options.keys.indexOf(play.quality)) {
@@ -140,11 +153,12 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                                 }
                                 if (!wide) {
                                     DanmakuSwitch(messages) { messages = it }
-                                    if (messages) RecentMessages(room.id)
+                                    if (messages) LiveMessages(feed, room.id, open)
                                 }
                             }
                         }
-                        if (wide) RoomInfo(room)
+                        if (focus) return@Load
+                        if (wide) RoomInfo(updated)
                         if (room.anchor.isNotBlank()) TextButton({ open("user:${room.uid}") }, enabled = room.uid > 0) {
                             Text("主播 · ${room.anchor}")
                         }
@@ -155,7 +169,7 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                         Spacer(Modifier.height(16.dp))
                     }
                 }
-                if (wide) {
+                if (wide && !focus) {
                     VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                     Column(Modifier.weight(.35f).fillMaxHeight()) {
                         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -165,7 +179,7 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             else {
                                 DanmakuSwitch(messages) { messages = it }
-                                if (messages) RecentMessages(current)
+                                if (messages) LiveMessages(feed, current, open)
                             }
                         }
                         chat?.let { LiveSendBar(it, open) }
@@ -173,7 +187,7 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                 }
             }
         }
-        if (!wide) chat?.let { LiveSendBar(it, open) }
+        if (!wide && !focus) chat?.let { LiveSendBar(it, open) }
     }
 }
 
@@ -214,39 +228,4 @@ private fun watchStatus(room: Room, qn: Int): String? {
         }
     }
     return stopped
-}
-
-@Composable
-private fun RecentMessages(id: Long) {
-    val api = LocalApp.current.api
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var refresh by remember { mutableIntStateOf(0) }
-    var batch by remember { mutableStateOf<List<LiveMessage>?>(null) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    val rules = rememberLiveDmRules(id)
-    LaunchedEffect(id, refresh, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            if (failure != null) return@repeatOnLifecycle
-            while (isActive) {
-                try {
-                    batch = api.guest { recentMessages(id) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    failure = e.readable()
-                    break
-                }
-                delay(15_000)
-            }
-        }
-    }
-    Text("近期弹幕 · 每 15 秒刷新", style = MaterialTheme.typography.titleSmall)
-    when {
-        failure != null -> Failure(failure!!) { failure = null; batch = null; refresh++ }
-        batch == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-        batch!!.isEmpty() -> Text("暂无弹幕")
-        else -> batch!!.asReversed().filter { liveDanmakuAllowed(it.text, 0, rules, it.author) }.forEach {
-            Text(listOf(it.author, it.text).filter(String::isNotBlank).joinToString("  "), style = MaterialTheme.typography.bodyMedium)
-        }
-    }
 }

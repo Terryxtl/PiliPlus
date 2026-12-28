@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,66 +47,107 @@ private const val TAB_SEASONS = 8
 private const val TAB_COINS = 9
 private const val TAB_LIKES = 10
 
-// Falls back to the name on the first public post, as the space page did before the card existed.
-private suspend fun loadSpaceCard(app: PiliApp, mid: String): SpaceCard = try {
-    app.api.guest { spaceCard(mid) }
-} catch (e: CancellationException) {
-    throw e
-} catch (_: Exception) {
-    val posts = withContext(Dispatchers.IO) { runCatching { app.api.posts(mid) }.getOrDefault(emptyList()) }
-    SpaceCard(mid, posts.firstOrNull()?.by?.ifBlank { null } ?: "UID $mid")
-}
-
 @Composable
 fun Member(mid: String, open: Open, back: () -> Unit) {
+    val uid = mid.toLongOrNull()?.takeIf { it > 0 && it.toString() == mid }
+    if (uid == null) {
+        Column {
+            Heading("用户空间", back)
+            Text("无效的用户", Modifier.padding(20.dp))
+        }
+        return
+    }
     val app = LocalApp.current
     val layout = rememberWindowLayout()
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    var searching by rememberSaveable { mutableStateOf(false) }
-    val card by produceState<SpaceCard?>(null, mid) { value = loadSpaceCard(app, mid) }
     val active = signedIn()
-    val uid = mid.toLongOrNull()
+    val own = uid == active?.profile?.mid
+    var tab by rememberSaveable(mid) { mutableIntStateOf(0) }
+    var searching by rememberSaveable(mid) { mutableStateOf(false) }
+    var folder by rememberSaveable(mid) { mutableLongStateOf(0) }
+    var folderName by rememberSaveable(mid) { mutableStateOf("") }
+    var season by rememberSaveable(mid) { mutableStateOf(false) }
+    var compact by rememberSaveable(mid) { mutableStateOf(false) }
+    var chat by remember(mid, active) { mutableStateOf(false) }
+    val tabs = rememberSaveableStateHolder()
+    var retry by remember(mid) { mutableIntStateOf(0) }
+    val result by produceState<Result<SpaceCard>?>(null, mid, retry) {
+        value = null
+        try {
+            value = Result.success(app.api.guest { spaceCard(mid) })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            value = Result.failure(e)
+        }
+    }
+    val card = result?.getOrNull()
+    val leave: () -> Unit = {
+        when {
+            chat -> chat = false
+            searching -> searching = false
+            tab == TAB_FOLDERS && folder > 0 -> folder = 0
+            else -> back()
+        }
+    }
+    BackHandler(chat || searching || (tab == TAB_FOLDERS && folder > 0), leave)
+    if (chat && active != null && !own) {
+        key(active, uid) { WhisperConversation(active, uid, card?.name ?: "UID $mid", open, leave) }
+        return
+    }
     val header: @Composable (Boolean) -> Unit = { wide ->
-        SpaceHeader(mid, card, wide)
+        val failure = result?.exceptionOrNull()
+        if (failure == null) SpaceHeader(mid, card, wide, open)
+        else Failure(failure.spaceMessage()) { retry++ }
         RelationLinks(mid, open)
-        if (active != null && uid != null) key(active, uid) { FollowAction(active, uid) }
+        if (own) TextButton({ open("spaceSettings") }, Modifier.padding(start = 8.dp)) { Text("空间隐私") }
+        else if (active != null) key(active, uid) {
+            SpaceRelationActions(active, uid, card?.name ?: "UID $mid") { chat = true }
+        }
+    }
+    val content: @Composable () -> Unit = {
+        if (searching) SpaceSearch(mid, card, open, leave)
+        else {
+            Choices(SpaceTabs, tab) { tab = it }
+            tabs.SaveableStateProvider(tab) {
+                if (tab == TAB_FOLDERS) SpaceFoldersTab(mid, open, folder, folderName, season, leave) {
+                    folderName = it.title
+                    season = it.season
+                    folder = it.id
+                } else SpaceTab(tab, mid, card, open) { tab = it }
+            }
+        }
     }
     Column {
-        Heading("UID $mid", back) {
-            // Upstream's follow button reads 编辑资料 on the user's own space.
-            if (active != null && uid == active.profile.mid) TextButton({ open("editProfile") }) { Text("编辑资料") }
+        Heading(if (compact && !layout.twoPane) card?.name ?: "UID $mid" else "UID $mid", leave) {
+            if (!layout.twoPane && !searching) IconButton({ compact = !compact }) {
+                Icon(if (compact) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                    if (compact) "展开资料" else "收起资料")
+            }
+            if (own) TextButton({ open("editProfile") }) { Text("编辑资料") }
             if (!searching) IconButton({ searching = true }) { Icon(Icons.Default.Search, "搜索空间") }
             IconButton({ app.external("https://space.bilibili.com/$mid") }) { Icon(Icons.Default.Person, "网页空间") }
-            if (uid != null) SpaceExtrasMenu(uid, open)
+            SpaceExtrasMenu(uid, open)
         }
-        if (searching && !layout.twoPane) {
-            // Compact windows give the whole page below the heading to the search.
-            SpaceSearch(mid, card, open) { searching = false }
-        } else if (layout.twoPane) {
-            // Wide windows keep the profile column on the left and the selected tab on the right.
+        if (layout.twoPane) {
             TwoPane(layout, primaryWeight = .34f, primary = { pane ->
                 Column(pane.verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) { header(true) }
-            }) { pane ->
-                Column(pane) {
-                    if (searching) SpaceSearch(mid, card, open) { searching = false }
-                    else {
-                        Choices(SpaceTabs, tab) { tab = it }
-                        SpaceTab(tab, mid, card, open) { tab = it }
+            }) { pane -> Column(pane) { content() } }
+        } else BoxWithConstraints(Modifier.fillMaxSize()) {
+            val limit = maxHeight * .45f
+            Column {
+                if (!compact && !searching) ContentWidth {
+                    Column(Modifier.fillMaxWidth().heightIn(max = limit).verticalScroll(rememberScrollState())) {
+                        header(false)
                     }
                 }
+                content()
             }
-        } else {
-            ContentWidth { Column(Modifier.fillMaxWidth()) {
-                header(false)
-                Choices(SpaceTabs, tab) { tab = it }
-            } }
-            SpaceTab(tab, mid, card, open) { tab = it }
         }
     }
 }
 
 @Composable
-private fun SpaceHeader(mid: String, card: SpaceCard?, wide: Boolean) {
+private fun SpaceHeader(mid: String, card: SpaceCard?, wide: Boolean, open: Open) {
     if (card == null) {
         LinearProgressIndicator(Modifier.fillMaxWidth())
         return
@@ -133,7 +175,12 @@ private fun SpaceHeader(mid: String, card: SpaceCard?, wide: Boolean) {
     if (counts.isNotEmpty()) Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(24.dp)) {
         counts.forEach { (label, value) ->
-            Column {
+            val destination = when (label) {
+                "关注" -> "followings:$mid"
+                "粉丝" -> "fans:$mid"
+                else -> null
+            }
+            Column(if (destination == null) Modifier else Modifier.clickable { open(destination) }) {
                 Text(spaceCount(value), style = MaterialTheme.typography.titleSmall)
                 Text(label, style = MaterialTheme.typography.bodySmall, color = muted)
             }
@@ -151,7 +198,6 @@ private fun SpaceTab(tab: Int, mid: String, card: SpaceCard?, open: Open, select
         TAB_VIDEOS -> SpaceVideos(mid, open)
         2 -> SpaceDynamicsTab(mid, card, open)
         3 -> SpaceCollectionsTab(mid, open)
-        TAB_FOLDERS -> SpaceFoldersTab(mid, open)
         5 -> SpaceProfile(mid, card)
         6 -> SpaceArticlesTab(mid, open)
         TAB_OPUS -> SpaceOpusTab(mid, card, open)
@@ -227,14 +273,7 @@ private fun SpaceHomeTab(mid: String, open: Open, select: (Int) -> Unit) {
 
 @Composable
 private fun SpaceVideos(mid: String, open: Open) {
-    val api = LocalApp.current.api
-    val cell = feedCell(rememberWindowLayout())
-    var order by rememberSaveable { mutableIntStateOf(0) }
-    Column {
-        Choices(listOf("最新发布", "最多播放"), order) { order = it }
-        val sort = if (order == 1) "click" else "pubdate"
-        Feed(listOf("space", mid, sort), open, cell = cell) { page -> api.guest { spaceVideos(mid, page, sort) } }
-    }
+    SpaceWebVideosTab(mid.toLong(), open, includeZones = true)
 }
 
 /**
@@ -278,11 +317,22 @@ private fun SpaceDynamicsTab(mid: String, card: SpaceCard?, open: Open) {
             }
         } else {
             val pinMenu: (@Composable (DynamicPost, () -> Unit) -> Unit)? = active?.takeIf { it.profile.mid == uid }?.let { owner ->
-                @Composable { post: DynamicPost, reload: () -> Unit -> SpacePinAction(owner, post, reload) }
+                @Composable { post: DynamicPost, reload: () -> Unit -> if (post.author.mid.toLongOrNull() == uid) SpacePinAction(owner, post, reload) }
             }
-            DynamicFeedList(listOf("spaceDynamics", mid, active), "暂无公开动态", open, active, menu = pinMenu) { offset ->
-                if (active != null) app.accounts.scoped(active) { spaceDynamics(it, uid, offset) }
-                else app.api.guest { spaceDynamics(uid, offset) }
+            if (active?.profile?.mid == uid) {
+                TextButton({ open("dynamicCreate") }, Modifier.padding(start = 12.dp)) { Text("发动态") }
+            }
+            var hidden by remember(mid, active) { mutableStateOf(false) }
+            if (hidden) Failure("该用户未公开这一栏") { hidden = false }
+            else DynamicFeedList(listOf("spaceDynamics", mid, active), "暂无公开动态", open, active, menu = pinMenu) { offset ->
+                try {
+                    if (active != null) app.accounts.scoped(active) { spaceDynamics(it, uid, offset) }
+                    else app.api.guest { spaceDynamics(uid, offset) }
+                } catch (e: java.io.IOException) {
+                    if (!e.isSpacePrivate()) throw e
+                    withContext(Dispatchers.Main.immediate) { hidden = true }
+                    DynamicFeedPage(emptyList(), null)
+                }
             }
         }
     }
@@ -325,25 +375,95 @@ private fun SpaceCollectionsTab(mid: String, open: Open) {
 }
 
 @Composable
-private fun SpaceFoldersTab(mid: String, open: Open) {
+private fun SpaceFoldersTab(
+    mid: String, open: Open, folder: Long, title: String, season: Boolean,
+    leave: () -> Unit, pick: (SpaceFolder) -> Unit,
+) {
     val api = LocalApp.current.api
     val cell = feedCell(rememberWindowLayout())
-    var chosen by rememberSaveable { mutableLongStateOf(0L) }
-    var chosenName by rememberSaveable { mutableStateOf("") }
-    BackHandler(chosen > 0) { chosen = 0L }
-    if (chosen <= 0) ContentWidth {
-        PagedList<SpaceFolder>("folders:$mid", { page -> api.guest { spaceFolders(mid, page) }.let { it.items to it.more } },
-            { it.id }, "暂无公开收藏夹") { folder ->
-            CoverLine(folder.title, folder.cover,
-                listOf("${folder.count} 个内容", folder.intro).filter { it.isNotBlank() }.joinToString("\n")) {
-                chosenName = folder.title
-                chosen = folder.id
+    val scroll = rememberLazyListState()
+    val created = remember(mid) { FolderSection() }
+    val collected = remember(mid) { FolderSection() }
+    if (folder > 0) {
+        Column {
+            SubHeading(title, "返回收藏夹列表", leave)
+            var order by rememberSaveable(folder, season) { mutableIntStateOf(0) }
+            if (!season) Choices(listOf("最近收藏", "最多播放", "最新发布"), order) { order = it }
+            val sort = listOf("mtime", "view", "pubtime")[order]
+            SpacePaged(listOf("folder", folder, season, sort), open, cell = cell, empty = "暂无可播放的视频") { page, _ ->
+                api.guest { spaceMedia(folder, season, page, sort) }
             }
         }
-    } else Column {
-        val folder = chosen
-        SubHeading(chosenName, "返回收藏夹列表") { chosen = 0L }
-        Feed("folder:$folder", open, cell = cell) { page -> api.guest { spaceFolderVideos(folder, page) } }
+        return
+    }
+    val sections = listOf("创建的收藏夹" to created, "订阅的合集和收藏夹" to collected)
+    for ((_, section) in sections) key(section) {
+        LaunchedEffect(section.page, section.attempt) {
+            if (!section.loading) return@LaunchedEffect
+            try {
+                val batch = api.guest {
+                    if (section === created) spaceFolders(mid, section.page) else spaceSubscriptions(mid, section.page)
+                }
+                val merged = (section.folders + batch.items).distinctBy { it.id to it.season }
+                section.more = batch.more && (batch.items.isEmpty() || merged.size > section.folders.size)
+                section.folders = merged
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e.isSpacePrivate()) section.folders = emptyList()
+                section.error = e.spaceMessage()
+            }
+            section.loading = false
+        }
+    }
+    ContentWidth {
+        LazyColumn(Modifier.fillMaxSize(), state = scroll) {
+            sections.forEach { (label, section) ->
+                item(key = label) {
+                    ListItem({ Text(label, style = MaterialTheme.typography.titleSmall) },
+                        Modifier.clickable { section.expanded = !section.expanded },
+                        trailingContent = { Text(if (section.expanded) "收起" else "展开") })
+                }
+                if (section.expanded) {
+                    items(section.folders, key = { "$label:${it.season}:${it.id}" }) {
+                        val kind = if (it.season) "合集" else "收藏夹"
+                        CoverLine(it.title, it.cover,
+                            listOf("$kind · ${it.count} 个内容", it.intro).filter(String::isNotBlank).joinToString("\n")) {
+                            pick(it)
+                        }
+                    }
+                    item(key = "$label:footer") {
+                        val error = section.error
+                        when {
+                            section.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                            error != null -> Failure(error) { section.load() }
+                            section.more -> TextButton({ section.load(section.page + 1) }, Modifier.fillMaxWidth()) { Text("加载更多") }
+                            section.folders.isEmpty() -> Text("暂无公开内容", Modifier.padding(16.dp))
+                            else -> TextButton({ section.load(1) }, Modifier.fillMaxWidth()) { Text("刷新") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private class FolderSection {
+    var folders by mutableStateOf(emptyList<SpaceFolder>())
+    var expanded by mutableStateOf(true)
+    var page by mutableIntStateOf(1)
+    var more by mutableStateOf(false)
+    var attempt by mutableIntStateOf(0)
+    var loading by mutableStateOf(true)
+    var error by mutableStateOf<String?>(null)
+
+    fun load(target: Int = page) {
+        if (loading) return
+        if (target == 1) folders = emptyList()
+        loading = true
+        error = null
+        page = target
+        attempt++
     }
 }
 
@@ -398,7 +518,6 @@ private fun SpaceSearch(mid: String, card: SpaceCard?, open: Open, close: () -> 
     var input by rememberSaveable { mutableStateOf("") }
     var term by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableIntStateOf(0) }
-    BackHandler(onBack = close)
     fun submit() {
         val text = input.trim()
         if (text.isEmpty()) return
@@ -447,6 +566,7 @@ private fun SpacePaged(
         var entries by remember { mutableStateOf(emptyList<Entry>()) }
         var page by remember { mutableIntStateOf(1) }
         var cursor by remember { mutableStateOf("") }
+        val seen = remember { mutableSetOf<String>() }
         var more by remember { mutableStateOf(true) }
         var hidden by remember { mutableStateOf(false) }
         var attempt by remember { mutableIntStateOf(0) }
@@ -459,11 +579,20 @@ private fun SpacePaged(
             val result = withContext(Dispatchers.IO) { runCatching { fetch(page, from) } }
             result.onSuccess { batch ->
                 val merged = (entries + batch.items).distinctBy { it.id }
-                more = batch.more && merged.size > entries.size
-                hidden = batch.hidden && merged.isEmpty()
+                seen.add(from)
+                hidden = batch.hidden
+                more = !hidden && batch.more && (merged.size > entries.size || batch.items.isEmpty()) &&
+                    (batch.next.isEmpty() || batch.next !in seen)
                 cursor = batch.next
-                entries = merged
-            }.onFailure { error = it.readable() }
+                entries = if (hidden) emptyList() else merged
+            }.onFailure {
+                if (it is CancellationException) throw it
+                if (it.isSpacePrivate()) {
+                    entries = emptyList()
+                    hidden = true
+                    more = false
+                } else error = it.readable()
+            }
             loading = false
         }
         val snapshot = entries
@@ -477,8 +606,8 @@ private fun SpacePaged(
                     Text("该用户未公开这一栏", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                more -> TextButton({ if (!loading) { loading = true; page++ } }, Modifier.fillMaxWidth()) { Text("加载更多") }
                 snapshot.isEmpty() -> Failure(empty) { refresh++ }
-                more -> TextButton({ page++ }, Modifier.fillMaxWidth()) { Text("加载更多") }
                 else -> TextButton({ refresh++ }, Modifier.fillMaxWidth()) { Text("刷新") }
             }
         }
@@ -576,7 +705,11 @@ private fun <T> PagedList(
                 val merged = (entries + batch).distinctBy(itemKey)
                 more = next && merged.size > entries.size
                 entries = merged
-            }.onFailure { error = it.readable() }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                if (it.isSpacePrivate()) entries = emptyList()
+                error = it.spaceMessage()
+            }
             loading = false
         }
         val snapshot = entries
@@ -588,7 +721,7 @@ private fun <T> PagedList(
                     failure != null -> Failure(failure) { attempt++ }
                     loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     snapshot.isEmpty() -> Failure(empty) { refresh++ }
-                    more -> TextButton({ page++ }, Modifier.fillMaxWidth()) { Text("加载更多") }
+                    more -> TextButton({ if (!loading) { loading = true; page++ } }, Modifier.fillMaxWidth()) { Text("加载更多") }
                     else -> TextButton({ refresh++ }, Modifier.fillMaxWidth()) { Text("刷新") }
                 }
             }

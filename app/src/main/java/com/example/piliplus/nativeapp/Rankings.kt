@@ -55,16 +55,17 @@ internal fun Rankings(open: Open, session: RankSession) {
     val holder = rememberSaveableStateHolder()
     var selected by rememberSaveable { mutableStateOf(Rank.ALL) }
     val rank = selected
-    val page = remember(rank, session) { session.page(rank, RcmdRules.read(app.prefs)) }
-    val actions = remember(app) {
-        listOf(CoverAction({ "移除" }) { entry -> { it.id == entry.id } }, blockUploaderAction(app))
+    val owner = signedIn()
+    val page = remember(rank, session, owner) { session.page(rank, RcmdRules.read(app.prefs, app.feedbackPrefs(owner))) }
+    val actions = remember(app, owner) {
+        listOf(CoverAction({ "移除" }) { entry -> { it.id == entry.id } }, blockUploaderAction(app, owner))
     }
     val revision = page.revision
     LaunchedEffect(page, revision) {
         if (!page.loading) return@LaunchedEffect
         withContext(Dispatchers.Main.immediate) {
             // A card menu can block an uploader while this category stays mounted.
-            val result = runCatching { app.api.guest { rankRows(rank, RcmdRules.read(app.prefs)) } }
+            val result = runCatching { app.api.guest { rankRows(rank, RcmdRules.read(app.prefs, app.feedbackPrefs(owner))) } }
             ensureActive()
             if (revision != page.revision) return@withContext
             result.onSuccess { page.rows = it }.onFailure { page.error = it.readable() }

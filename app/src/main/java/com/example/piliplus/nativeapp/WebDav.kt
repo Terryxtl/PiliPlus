@@ -1,5 +1,10 @@
 package com.example.piliplus.nativeapp
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -23,6 +28,7 @@ internal const val BACKUP_SCOPE_TEXT = "备份内容：本机设置（通用与�
 
 /** Never includes the password: OkHttp and our own messages don't carry headers. */
 internal fun webDavMessage(e: Throwable): String = when {
+    e is BackupError -> e.message.orEmpty()
     e is IOException && e.message?.startsWith("服务") == true -> e.message!!
     e is UnknownHostException -> "找不到服务器，请检查地址和网络"
     e is SSLException -> "安全连接失败，请检查地址或证书"
@@ -31,8 +37,8 @@ internal fun webDavMessage(e: Throwable): String = when {
 }
 
 private sealed interface WebDavPending {
-    data class Upload(val client: WebDavClient, val name: String, val text: String) : WebDavPending
-    data class Restore(val backup: Backup, val text: String) : WebDavPending
+    data class Upload(val client: WebDavClient, val name: String, val text: String, val bytes: ByteArray, val existing: DavFile?) : WebDavPending
+    data class Restore(val migration: Migration, val before: Backup, val title: String) : WebDavPending
 }
 
 /** WebDAV 设置 and backup/restore (upstream WebDavSettingPage). */
@@ -41,6 +47,13 @@ fun WebDavPage(back: () -> Unit) = WebDavScreen(back)
 
 @Composable
 internal fun WebDavScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavClient = { WebDavClient(it) }) {
+    val active = signedIn()
+    // Drop prepared uploads, picker callbacks and previews when the session changes.
+    key(active) { BackupScreen(back, connect, active?.profile?.mid ?: 0L) }
+}
+
+@Composable
+private fun BackupScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavClient, owner: Long) {
     val app = LocalApp.current
     val store = remember(app) { app.webDavStore }
     val saved = remember(store) { store.load() }
@@ -53,7 +66,76 @@ internal fun WebDavScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavCli
     var status by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<WebDavPending?>(null) }
     val scope = rememberCoroutineScope()
-    val name = remember(app) { backupFileName(app.isTablet()) }
+    val tablet = remember(app) { app.isTablet() }
+    val platform = if (tablet) "pad" else "phone"
+    var upstream by remember { mutableStateOf(false) }
+    val name = if (upstream) "piliplus_settings_$platform.json" else backupFileName(tablet)
+    var selection by remember { mutableStateOf(BackupSelection()) }
+    var options by remember { mutableStateOf(false) }
+    var input by remember { mutableStateOf(false) }
+    var export by remember { mutableStateOf<ByteArray?>(null) }
+    var exportMenu by remember { mutableStateOf(false) }
+
+    fun <T> runIO(block: () -> T, done: (T) -> Unit) {
+        if (busy) return
+        busy = true
+        status = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching(block) }
+            busy = false
+            result.onSuccess(done).onFailure {
+                pending = null
+                status = when (it) {
+                    is BackupError -> it.message
+                    is SecurityException -> "文件授权失败，请重新选择"
+                    else -> "无法读写备份，请检查文件权限和存储空间后重试"
+                }
+            }
+        }
+    }
+
+    fun preview(read: () -> Migration) {
+        runIO({ WebDavPending.Restore(read(), app.collectBackup(owner = owner), "从本地恢复？") }) { pending = it }
+    }
+
+    fun writeDocument(uri: Uri?) {
+        val bytes = export
+        export = null
+        when {
+            uri == null -> status = "已取消导出"
+            bytes == null -> status = "导出已中断，请重新选择"
+            else -> runIO({ app.contentResolver.writeBackup(uri, bytes) }) { status = "导出成功" }
+        }
+    }
+
+    val saveJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json"), ::writeDocument)
+    val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip"), ::writeDocument)
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) status = "已取消导入" else preview { app.contentResolver.readBackup(uri) }
+    }
+
+    fun pick(action: () -> Unit) {
+        try {
+            action()
+        } catch (_: Exception) {
+            export = null
+            status = "系统文件选择器不可用，请检查文件应用和授权"
+        }
+    }
+
+    fun save(format: BackupFormat) {
+        exportMenu = false
+        runIO({ exportBackup(selection.filter(app.collectBackup(owner = owner)), format) }) { bytes ->
+            export = bytes
+            pick {
+                when (format) {
+                    BackupFormat.NATIVE -> saveJson.launch(backupFileName(tablet))
+                    BackupFormat.SETTINGS -> saveJson.launch("setting_$platform.json")
+                    BackupFormat.ARCHIVE -> saveZip.launch("PiliPlus_$platform.zip")
+                }
+            }
+        }
+    }
 
     fun config() = WebDavConfig(uri.trim(), user, password, directory.trim().ifEmpty { "/" })
 
@@ -78,10 +160,29 @@ internal fun WebDavScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavCli
 
     Column(Modifier.fillMaxSize()) {
         Heading("WebDAV 备份与还原", back)
+        status?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.bodyMedium) }
         ContentWidth { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+            Text(if (owner == 0L) "当前资料库为游客。"
+                else "本次操作使用 UID $owner 的本机资料库。多账号请分别指定备份路径。")
             Text(BACKUP_SCOPE_TEXT, style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(16.dp))
+            TextButton({ options = true }, enabled = !busy) { Text("选择备份内容") }
+            Text("本地备份与迁移", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton({ exportMenu = true }, enabled = !busy) { Text("导出文件") }
+                FilledTonalButton({ pick { open.launch(arrayOf("*/*")) } }, enabled = !busy) { Text("导入文件") }
+                TextButton({ input = true }, enabled = !busy) { Text("输入") }
+            }
+            Text("可导入原生 JSON、上游设置 JSON 和数据 ZIP。只使用所选文件的临时授权。")
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            Text("WebDAV", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(!upstream, { upstream = false; status = null }, enabled = !busy, label = { Text("原生备份") })
+                FilterChip(upstream, { upstream = true; status = null }, enabled = !busy, label = { Text("上游设置") })
+            }
+            if (upstream) Text(if (selection.settings) "只传输兼容设置。写入会替换上游同名文件，建议先下载保存。"
+                else "需要先在备份内容中勾选本机设置才能上传。")
             OutlinedTextField(uri, { uri = it.take(500); status = null }, Modifier.fillMaxWidth(),
                 label = { Text("地址") }, placeholder = { Text("https://dav.example.com/dav/") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
@@ -112,38 +213,72 @@ internal fun WebDavScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavCli
                 FilledTonalButton({
                     remote { client ->
                         val existing = client.stat(name)
-                        val text = "将上传本机设置和资料库到：\n${client.describe(name)}" + if (existing == null) "" else
+                        val format = if (upstream) BackupFormat.SETTINGS else BackupFormat.NATIVE
+                        val chosen = selection.filter(app.collectBackup(owner = owner))
+                        val bytes = exportBackup(chosen, format)
+                        val summary = if (upstream) "仅上传兼容设置，上游恢复时会清除其他设置" else
+                            "上传所选设置和资料库（${chosen.settingCount} 项设置、${chosen.library.values.sumOf { it.size }} 条记录）"
+                        val text = "$summary 到：\n${client.describe(name)}" + if (existing == null) "" else
                             "\n\n云端已有备份" + (existing.modified?.let { "（修改于 ${davTime(it)}）" } ?: "") + "，将被覆盖。"
-                        WebDavPending.Upload(client, name, text)
+                        WebDavPending.Upload(client, name, text, bytes, existing)
                     }
-                }, Modifier.weight(1f), enabled = !busy && uri.isNotBlank()) { Text("备份设置") }
+                }, Modifier.weight(1f), enabled = !busy && uri.isNotBlank() && (!upstream || selection.settings)) { Text("备份设置") }
                 FilledTonalButton({
                     remote { client ->
-                        val backup = decodeBackup(String(client.download(name), Charsets.UTF_8))
-                        WebDavPending.Restore(backup, backupSummary(backup))
+                        val migration = readMigration(client.download(name))
+                        WebDavPending.Restore(migration, app.collectBackup(owner = owner), "从 WebDAV 恢复？")
                     }
                 }, Modifier.weight(1f), enabled = !busy && uri.isNotBlank()) { Text("恢复设置") }
             }
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
-            status?.let { Text(it, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyMedium) }
+
             Spacer(Modifier.height(24.dp))
         } }
     }
 
+    if (options) ExportOptions(selection, { options = false }) { selection = it; options = false }
+    if (input) ImportText({ input = false }) { bytes -> input = false; preview { readMigration(bytes) } }
+    if (exportMenu) AlertDialog({ exportMenu = false }, title = { Text("导出文件至本地") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("文件未加密，请妥善保管。上游兼容格式只含可转换的数据，在上游恢复会重置其他设置。")
+            TextButton({ save(BackupFormat.NATIVE) }) { Text("原生 JSON（所选内容）") }
+            TextButton({ save(BackupFormat.SETTINGS) }, enabled = selection.settings) { Text("上游设置 JSON") }
+            TextButton({
+                exportMenu = false
+                runIO({
+                    val bytes = exportBackup(selection.filter(app.collectBackup(owner = owner)), BackupFormat.SETTINGS)
+                    requireBackup(bytes.size < 256 * 1024, "设置过大，请改用文件导出")
+                    bytes.toString(Charsets.UTF_8)
+                }) { text ->
+                    status = try {
+                        val clipboard = app.getSystemService(ClipboardManager::class.java)
+                        clipboard!!.setPrimaryClip(ClipData.newPlainText("PiliPlus 设置", text))
+                        "已复制兼容设置，请留意剪贴板隐私"
+                    } catch (_: Exception) {
+                        "无法访问剪贴板，请使用文件导出"
+                    }
+                }
+            }, enabled = selection.settings) { Text("复制上游设置到剪贴板") }
+            TextButton({ save(BackupFormat.ARCHIVE) }, enabled = selection.settings || Shelf.QUERY in selection.shelves) {
+                Text("上游 ZIP（设置与搜索历史）")
+            }
+        }
+    }, confirmButton = { TextButton({ exportMenu = false }) { Text("取消") } })
+
     when (val action = pending) {
         is WebDavPending.Upload -> ConfirmWrite("备份到 WebDAV？", action.text, "备份", { pending = null }, {
             action.client.prepare()
-            action.client.upload(action.name, encodeBackup(app.collectBackup()).toByteArray(Charsets.UTF_8))
+            action.client.uploadChecked(action.name, action.bytes, action.existing)
         }, {
             pending = null
             status = "备份成功"
         })
-        is WebDavPending.Restore -> ConfirmWrite("从 WebDAV 恢复？", action.text, "恢复", { pending = null }, {
-            app.applyBackup(action.backup)
-        }, {
-            pending = null
-            status = "恢复成功。主题、弹幕屏蔽等部分设置在重新打开应用后生效。"
-        })
+        is WebDavPending.Restore -> RestorePreview(action.migration, action.before, action.title, busy, { pending = null }) {
+            runIO({ app.applyBackup(it, action.before, owner = owner) }) {
+                pending = null
+                status = "恢复成功。主题、弹幕屏蔽等部分设置在重新打开应用后生效。"
+            }
+        }
         null -> Unit
     }
 }

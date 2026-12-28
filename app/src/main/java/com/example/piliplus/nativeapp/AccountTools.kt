@@ -118,7 +118,12 @@ private fun LogLine(cells: List<String>, weights: List<Float>, header: Boolean =
 // ---- 我的评论（本机记录） ----
 
 /** A reply this app sent, kept on this device like upstream's reply box (setting "saveReply"). */
-internal data class SavedReply(val rpid: Long, val oid: Long, val type: Int, val message: String, val time: Long) {
+internal data class SavedReply(val rpid: Long, val oid: Long, val type: Int, val message: String, val time: Long,
+                               val root: Long = 0) {
+    val location: String? get() = route?.let {
+        val thread = root.takeIf { id -> id > 0 } ?: rpid
+        "$it?root=$thread&reply=$rpid"
+    }
     /** Where the original content opens: video (1), article (12), dynamic (17). Others are not supported here. */
     val route: String? get() = when {
         oid <= 0 -> null
@@ -132,15 +137,15 @@ internal data class SavedReply(val rpid: Long, val oid: Long, val type: Int, val
 
 /** Reads the `reply` object a successful /x/v2/reply/add returns. */
 internal fun savedReplyFrom(reply: JSONObject): SavedReply? {
-    val rpid = reply.optLong("rpid")
-    val oid = reply.optLong("oid")
+    val rpid = reply.socialId("rpid")
+    val oid = reply.socialId("oid")
     if (rpid <= 0 || oid <= 0) return null
-    return SavedReply(rpid, oid, reply.optInt("type"), reply.obj("content").str("message"), reply.optLong("ctime"))
+    return SavedReply(rpid, oid, reply.optInt("type"), reply.obj("content").str("message"), reply.optLong("ctime"),
+        reply.socialId("root"))
 }
 
 /**
- * Local record of sent replies. The native app cannot send replies yet; whoever adds sending calls
- * [record] after a successful post, as upstream does in VideoHttp.replyAdd.
+ * Local record of sent replies. Older entries have no root, so start at their own rpid.
  */
 internal object MyReplies {
     private const val FILE = "my_replies"
@@ -156,10 +161,10 @@ internal object MyReplies {
         val raw = prefs(context).getString(KEY, null) ?: return emptyList()
         val array = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         return array.objects().mapNotNull {
-            val rpid = it.optLong("rpid")
-            val oid = it.optLong("oid")
+            val rpid = it.socialId("rpid")
+            val oid = it.socialId("oid")
             if (rpid <= 0 || oid <= 0) null
-            else SavedReply(rpid, oid, it.optInt("type"), it.str("message"), it.optLong("time"))
+            else SavedReply(rpid, oid, it.optInt("type"), it.str("message"), it.optLong("time"), it.socialId("root"))
         }.distinctBy { it.rpid }.sortedByDescending { it.time }
     }
 
@@ -167,7 +172,7 @@ internal object MyReplies {
         val array = JSONArray()
         replies.take(LIMIT).forEach {
             array.put(JSONObject().put("rpid", it.rpid).put("oid", it.oid).put("type", it.type)
-                .put("message", it.message).put("time", it.time))
+                .put("message", it.message).put("time", it.time).put("root", it.root))
         }
         prefs(context).edit().putString(KEY, array.toString()).apply()
     }
@@ -197,7 +202,7 @@ fun MyRepliesPage(open: Open, back: () -> Unit) {
                         Text("暂无评论记录。这里只保存在本机发出的评论。", Modifier.padding(18.dp))
                     }
                     items(replies, key = { it.rpid }) { reply ->
-                        val target = reply.route
+                        val target = reply.location
                         ListItem({ Text(reply.message.ifBlank { "（无文字）" }, maxLines = 4, overflow = TextOverflow.Ellipsis) },
                             if (target != null) Modifier.clickable { open(target) } else Modifier,
                             supportingContent = {

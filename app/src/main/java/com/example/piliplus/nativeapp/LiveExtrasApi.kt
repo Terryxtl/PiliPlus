@@ -20,7 +20,7 @@ private const val LIVE_FOLLOW = "$LIVE_HOST/xlive/web-ucenter/user/following"
  * knows, so the integrator adds `|| path in LIVE_EXTRAS_SIGNED_PATHS` there (like
  * ARTICLE_SIGNED_PATHS). Until then the contribution rank is requested unsigned.
  */
-internal val LIVE_EXTRAS_SIGNED_PATHS = setOf(CONTRIBUTION_RANK)
+internal val LIVE_EXTRAS_SIGNED_PATHS = setOf(CONTRIBUTION_RANK, LIVE_DANMU_INFO)
 
 // ---- 直播搜索 ----
 

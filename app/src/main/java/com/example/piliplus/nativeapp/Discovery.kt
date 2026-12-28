@@ -61,14 +61,15 @@ fun Cover(entry: Entry, open: Open, actions: List<CoverAction> = emptyList(), hi
 @Composable
 internal fun CoverMenu(entry: Entry, actions: List<CoverAction>, hide: ((Entry) -> Boolean) -> Unit) {
     val app = LocalApp.current
-    var menu by remember(entry.id) { mutableStateOf(false) }
+    val owner = signedIn()?.profile?.mid ?: 0L
+    var menu by remember(entry.id, owner) { mutableStateOf(false) }
     Box {
         IconButton({ menu = true }, Modifier.size(32.dp)) { Icon(Icons.Default.MoreVert, "更多操作", Modifier.size(18.dp)) }
         DropdownMenu(menu, { menu = false }) {
             if (videoId(entry.id) != null) for (shelf in listOf(Shelf.LATER, Shelf.FAVORITE)) {
                 DropdownMenuItem({ Text(shelf.label) }, {
                     menu = false
-                    app.writes.launch { app.library.put(shelf, entry) }
+                    app.writes.launch { app.library.put(shelf, entry, owner = owner) }
                     app.note("已加入本机${shelf.label}")
                 })
             }
@@ -84,7 +85,11 @@ internal fun CoverMenu(entry: Entry, actions: List<CoverAction>, hide: ((Entry) 
 }
 
 /** Minimum cover width for feed grids: a little larger on expanded windows, unchanged elsewhere. */
-fun feedCell(layout: WindowLayout): Dp = if (layout.width == WidthClass.EXPANDED) 180.dp else 150.dp
+fun feedCell(layout: WindowLayout): Dp = when {
+    layout.cardWidth > 0 -> layout.cardWidth.dp
+    layout.width == WidthClass.EXPANDED -> 180.dp
+    else -> 150.dp
+}
 
 internal class FeedState(val id: Any, private val retainRefresh: Boolean = false,
                          private val markRefresh: Boolean = false) {
@@ -198,6 +203,7 @@ internal fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.
 internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: String = SearchDefaultWord.value,
                     session: SearchSession = remember { SearchSession() }) {
     val app = LocalApp.current
+    val owner = signedIn()?.profile?.mid ?: 0L
     val keyboard = LocalSoftwareKeyboardController.current
     val layout = rememberWindowLayout()
     var input by rememberSaveable { mutableStateOf(keyword) }
@@ -222,8 +228,8 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
         if (term != text) jumped = ""
         // The wide layout keeps the history visible beside the results, so reload it after the write.
         val reload = layout.twoPane
-        if (!app.prefs.getBoolean("private", false)) app.writes.launch {
-            app.library.put(Shelf.QUERY, Entry(text, text))
+        if (AppSettings.history.read(app.prefs) && !AppSettings.incognito.read(app.prefs)) app.writes.launch {
+            app.library.put(Shelf.QUERY, Entry(text, text), owner = owner)
             if (reload) withContext(Dispatchers.Main) { revision++ }
         }
         // An exact av or BV number opens the video and keeps its results below, as upstream.
@@ -274,7 +280,7 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
         LaunchedEffect(input, term) {
             hints = emptyList()
             if (input.isBlank() || input == term || input.contains("://") || videoId(input) != null ||
-                app.prefs.getBoolean("private", false)) return@LaunchedEffect
+                AppSettings.incognito.read(app.prefs) || !AppSettings.suggest.read(app.prefs)) return@LaunchedEffect
             delay(350)
             val text = input.trim()
             hints = withContext(Dispatchers.IO) { runCatching { app.api.suggestions(text) }.getOrDefault(emptyList()) }
@@ -286,22 +292,23 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
                 }
             }
         }
+        val showTrending = AppSettings.hot.read(app.prefs)
         val discover: @Composable (Modifier) -> Unit = { modifier ->
             LazyColumn(modifier.padding(horizontal = 16.dp)) {
                 item {
                     Heading("搜索历史") {
                         TextButton({ app.writes.launch {
-                            app.library.remove(Shelf.QUERY)
+                            app.library.remove(Shelf.QUERY, owner = owner)
                             withContext(Dispatchers.Main) { revision++ }
                         } }) { Text("清空") }
                     }
-                    Load(revision, { app.library.list(Shelf.QUERY) }) { list ->
+                    Load(revision to owner, { app.library.list(Shelf.QUERY, owner) }) { list ->
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             list.forEach { SuggestionChip({ submit(it.title) }, { Text(it.title) }) }
                         }
                     }
                 }
-                item {
+                if (showTrending) item {
                     Heading("热搜")
                     Load(Unit, { app.api.trending() }) { list ->
                         list.forEachIndexed { i, keyword ->

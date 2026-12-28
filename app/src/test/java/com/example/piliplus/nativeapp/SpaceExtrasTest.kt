@@ -93,7 +93,9 @@ class SpaceExtrasApp : TestApp() {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = SpaceExtrasApp::class)
 class SpaceExtrasTest {
-    @get:Rule val rule = createComposeRule()
+    // Schedule IO completions on the Compose test clock, outside the current layout pass.
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @get:Rule val rule = createComposeRule(effectContext = kotlinx.coroutines.test.StandardTestDispatcher())
     private val app get() = RuntimeEnvironment.getApplication() as SpaceExtrasApp
 
     private fun see(text: String) {

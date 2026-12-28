@@ -138,7 +138,31 @@ class DanmakuFilter internal constructor(rules: List<BlockRule>) {
     }
 }
 
-data class BlockState(val enabled: Boolean = true, val rules: List<BlockRule> = emptyList()) {
+data class BulletOptions(val hideColor: Boolean = false, val hidePinned: Boolean = false,
+                         val merge: Boolean = false, val minimum: Int = 0) {
+    internal fun applyTo(items: List<Bullet>, local: DanmakuFilter?, cloud: DanmakuFilter?): List<Bullet> {
+        val seen = hashMapOf<String, Int>()
+        val output = ArrayList<Bullet>()
+        val counts = hashMapOf<Int, Int>()
+        for (item in items) {
+            if ((hideColor && item.color != -1) || (hidePinned && item.mode in 4..5) ||
+                item.weight < minimum || local?.blocked(item) == true || cloud?.blocked(item) == true) continue
+            if (merge) {
+                val prior = seen.putIfAbsent(item.message, output.size)
+                if (prior != null) {
+                    counts[prior] = (counts[prior] ?: 1) + 1
+                    continue
+                }
+            }
+            output.add(item)
+        }
+        counts.forEach { (i, count) -> output[i] = output[i].copy(message = "${output[i].message} ×$count") }
+        return output
+    }
+}
+
+data class BlockState(val enabled: Boolean = true, val rules: List<BlockRule> = emptyList(),
+                      val options: BulletOptions = BulletOptions()) {
     /** null when nothing should be filtered, so the overlay keeps its unfiltered path. */
     val filter: DanmakuFilter? by lazy {
         if (!enabled || rules.isEmpty()) null else DanmakuFilter(rules).takeUnless { it.isEmpty }
@@ -161,7 +185,9 @@ class DanmakuBlockStore(private val prefs: SharedPreferences) {
                 checkBlockRule(kind, item.optString("value")).getOrNull()?.let { BlockRule(kind, it) }
             }.distinct()
         }.getOrDefault(emptyList())
-        return BlockState(prefs.getBoolean(ENABLED, true), rules)
+        return BlockState(prefs.getBoolean(ENABLED, true), rules, BulletOptions(
+            prefs.getBoolean("hideColor", false), prefs.getBoolean("hidePinned", false),
+            prefs.getBoolean("merge", false), prefs.getInt("minimum", 0).coerceIn(0, 10)))
     }
 
     fun list(kind: BlockKind) = current.value.list(kind)
@@ -187,6 +213,13 @@ class DanmakuBlockStore(private val prefs: SharedPreferences) {
     @Synchronized
     fun setEnabled(on: Boolean) {
         if (current.value.enabled != on) save(current.value.copy(enabled = on))
+    }
+
+    @Synchronized
+    fun options(value: BulletOptions) {
+        prefs.edit().putBoolean("hideColor", value.hideColor).putBoolean("hidePinned", value.hidePinned)
+            .putBoolean("merge", value.merge).putInt("minimum", value.minimum).apply()
+        current.value = current.value.copy(options = value)
     }
 
     private fun save(state: BlockState) {
@@ -226,7 +259,30 @@ internal fun DanmakuBlockPage(back: () -> Unit) {
     }
     ContentWidth {
         Column(Modifier.fillMaxSize()) {
-            Heading("弹幕屏蔽", back)
+            val active = signedIn()
+            var cloud by remember(active) { mutableStateOf(false) }
+            var options by remember { mutableStateOf(false) }
+            if (options) {
+                val opt = state.options
+                AlertDialog({ options = false }, title = { Text("弹幕过滤") }, text = {
+                    Column {
+                        FilterChip(opt.hideColor, { store.options(opt.copy(hideColor = !opt.hideColor)) }, { Text("屏蔽彩色") })
+                        FilterChip(opt.hidePinned, { store.options(opt.copy(hidePinned = !opt.hidePinned)) }, { Text("屏蔽顶底") })
+                        FilterChip(opt.merge, { store.options(opt.copy(merge = !opt.merge)) }, { Text("合并同段重复弹幕") })
+                        Text("最低权重 ${opt.minimum}")
+                        Slider(opt.minimum.toFloat(), { store.options(opt.copy(minimum = it.toInt())) },
+                            valueRange = 0f..10f, steps = 9)
+                    }
+                }, confirmButton = { TextButton({ options = false }) { Text("完成") } })
+            }
+            Heading("弹幕屏蔽", back) {
+                TextButton({ options = true }) { Text("过滤") }
+                if (active != null) TextButton({ cloud = !cloud }) { Text(if (cloud) "本机规则" else "云端规则") }
+            }
+            if (cloud && active != null) {
+                key(active) { CloudBlockPage(active) }
+                return@Column
+            }
             ListItem({ Text("启用屏蔽") }, supportingContent = { Text("规则仅保存在本机，作用于视频弹幕") },
                 trailingContent = { Switch(state.enabled, store::setEnabled) })
             Choices(BlockKind.entries.map { "${it.label}(${state.count(it)})" }, tab) { tab = it }

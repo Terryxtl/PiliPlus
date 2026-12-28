@@ -35,19 +35,27 @@ fun TrackMenu(label: String, options: List<String>, choose: (Int) -> Unit) {
 }
 
 class CaptionState {
+    internal var autoChecked = false
     var selected by mutableStateOf<Caption?>(null)
     var timeline by mutableStateOf<CueTimeline?>(null)
+    var secondary by mutableStateOf<Caption?>(null)
+    var secondTimeline by mutableStateOf<CueTimeline?>(null)
+    fun clearSecond() {
+        secondary = null
+        secondTimeline = null
+    }
     var offset by mutableIntStateOf(0)
     var font by mutableIntStateOf(16)
 }
 
 @Composable
-fun CaptionMenu(id: String, cid: Long, state: CaptionState) {
+fun CaptionMenu(id: String, cid: Long, state: CaptionState, muted: Boolean = false) {
     val app = LocalApp.current
     var expanded by remember { mutableStateOf(false) }
     var available by remember { mutableStateOf<List<Caption>?>(null) }
     var loading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    var second by remember { mutableStateOf(false) }
     fun load(task: suspend () -> Unit) {
         loading = true
         scope.launch {
@@ -61,9 +69,34 @@ fun CaptionMenu(id: String, cid: Long, state: CaptionState) {
             } finally { loading = false }
         }
     }
+    LaunchedEffect(state, id, cid) {
+        val preference = AppSettings.subtitles.read(app.prefs)
+        if (preference == 0 || state.autoChecked || state.selected != null) return@LaunchedEffect
+        state.autoChecked = true
+        loading = true
+        try {
+            val tracks = app.api.guest { captions(id, cid) }
+            available = tracks
+            val chosen = tracks.firstOrNull { !it.label.endsWith(" · AI") }
+                ?: tracks.firstOrNull()?.takeIf { preference == 1 || (preference == 3 && muted) }
+                ?: return@LaunchedEffect
+            val cues = app.api.guest { cues(chosen) }
+            if (cues.isNotEmpty() && state.selected == null) {
+                state.selected = chosen
+                state.timeline = CueTimeline(cues)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Optional subtitles must not interrupt playback. The menu can retry.
+        } finally {
+            loading = false
+        }
+    }
     Box {
         TextButton({
             expanded = true
+            second = false
             if (available == null) load { available = withContext(Dispatchers.IO) { app.api.captions(id, cid) } }
         }, enabled = !loading) { Text(if (loading) "字幕加载中" else state.selected?.label ?: "字幕") }
         DropdownMenu(expanded, { expanded = false }) {
@@ -73,6 +106,7 @@ fun CaptionMenu(id: String, cid: Long, state: CaptionState) {
                 DropdownMenuItem({ Text("关闭字幕") }, {
                     state.selected = null
                     state.timeline = null
+                    state.clearSecond()
                     expanded = false
                 })
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -86,12 +120,25 @@ fun CaptionMenu(id: String, cid: Long, state: CaptionState) {
                     TextButton({ state.font += 2 }, enabled = state.font < 32) { Text("放大") }
                 }
             }
-            available.orEmpty().forEach { track ->
+            if (state.selected != null && available.orEmpty().size > 1) {
+                if (state.secondary != null) DropdownMenuItem({ Text("关闭副字幕") }, {
+                    state.clearSecond()
+                    expanded = false
+                })
+                DropdownMenuItem({ Text(if (second) "选择主字幕" else "选择副字幕") }, { second = !second })
+            }
+            available.orEmpty().filterNot { second && it.url == state.selected?.url }.forEach { track ->
                 DropdownMenuItem({ Text(track.label) }, {
+                    val secondary = second
                     expanded = false
                     load {
                         val cues = withContext(Dispatchers.IO) { app.api.cues(track) }
-                        if (cues.isEmpty()) app.note("字幕内容为空") else {
+                        if (cues.isEmpty()) app.note("字幕内容为空")
+                        else if (secondary) {
+                            state.secondary = track
+                            state.secondTimeline = CueTimeline(cues)
+                        } else {
+                            if (track.url == state.secondary?.url) state.clearSecond()
                             state.selected = track
                             state.timeline = CueTimeline(cues)
                         }
@@ -103,23 +150,42 @@ fun CaptionMenu(id: String, cid: Long, state: CaptionState) {
 }
 
 @Composable
-fun BoxScope.Captions(player: Player, state: CaptionState, controls: Boolean) {
+fun BoxScope.Captions(player: Player, state: CaptionState, controls: Boolean, full: Boolean = false) {
     val timeline = state.timeline ?: return
-    var text by remember(timeline) { mutableStateOf("") }
-    LaunchedEffect(player, timeline, state.offset) {
+    val values = rememberSettings(LocalApp.current.prefs)
+    val scale = (if (full) AppSettings.fullSubFont else AppSettings.subFont).read(values)
+    val sides = AppSettings.subSides.read(values)
+    val bottom = AppSettings.subBottom.read(values).coerceAtLeast(if (controls) 64 else 0)
+    val other = state.secondTimeline
+    var text by remember(timeline, other) { mutableStateOf("") }
+    LaunchedEffect(player, timeline, other, state.offset) {
         while (isActive) {
-            text = timeline.textAt(player.currentPosition - state.offset)
+            val time = player.currentPosition - state.offset
+            val first = timeline.textAt(time)
+            val second = other?.textAt(time).orEmpty()
+            text = when {
+                first.isEmpty() -> second
+                second.isEmpty() -> first
+                else -> "$first\n$second"
+            }
             delay(80)
         }
     }
     if (text.isNotBlank()) Text(text, Modifier.align(Alignment.BottomCenter)
-        .padding(bottom = if (controls) 64.dp else 12.dp).background(Color.Black.copy(alpha = .65f))
-        .padding(horizontal = 6.dp, vertical = 2.dp), color = Color.White, fontSize = state.font.sp,
-        lineHeight = (state.font + 4).sp, textAlign = TextAlign.Center, maxLines = 3)
+        .padding(start = sides.dp, end = sides.dp, bottom = bottom.dp)
+        .background(Color.Black.copy(alpha = AppSettings.subOpacity.read(values)))
+        .padding(horizontal = 6.dp, vertical = 2.dp), color = Color.White, fontSize = (state.font * scale).sp,
+        lineHeight = ((state.font + 4) * scale).sp, textAlign = TextAlign.Center, maxLines = if (other == null) 3 else 6)
 }
 
 @Composable
 fun GestureControls(player: Player, modifier: Modifier, showController: () -> Unit) {
+    val values = rememberSettings(LocalApp.current.prefs)
+    val doubleSeek = AppSettings.doubleSeek.read(values)
+    val step = AppSettings.doubleSeconds.read(values) * 1000L
+    val longPress = AppSettings.boost.read(values)
+    val slide = AppSettings.volumeSwipe.read(values)
+    val seekLimit = AppSettings.seekSeconds.read(values) * 1000L
     val activity = LocalActivity.current
     val window = activity?.window
     var hint by remember { mutableStateOf("") }
@@ -131,15 +197,15 @@ fun GestureControls(player: Player, modifier: Modifier, showController: () -> Un
             jump = ""
         }
     }
-    Box(modifier.testTag("playerGestures").pointerInput(player) {
+    Box(modifier.testTag("playerGestures").pointerInput(player, doubleSeek, step, longPress) {
         var original = 1f
         detectTapGestures(
             onTap = { showController() },
             onDoubleTap = { offset ->
                 when {
-                    offset.x < size.width / 3f || offset.x > size.width * 2f / 3f -> {
+                    doubleSeek && (offset.x < size.width / 3f || offset.x > size.width * 2f / 3f) -> {
                         if (player.duration > 0 && player.isCurrentMediaItemSeekable) {
-                            val delta = if (offset.x < size.width / 2f) -10000L else 10000L
+                            val delta = if (offset.x < size.width / 2f) -step else step
                             val target = (player.currentPosition + delta).coerceIn(0, player.duration)
                             player.seekTo(target)
                             jump = (if (delta > 0) "快进至 " else "快退至 ") + timeLabel(target)
@@ -156,7 +222,7 @@ fun GestureControls(player: Player, modifier: Modifier, showController: () -> Un
             onLongPress = {
                 if (player.isPlaying) {
                     original = player.playbackParameters.speed
-                    val rate = (original * 2f).coerceIn(2f, 4f)
+                    val rate = longPress
                     if (rate > original) {
                         boost = rate
                         player.setPlaybackSpeed(rate)
@@ -172,7 +238,7 @@ fun GestureControls(player: Player, modifier: Modifier, showController: () -> Un
                 }
             }
         )
-    }.pointerInput(player) {
+    }.pointerInput(player, slide, seekLimit) {
         var x = 0f
         var y = 0f
         var start = 0L
@@ -204,11 +270,11 @@ fun GestureControls(player: Player, modifier: Modifier, showController: () -> Un
             if (horizontal == null) horizontal = abs(x) > abs(y)
             if (horizontal == true) {
                 if (player.duration > 0 && player.isCurrentMediaItemSeekable) {
-                    val to = (start + (x / size.width * minOf(120000, player.duration)).toLong()).coerceIn(0, player.duration)
+                    val to = (start + (x / size.width * minOf(seekLimit, player.duration)).toLong()).coerceIn(0, player.duration)
                     target = to
                     hint = "进度 " + timeLabel(to)
                 }
-            } else {
+            } else if (slide) {
                 val fraction = (level - y / size.height).coerceIn(0f, 1f)
                 if (left && window != null) {
                     window.attributes = window.attributes.apply { screenBrightness = fraction.coerceAtLeast(.02f) }

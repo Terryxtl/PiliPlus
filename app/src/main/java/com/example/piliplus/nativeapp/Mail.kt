@@ -53,7 +53,7 @@ internal data class FeedReply(val oid: Long, val type: Int, val root: Long, val 
     val target get() = ReplyTarget(thread, source, name, nested = root > 0)
 }
 internal data class MailCursor(val id: Long, val time: Long = 0)
-internal class MailPage(val rows: List<Notice>, val next: MailCursor? = null)
+internal class MailPage(val rows: List<Notice>, val next: MailCursor? = null, val newest: Long? = null)
 
 private fun stamp(seconds: Long): String = if (seconds in 1..253402300799L)
     DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(seconds * 1000))
@@ -168,7 +168,8 @@ private fun system(array: JSONArray): MailPage {
         val text = runCatching { JSONObject(content).getString("web") }.getOrDefault(content)
         Notice(item.positive("id"), item.str("title").ifBlank { "通知" }, text, item.str("time_at"))
     }
-    return MailPage(rows, if (rows.size < 20) null else MailCursor(array.getJSONObject(rows.lastIndex).positive("cursor")))
+    val cursor = array.optJSONObject(0)?.str("cursor")?.toLongOrNull()?.takeIf { it > 0 }
+    return MailPage(rows, if (rows.size < 20) null else MailCursor(array.getJSONObject(rows.lastIndex).positive("cursor")), cursor)
 }
 
 private fun JSONObject.messageText(me: Long, peer: Long): String {
@@ -269,4 +270,18 @@ internal fun AccountApi.setLikeNotice(session: Session, id: Long, muted: Boolean
     require(id > 0)
     signed("/x/msgfeed/notice", session, form = mapOf("mobi_app" to "web", "platform" to "web", "tp" to 0,
         "id" to id, "notice_state" to if (muted) 1 else 0, "build" to 0, "csrf_token" to session.csrf))
+}
+
+private const val NOTICES_HOST = "https://message.bilibili.com"
+
+internal fun AccountApi.ackSystem(session: Session, cursor: Long) {
+    require(cursor > 0)
+    signed("/x/sys-msg/update_cursor", session, mapOf("cursor" to cursor, "csrf" to session.csrf), host = NOTICES_HOST)
+}
+
+internal fun AccountApi.deleteSystem(session: Session, id: Long) {
+    require(id > 0)
+    val data = JSONObject().put("csrf", session.csrf).put("ids", JSONArray().put(id))
+        .put("station_ids", JSONArray()).put("type", 4).put("mobi_app", "android")
+    signedJson("/x/sys-msg/del_notify_list", session, data, mapOf("mobi_app" to "android"), NOTICES_HOST)
 }

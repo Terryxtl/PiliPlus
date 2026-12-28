@@ -2,6 +2,8 @@ package com.example.piliplus.nativeapp
 
 import android.text.format.Formatter
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
@@ -22,17 +24,33 @@ internal fun CacheButton(detail: Detail, index: Int, open: Open) {
     val levels = listOf(16, 32, 64, 80)
     var level by remember { mutableIntStateOf(levels.indexOf(app.prefs.getInt("quality", 32)).coerceAtLeast(0)) }
     var selected by remember { mutableStateOf(setOf(detail.parts[index].cid)) }
-    val additions = selected - existing.keys
+    val available = detail.parts.map { it.cid }.toSet() - existing.keys
+    val additions = selected intersect available
+    var format by rememberSaveable { mutableStateOf(OfflineFormat.MP4) }
+    var audio by rememberSaveable { mutableIntStateOf(0) }
+    var subtitles by rememberSaveable { mutableStateOf(false) }
     AlertDialog({ visible = false }, title = { Text("离线缓存") }, text = {
         if (!detail.offlineAllowed) {
             Text("服务未明确允许离线保存此视频。可在“我的 → 离线缓存”导入已获授权的本地文件。")
-        } else Column {
-            Text("期望画质 · 仅支持获准的单文件 MP4，实际可用性由服务确认。")
-            Choices(levels.map(::qualityLabel), level) { level = it }
-            TextButton({
-                selected = if (additions.isEmpty()) detail.parts.map { it.cid }.toSet() else emptySet()
-            }) { Text(if (additions.isEmpty()) "全选" else "取消选择") }
-            LazyColumn(Modifier.heightIn(max = 260.dp)) {
+        } else LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                item {
+                    Text("仅缓存服务明确允许的公开音视频。")
+                    Choices(OfflineFormat.entries.map { it.label }, format.ordinal) { format = OfflineFormat.entries[it] }
+                    Choices(levels.map(::qualityLabel), level) { level = it }
+                    if (format != OfflineFormat.MP4) {
+                        TrackMenu("音质 · ${audioQualities[audio]}", audioQualities.values.toList()) {
+                            audio = audioQualities.keys.elementAt(it)
+                        }
+                    }
+                    FilterChip(subtitles, { subtitles = !subtitles }, { Text("缓存字幕") })
+                    Row {
+                        val all = additions == available
+                        TextButton({ selected = if (all) emptySet() else available }, enabled = available.isNotEmpty()) {
+                            Text(if (all) "取消选择" else "全选")
+                        }
+                        TextButton({ selected = available - selected }) { Text("反选") }
+                    }
+                }
                 itemsIndexed(detail.parts) { i, part ->
                     val prior = existing[part.cid]
                     val checked = part.cid in selected
@@ -44,13 +62,12 @@ internal fun CacheButton(detail: Detail, index: Int, open: Open) {
                         if (prior != null) Text(if (prior.state == OfflineState.READY) "已缓存" else "已添加")
                     }
                 }
-            }
         }
     }, confirmButton = {
         TextButton({
             visible = false
             if (detail.offlineAllowed && additions.isNotEmpty()) {
-                app.offline.enqueue(detail, additions, levels[level])
+                app.offline.enqueue(detail, additions, levels[level], OfflineOptions(format, audio, subtitles))
                 open("downloads")
             } else open("shelf:LOCAL")
         }) { Text(if (detail.offlineAllowed && additions.isNotEmpty()) "加入队列 (${additions.size})" else "查看缓存") }
@@ -63,12 +80,17 @@ internal fun OfflineShelf(startQueue: Boolean, filter: String, imports: List<Ent
     val queue = app.offline
     val snapshot by queue.snapshot.collectAsState()
     var running by rememberSaveable { mutableStateOf(startQueue) }
-    var deleting by remember { mutableStateOf<OfflineItem?>(null) }
+    var deleting by remember { mutableStateOf<List<OfflineItem>>(emptyList()) }
+    var restarting by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selecting by remember(running, filter) { mutableStateOf(false) }
+    var selection by remember(running, filter) { mutableStateOf(emptySet<String>()) }
     LaunchedEffect(queue) { queue.changed() }
     val (ready, pending) = snapshot.items.partition { it.state == OfflineState.READY }
     val results = (if (running) pending else ready).filter {
         it.title.contains(filter, true) || it.part.contains(filter, true) || it.bvid.contains(filter, true)
     }
+    val keys = results.map { it.key }.toSet()
+    val checked = selection intersect keys
     fun size(n: Long) = Formatter.formatShortFileSize(app, n)
     Choices(listOf("已缓存 (${ready.size})", "正在缓存 (${pending.size})"), if (running) 1 else 0) { running = it == 1 }
     LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp)) {
@@ -79,8 +101,26 @@ internal fun OfflineShelf(startQueue: Boolean, filter: String, imports: List<Ent
                 Switch(snapshot.wifiOnly, queue::wifi)
             }
             if (snapshot.warning.isNotEmpty()) Text(snapshot.warning, color = MaterialTheme.colorScheme.error)
-            if (running) Text("仅在应用进程运行时缓存。网络允许后自动继续，无断点支持时从头下载。",
-                style = MaterialTheme.typography.bodySmall)
+            if (results.size > 1 || selecting) Row(Modifier.horizontalScroll(rememberScrollState())) {
+                TextButton({ selecting = !selecting; selection = emptySet() }) { Text(if (selecting) "完成" else "多选") }
+                if (selecting) {
+                    TextButton({ selection = if (keys == checked) emptySet() else keys }) {
+                        Text(if (keys == checked) "取消全选" else "全选")
+                    }
+                    TextButton({ selection = keys - checked }) { Text("反选") }
+                    if (running) {
+                        TextButton({ queue.pause(checked) }, enabled = checked.isNotEmpty()) { Text("暂停选中") }
+                        TextButton({ queue.resume(checked) }, enabled = checked.isNotEmpty()) { Text("继续选中") }
+                        TextButton({ restarting = checked }, enabled = checked.isNotEmpty()) { Text("重新缓存") }
+                    }
+                    TextButton({ deleting = results.filter { it.key in checked } }, enabled = checked.isNotEmpty()) {
+                        Text("删除选中 (${checked.size})")
+                    }
+                } else if (running) {
+                    TextButton({ queue.pause(keys) }) { Text("全部暂停") }
+                    TextButton({ queue.resume(keys) }) { Text("全部继续") }
+                } else if (filter.isBlank()) TextButton({ open("cache:${results.first().key}?all=1") }) { Text("播放全部") }
+            }
             if (results.isEmpty() && (running || imports.isEmpty())) Text("暂无内容", Modifier.padding(16.dp))
         }
         results.groupBy { it.bvid }.forEach { (id, group) ->
@@ -102,33 +142,71 @@ internal fun OfflineShelf(startQueue: Boolean, filter: String, imports: List<Ent
                     }
                 }
                 Column {
-                    Text("${item.part} · ${qualityLabel(item.quality)}")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (selecting) Checkbox(item.key in checked, {
+                            selection = if (it) checked + item.key else checked - item.key
+                        })
+                        val format = item.options.format
+                        val quality = if (format == OfflineFormat.AUDIO) audioQualities[item.options.audioId]
+                            else qualityLabel(item.quality)
+                        Text("${item.part} · $quality · ${format.label}")
+                    }
+                    if (item.state == OfflineState.READY && item.options.subtitles)
+                        Text(if (item.captionSize > 0) "含字幕" else "暂无公开字幕", style = MaterialTheme.typography.bodySmall)
                     Text(label, style = MaterialTheme.typography.bodySmall, color =
                         if (item.state == OfflineState.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (active && snapshot.total > 0)
-                        LinearProgressIndicator({ snapshot.bytes.toFloat() / snapshot.total.coerceAtLeast(1) }, Modifier.fillMaxWidth())
-                    Row {
+                    val total = if (active) snapshot.total else item.expected
+                    val bytes = if (active) snapshot.bytes else item.downloaded
+                    if (total > 0 && (active || bytes > 0)) {
+                        if (!active) Text("${size(bytes)} / ${size(total)}", style = MaterialTheme.typography.bodySmall)
+                        LinearProgressIndicator({ (bytes.toFloat() / total).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+                    }
+                    if (!selecting) Row {
                         when (item.state) {
                             OfflineState.READY -> TextButton({ open("cache:${item.key}") }) { Text("播放") }
                             OfflineState.PAUSED -> TextButton({ queue.resume(item.key) }) { Text("继续") }
                             OfflineState.FAILED -> TextButton({ queue.resume(item.key) }) { Text("重试") }
                             OfflineState.QUEUED -> TextButton({ queue.pause(item.key) }) { Text("暂停") }
                         }
-                        TextButton({ deleting = item }) { Text(if (running) "取消缓存" else "删除") }
+                        if (item.state == OfflineState.READY) {
+                            TextButton({ open("${item.bvid}?cid=${item.cid}") }) { Text("在线播放") }
+                        } else if (item.downloaded > 0) {
+                            TextButton({ restarting = setOf(item.key) }) { Text("重新缓存") }
+                        }
+                        TextButton({ deleting = listOf(item) }) { Text(if (running) "取消缓存" else "删除") }
                     }
                     HorizontalDivider()
                 }
             }
+        }
+        if (running) item {
+            Text("仅在应用进程运行时缓存。网络允许后自动继续，无断点支持时从头下载。",
+                Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
         }
         if (!running && imports.isNotEmpty()) {
             item { Text("本地导入 · 移除不会删除原文件", Modifier.padding(vertical = 8.dp)) }
             items(imports, key = { it.id }) { entry -> EntryLine(entry, open) { remove(entry.id) } }
         }
     }
-    deleting?.let { target ->
-        AlertDialog({ deleting = null }, title = { Text("删除此任务和缓存文件？") },
-            text = { Text("${target.title} · ${target.part}") },
-            confirmButton = { TextButton({ deleting = null; queue.remove(target.key) }) { Text("确定删除") } },
-            dismissButton = { TextButton({ deleting = null }) { Text("保留") } })
+    if (deleting.isNotEmpty()) {
+        AlertDialog({ deleting = emptyList() }, title = { Text("删除此任务和缓存文件？") },
+            text = { Text(deleting.singleOrNull()?.let { "${it.title} · ${it.part}" } ?: "共 ${deleting.size} 项") },
+            confirmButton = { TextButton({
+                queue.remove(deleting.map { it.key }.toSet())
+                deleting = emptyList()
+                selection = emptySet()
+            }) { Text("确定删除") } },
+            dismissButton = { TextButton({ deleting = emptyList() }) { Text("保留") } })
     }
+    if (restarting.isNotEmpty()) AlertDialog({ restarting = emptySet() },
+        title = { Text("清除 ${restarting.size} 项断点并重新缓存？") },
+        confirmButton = { TextButton({ queue.restart(restarting); restarting = emptySet() }) { Text("从头下载") } },
+        dismissButton = { TextButton({ restarting = emptySet() }) { Text("取消") } })
+}
+
+internal fun PiliApp.shareOfflineLink(item: OfflineItem) {
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+        .setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, item.link)
+    startActivity(android.content.Intent.createChooser(send, "分享视频")
+        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
 }

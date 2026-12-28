@@ -5,6 +5,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaSession
 import androidx.media3.common.MediaMetadata
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -13,7 +14,17 @@ import androidx.media3.exoplayer.source.*
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 fun Stream.source(context: Context, entry: Entry?): MediaSource {
     val http = DefaultHttpDataSource.Factory().setUserAgent(AGENT).setDefaultRequestProperties(mapOf("Referer" to REFERER))
-    val factory = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context, http))
+    // PGC retains its guest-only transport, including redirect refusal for every segment/track.
+    val factory = if (entry?.id?.startsWith("ep:") == true && context is PiliApp) {
+        val client = context.mediaClient.newBuilder().followRedirects(false).retryOnConnectionFailure(false)
+            .apply { interceptors().add(0, okhttp3.Interceptor { chain ->
+                if (!allowedMedia(chain.request().url.toString())) throw java.io.IOException("服务未提供允许的媒体地址")
+                chain.proceed(chain.request())
+            }) }.build()
+        ProgressiveMediaSource.Factory(OkHttpDataSource.Factory(client).setUserAgent(AGENT)
+            .setDefaultRequestProperties(mapOf("Referer" to REFERER)))
+            .setLoadErrorHandlingPolicy(androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(0))
+    } else ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context, http))
     val metadata = MediaMetadata.Builder().setArtist(entry?.by).setTitle(entry?.title ?: "本地视频").build()
     fun item(url: String) = MediaItem.Builder().setUri(url).setMediaMetadata(metadata).build()
     fun single(url: String) = factory.createMediaSource(item(url))

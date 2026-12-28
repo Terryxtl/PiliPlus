@@ -234,7 +234,7 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
 
     fun stream(id: String, cid: Long, quality: Int, separateTracks: Boolean = false): Stream {
         val data = api("/x/player/wbi/playurl", "bvid" to id, "cid" to cid, "qn" to quality,
-            "fnval" to 16, "fnver" to 0,
+            "fnval" to (if (separateTracks) 4048 else 16), "fnver" to 0,
             *if (separateTracks) emptyArray() else arrayOf("platform" to "html5")).getJSONObject("data")
         return data.playable(quality)
     }
@@ -259,4 +259,8 @@ class Bili(private val get: (String) -> ByteArray = defaultGet) {
     }
 
     fun danmaku(cid: Long) = parseDanmaku(get("$BASE/x/v1/dm/list.so?oid=$cid"))
+    internal fun danmakuSegment(cid: Long, index: Long): ByteArray {
+        require(cid > 0 && index > 0)
+        return get("$BASE/x/v2/dm/web/seg.so?type=1&oid=$cid&segment_index=$index")
+    }
 }

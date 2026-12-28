@@ -1,0 +1,72 @@
+package com.example.piliplus.nativeapp
+
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.media3.common.Player
+import kotlinx.coroutines.delay
+import org.json.JSONObject
+import java.io.IOException
+import kotlin.math.roundToLong
+
+internal data class EpisodeMedia(val episode: Episode, val stream: Stream, val clips: List<SkipSegment>)
+
+internal fun Bili.episodeMedia(episode: Episode, quality: Int, dash: Boolean): EpisodeMedia {
+    if (!episode.available || episode.id <= 0 || episode.cid <= 0)
+        throw IOException("服务未明确允许公开播放")
+    val result = api("/pgc/player/web/v2/playurl", "ep_id" to episode.id, "cid" to episode.cid,
+        "qn" to quality, "fnval" to (if (dash) 4048 else 1), "fnver" to 0).getJSONObject("result")
+    val video = result.getJSONObject("video_info")
+    for (node in listOf(result, result.obj("arc"), video, video.obj("dash"))) {
+        if (!node.canWatch() || (node.has("ep_id") && node.optLong("ep_id") != episode.id) ||
+            (node.has("cid") && node.optLong("cid") != episode.cid))
+            throw IOException("服务未提供指定分集的公开播放源")
+    }
+    if (video.list("durl").any { !it.canWatch() || !allowedMedia(it.str("url")) })
+        throw IOException("服务未提供允许的媒体地址")
+    val stream = video.playable(quality, allowed = ::allowedMedia)
+    if (stream.quality <= 0 || (stream.videoTracks.isNotEmpty() && stream.audioTracks.isEmpty()))
+        throw IOException("服务未提供完整的公开音视频")
+    return EpisodeMedia(episode, stream, parseEpisodeClips(video))
+}
+
+internal fun parseEpisodeClips(video: JSONObject): List<SkipSegment> =
+    video.list("clip_info_list").mapNotNull { clip ->
+        val category = when (clip.str("clipType")) {
+            "CLIP_TYPE_OP" -> SegmentCategory.INTRO
+            "CLIP_TYPE_ED" -> SegmentCategory.OUTRO
+            else -> return@mapNotNull null
+        }
+        val start = clip.optDouble("start") * 1000
+        val end = clip.optDouble("end") * 1000
+        if (!start.isFinite() || !end.isFinite() || start < 0 || end <= start ||
+            end > video.optLong("timelength").takeIf { it > 0 }.let { it ?: Long.MAX_VALUE }) null
+        else SkipSegment(category, start.roundToLong(), end.roundToLong()).takeIf { it.skippable }
+    }.distinct().sortedBy { it.start }
+
+// Official clips have no SponsorBlock UUID. Never send them to a third party.
+@Composable
+internal fun BoxScope.EpisodeSkip(player: Player, clips: List<SkipSegment>, mode: SkipAction, visible: Boolean) {
+    if (mode == SkipAction.OFF || clips.isEmpty()) return
+    var prompt by remember(player, mode) { mutableStateOf<SkipSegment?>(null) }
+    LaunchedEffect(player, mode, clips) {
+        val handled = mutableSetOf<String>()
+        while (true) {
+            val clip = clips.firstOrNull {
+                it.end <= player.duration && player.currentPosition in it.start until it.end
+            }
+            if (mode == SkipAction.SKIP && clip != null && player.isPlaying && handled.add(clip.id))
+                player.seekTo(clip.end)
+            prompt = clip.takeIf { mode == SkipAction.PROMPT }
+            delay(150)
+        }
+    }
+    if (visible) prompt?.let { clip ->
+        Button({ player.seekTo(clip.end); prompt = null }, Modifier.align(Alignment.CenterEnd)) {
+            Text(if (clip.category == SegmentCategory.INTRO) "跳过片头" else "跳过片尾")
+        }
+    }
+}

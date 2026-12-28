@@ -56,17 +56,18 @@ fun Mine(open: Open) {
 @Composable
 fun Toggle(shelf: Shelf, entry: Entry, label: String) {
     val app = LocalApp.current
-    var active by remember(entry.id, shelf) { mutableStateOf<Boolean?>(null) }
+    val owner = signedIn()?.profile?.mid ?: 0L
+    var active by remember(entry.id, shelf, owner) { mutableStateOf<Boolean?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(entry.id, shelf) {
-        active = withContext(Dispatchers.IO) { app.library.progress(shelf, entry.id) != null }
+    LaunchedEffect(entry.id, shelf, owner) {
+        active = withContext(Dispatchers.IO) { app.library.progress(shelf, entry.id, owner) != null }
     }
     FilterChip(active == true, {
         val enable = active == false
         active = null
         scope.launch {
             withContext(Dispatchers.IO) {
-                if (enable) app.library.put(shelf, entry) else app.library.remove(shelf, entry.id)
+                if (enable) app.library.put(shelf, entry, owner = owner) else app.library.remove(shelf, entry.id, owner)
             }
             active = enable
             app.note(if (enable) "已加入本机${shelf.label}" else "已移除")
@@ -92,9 +93,10 @@ fun EntryLine(entry: Entry, open: Open, remove: (() -> Unit)? = null) {
 @Composable
 fun ShelfPage(shelf: Shelf, open: Open, back: () -> Unit, startQueue: Boolean = false) {
     val app = LocalApp.current
-    var filter by rememberSaveable { mutableStateOf("") }
+    val owner = signedIn()?.profile?.mid ?: 0L
+    var filter by rememberSaveable(owner) { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
-    var clear by remember { mutableStateOf(false) }
+    var clear by remember(owner) { mutableStateOf(false) }
     val local = shelf == Shelf.LOCAL
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) app.writes.launch {
@@ -115,7 +117,7 @@ fun ShelfPage(shelf: Shelf, open: Open, back: () -> Unit, startQueue: Boolean = 
             if (local) app.library.list(shelf).filter { id == null || id == it.id }.forEach {
                 runCatching { app.contentResolver.releasePersistableUriPermission(android.net.Uri.parse(it.id), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             }
-            app.library.remove(shelf, id)
+            app.library.remove(shelf, id, owner)
             withContext(Dispatchers.Main) { revision++ }
         }
     }
@@ -127,12 +129,13 @@ fun ShelfPage(shelf: Shelf, open: Open, back: () -> Unit, startQueue: Boolean = 
         ContentWidth { Column(Modifier.fillMaxWidth()) {
             OutlinedTextField(filter, { filter = it }, Modifier.fillMaxWidth().padding(12.dp),
                 placeholder = { Text("搜索${shelf.label}") }, singleLine = true)
-            Load(revision, { app.library.list(shelf) }) { entries ->
+            Load(revision to owner, { app.library.list(shelf, owner) }) { entries ->
                 val result = entries.filter { it.title.contains(filter, true) || it.by.contains(filter, true) }
                 if (local) {
                     OfflineShelf(startQueue, filter, result, open) { remove(it) }
                     return@Load
                 }
+                if (shelf == Shelf.FAVORITE || shelf == Shelf.LATER) ShelfPlaylist(result, open)
                 LazyColumn {
                     if (result.isEmpty()) item { Text("暂无内容", Modifier.padding(22.dp)) }
                     items(result, key = { it.id }) { entry -> EntryLine(entry, open) { remove(entry.id) } }
@@ -182,69 +185,5 @@ private fun Posts(mid: String, open: Open) {
                 items(it) { entry -> EntryLine(entry, open) }
             }
         }
-    }
-}
-
-@Composable
-fun Settings(mode: Int, theme: (Int) -> Unit, back: () -> Unit, blockRules: (() -> Unit)? = null,
-    sponsorBlock: (() -> Unit)? = null, webDav: (() -> Unit)? = null, focus: String? = null,
-    search: (() -> Unit)? = null, feedFilters: (() -> Unit)? = null, homeTabs: (() -> Unit)? = null) {
-    val app = LocalApp.current
-    val layout = rememberWindowLayout()
-    val general = @Composable {
-        Text("主题模式", Modifier.padding(16.dp).settingFocus("theme", focus))
-        Choices(listOf("跟随系统", "亮色", "暗色"), mode, theme)
-        for ((key, title) in listOf("auto" to "自动播放", "dm" to "显示弹幕", "resume" to "记忆播放",
-            "continuePlayingPart" to "续播上次分P", "private" to "无痕模式（不新增观看和搜索记录）")) {
-            var checked by remember(key) { mutableStateOf(app.prefs.getBoolean(key, key != "private")) }
-            ListItem({ Text(title) }, Modifier.settingFocus(key, focus), trailingContent = {
-                Switch(checked, {
-                    checked = it
-                    app.prefs.edit().putBoolean(key, it).apply()
-                })
-            })
-        }
-        if (blockRules != null) ListItem({ Text("弹幕屏蔽") }, Modifier.clickable(onClick = blockRules),
-            supportingContent = { Text("按关键词、正则或用户隐藏弹幕，仅保存在本机") })
-        if (sponsorBlock != null) ListItem({ Text("空降助手") }, Modifier.clickable(onClick = sponsorBlock),
-            supportingContent = { Text("跳过赞助、片头片尾等片段（第三方服务，默认关闭）") })
-        if (homeTabs != null) ListItem({ Text("首页标签页") }, Modifier.clickable(onClick = homeTabs),
-            supportingContent = { Text("删除或调换首页标签页") })
-        if (feedFilters != null) ListItem({ Text("推荐与动态过滤") }, Modifier.clickable(onClick = feedFilters).settingFocus("feedFilters", focus),
-            supportingContent = { Text("首页推荐与动态的本机屏蔽规则、搜索默认词、消息未读标记") })
-        if (webDav != null) ListItem({ Text("WebDAV 备份") }, Modifier.clickable(onClick = webDav),
-            supportingContent = { Text("把本机设置与资料库备份到自己的 WebDAV 服务，或从中恢复") })
-    }
-    val playback = @Composable {
-        var separate by remember { mutableStateOf(app.prefs.getBoolean("separateTracks", false)) }
-        ListItem({ Text("请求分离音视频轨道（DASH）") }, Modifier.settingFocus("separateTracks", focus), supportingContent = {
-            Text("下次打开视频时生效。仅显示公开返回的画质和音轨，部分来源可能无法播放。")
-        }, trailingContent = {
-            Switch(separate, {
-                separate = it
-                app.prefs.edit().putBoolean("separateTracks", it).apply()
-            })
-        })
-        Text("默认清晰度", Modifier.padding(16.dp).settingFocus("quality", focus))
-        var quality by remember { mutableIntStateOf(app.prefs.getInt("quality", 32)) }
-        val levels = listOf(16, 32, 64, 80)
-        Choices(levels.map(::qualityLabel), levels.indexOf(quality)) {
-            quality = levels[it]
-            app.prefs.edit().putInt("quality", quality).apply()
-        }
-        HorizontalDivider(Modifier.padding(16.dp))
-        ListItem({ Text("PiliPlus · 原生 Android 0.5.0") }, Modifier.settingFocus("about", focus), supportingContent = {
-            Text("GPLv3 · bggRGjQaUbCoE/PiliPlus\n基于 guozhigq/pilipala、orz12/PiliPalaX。仅用于学习与测试。")
-        })
-    }
-    Column(Modifier.verticalScroll(rememberScrollState())) {
-        Heading("设置", back) { if (search != null) IconButton(search) { Icon(Icons.Default.Search, "搜索设置") } }
-        // Wide windows put the two setting groups side by side; values live in prefs, so switching keeps them.
-        if (layout.twoPane) ContentWidth(maxWidth = ReadingWidth * 2) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(Modifier.weight(1f)) { general() }
-                Column(Modifier.weight(1f)) { playback() }
-            }
-        } else ContentWidth { Column(Modifier.fillMaxWidth()) { general(); playback() } }
     }
 }
