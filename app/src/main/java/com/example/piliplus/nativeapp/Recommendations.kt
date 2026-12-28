@@ -19,7 +19,7 @@ internal const val MARK_RECOMMENDATIONS = "savedRcmdTip"
 @Composable
 internal fun SourceSetting() {
     val prefs = LocalApp.current.prefs
-    val owner = signedIn()
+    val owner = signedIn()?.forUse(Purpose.RECOMMEND)
     val personalized = owner?.recommendations?.value == true
     var current by remember { mutableStateOf(RecommendSource.read(prefs)) }
     var editing by remember { mutableStateOf(false) }
@@ -58,7 +58,7 @@ internal fun Recommendations(open: Open, cell: Dp) {
     val app = LocalApp.current
     val identity by app.accounts.state.collectAsState()
     if (identity === Identity.Checking) return
-    val owner = (identity as? Identity.Signed)?.account
+    val owner = (identity as? Identity.Signed)?.account?.forUse(Purpose.RECOMMEND)
     val personalized = owner?.recommendations?.value == true
     key(identity, personalized) { RecommendationList(open, cell, owner, personalized) }
 }
@@ -145,7 +145,7 @@ private fun RecommendationList(open: Open, cell: Dp, owner: Active?, personalize
         AlertDialog(onDismissRequest = { target = null }, title = { Text("不感兴趣") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(if (remote) "点击“提交”将以当前账号向哔哩哔哩发送对应原因。也可仅在本机隐藏。"
+                    Text(if (remote) "点击“提交”将以 UID ${owner?.profile?.mid} 向哔哩哔哩发送对应原因。也可仅在本机隐藏。"
                         else "选择原因只会在本机隐藏此卡片，可撤销。")
                     for ((feedback, label) in listOf(false to "我不想看", true to "反馈")) {
                         val group = options.filter { it.feedback == feedback }

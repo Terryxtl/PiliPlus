@@ -50,11 +50,14 @@ internal enum class SpaceField(val title: String) {
 
 /** These fields need the official client grant. Never include the draft in an outgoing URL. */
 @Composable
-internal fun SpaceProfileDraft(field: SpaceField, account: MyAccount, open: Open, close: () -> Unit) {
+internal fun SpaceProfileDraft(field: SpaceField, account: MyAccount, active: Active, open: Open, close: () -> Unit,
+                               saved: (MyAccount) -> Unit) {
     val app = LocalApp.current
     val current = field.value(account)
     var draft by rememberSaveable(account.mid, field, current) { mutableStateOf(current) }
-    val issue = field.issue(draft, current)
+    val canSave = active.session.canUseApp()
+    var confirming by remember(active, field) { mutableStateOf(false) }
+    val issue = field.issue(draft, current) ?: account.coinIssue(field)
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (field == SpaceField.SEX) {
@@ -65,10 +68,32 @@ internal fun SpaceProfileDraft(field: SpaceField, account: MyAccount, open: Open
                 label = { Text(if (field == SpaceField.BIRTHDAY) "出生年月（yyyy-MM-dd）" else field.title) },
                 isError = issue != null && draft != current)
         }
+        if (field == SpaceField.BIRTHDAY) {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            var showCalendar by remember { mutableStateOf(false) }
+            TextButton({ showCalendar = true }) { Text("选择日期") }
+            if (showCalendar) DisposableEffect(context) {
+                val date = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { isLenient = false }
+                val start = java.util.Calendar.getInstance().apply {
+                    date.parse(draft, ParsePosition(0))?.takeIf { !it.after(Date()) }?.let { time = it }
+                }
+                val dialog = android.app.DatePickerDialog(context, { _, y, m, d ->
+                    draft = String.format(Locale.ROOT, "%04d-%02d-%02d", y, m + 1, d)
+                }, start.get(java.util.Calendar.YEAR), start.get(java.util.Calendar.MONTH),
+                    start.get(java.util.Calendar.DAY_OF_MONTH))
+                dialog.datePicker.maxDate = System.currentTimeMillis()
+                dialog.setOnDismissListener { showCalendar = false }
+                dialog.show()
+                onDispose { dialog.dismiss() }
+            }
+        }
         if (issue != null) Text(issue, style = MaterialTheme.typography.bodySmall)
         if (field == SpaceField.NAME && !account.nickFree)
             Text("修改昵称可能需要 6 枚硬币，费用以官方页面为准。")
-        Text("这里只预览修改。请在官方页面填写并保存，返回后刷新资料。")
+        if (!canSave) {
+            Text("请先使用客户端登录，或在官方页面填写并保存，返回后刷新资料。")
+            TextButton({ open("login") }) { Text("前往登录") }
+        }
         if (field != SpaceField.SEX) TextButton({
             app.getSystemService(ClipboardManager::class.java)
                 ?.setPrimaryClip(ClipData.newPlainText(field.title, draft.trim()))
@@ -76,10 +101,18 @@ internal fun SpaceProfileDraft(field: SpaceField, account: MyAccount, open: Open
         }, enabled = issue == null) { Text("复制${field.title}") }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(close) { Text("取消") }
-            Button({
+            TextButton({
                 close()
                 open("https://account.bilibili.com/account/home")
             }) { Text("前往官方页面") }
+            if (canSave) Button({ confirming = true }, enabled = issue == null) { Text("保存") }
         }
+    }
+    if (confirming) {
+        val value = draft.trim()
+        val cost = if (field == SpaceField.NAME) "\n修改昵称可能扣除 6 枚硬币。" else ""
+        ConfirmWrite("保存${field.title}？", "UID ${account.mid} · $value$cost", "确认保存", { confirming = false }, {
+            app.accounts.scoped(active) { updateProfileField(it, account, field, value) }
+        }) { saved(account.updated(field, value)) }
     }
 }

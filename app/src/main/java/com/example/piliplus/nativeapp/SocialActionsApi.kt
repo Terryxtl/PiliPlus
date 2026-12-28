@@ -89,13 +89,31 @@ internal data class SocialReport(val reason: Int, val detail: String, val block:
         (detail.isNotBlank() || (reason != 0 && reason != 22))
 }
 
-internal fun AccountApi.reportPost(session: Session, post: DynamicPost, report: SocialReport) {
-    require(validDynamicId(post.id) && report.valid(false) && !report.block)
+// If the second request fails, never invite another submission of the accepted report.
+internal enum class PostReportResult(val message: String) {
+    REPORTED("举报成功"), BLOCKED("举报成功，已拉黑该用户"), CHECK_BLOCK("举报已提交，拉黑结果未确认，请在黑名单管理中核对")
+}
+
+internal fun AccountApi.reportPost(session: Session, post: DynamicPost, report: SocialReport): PostReportResult {
+    require(validDynamicId(post.id) && report.valid(false))
     val mid = post.author.mid.toLong()
     require(mid > 0 && mid != session.mid)
     signed("/x/dynamic/feed/dynamic_report/add", session, mapOf("csrf" to session.csrf),
         mapOf("accused_uid" to mid, "dynamic_id" to post.id, "reason_type" to report.reason,
             "reason_desc" to report.detail.trim()))
+    if (!report.block) return PostReportResult.REPORTED
+    return try {
+        signed("/x/relation/modify", session, form = mapOf("fid" to mid, "act" to 5, "re_src" to 11))
+        PostReportResult.BLOCKED
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Expired) {
+        throw e
+    } catch (e: java.io.IOException) {
+        PostReportResult.CHECK_BLOCK
+    } catch (e: org.json.JSONException) {
+        PostReportResult.CHECK_BLOCK
+    }
 }
 
 internal enum class ReplyOperation(val label: String, val path: String) {
@@ -120,4 +138,25 @@ internal fun AccountApi.manageReply(session: Session, oid: Long, type: Int, repl
         }
     }
     signed("/x/v2/reply/${operation.path}", session, form = form)
+}
+
+internal suspend fun <T> PiliApp.socialRead(active: Active, block: AccountApi.(Session) -> T) =
+    cancellableCalls { started -> accounts.scoped(active) { observing(started).block(it) } }
+
+internal const val FOLLOWEE_VOTES = "/vote_svr/v1/vote_svr/followee_votes"
+internal data class FolloweeVote(val user: DynamicUser, val choices: String, val time: Long)
+
+internal fun AccountApi.followeeVotes(session: Session, poll: DynamicPoll): List<FolloweeVote> {
+    val data = signed(FOLLOWEE_VOTES, session, mapOf("vote_id" to poll.id), host = "https://api.vc.bilibili.com")
+    val options = poll.options.associateBy { it.index }
+    return data.list("votes").mapNotNull { row ->
+        val uid = row.socialId("uid").takeIf { it > 0 } ?: return@mapNotNull null
+        val votes = row.optJSONArray("votes") ?: return@mapNotNull null
+        val choices = (0 until votes.length()).mapNotNull { votes.optString(it).toIntOrNull() }
+            .distinct().mapNotNull { options[it]?.text }.filter(String::isNotBlank)
+        if (choices.isEmpty()) return@mapNotNull null
+        val user = DynamicUser(row.str("name").ifBlank { uid.toString() }, uid.toString(),
+            articleImage(row.str("face")).orEmpty())
+        FolloweeVote(user, choices.joinToString("、"), row.optLong("ctime"))
+    }.distinctBy { it.user.mid }
 }

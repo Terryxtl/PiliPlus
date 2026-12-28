@@ -117,7 +117,7 @@ internal class WebDavClient(private val config: WebDavConfig, private val http: 
         for (i in 1..folders.size) {
             execute("MKCOL", url(folders.take(i), true)).use { response ->
                 when (response.code) {
-                    in 200..299, 301, 405 -> Unit // 405: already there
+                    200, 201, 204, 405 -> Unit // 405: already there
                     else -> throw davError(response.code, folder = true)
                 }
             }
@@ -131,7 +131,12 @@ internal class WebDavClient(private val config: WebDavConfig, private val http: 
             if (response.code == 404) return null
             if (response.code != 207 && response.code !in 200..299) throw davError(response.code)
             val text = response.body?.byteStream()?.backupBytes(512 * 1024)?.toString(Charsets.UTF_8).orEmpty()
-            return parsePropfind(text).firstOrNull() ?: DavFile(name, null, null)
+            val target = fileUrl(name)
+            val item = davResponses(text).singleOrNull { target.resolve(it.file.href) == target }
+                ?: throw IOException("服务未返回目标文件的有效属性，已取消操作")
+            if (item.status == 404) return null
+            if (item.status !in 200..299) throw davError(item.status)
+            return item.file
         }
     }
 
@@ -143,7 +148,11 @@ internal class WebDavClient(private val config: WebDavConfig, private val http: 
             tag != null && tag.startsWith('"') && tag.endsWith('"') -> "If-Match" to tag
             else -> {
                 if (stat(name) != existing) throw davError(412)
-                null
+                existing.modified?.let {
+                    val format = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
+                    format.timeZone = java.util.TimeZone.getTimeZone("GMT")
+                    "If-Unmodified-Since" to format.format(java.util.Date(it))
+                } ?: ("If-Match" to "*")
             }
         }
         upload(name, bytes, condition)
@@ -153,13 +162,13 @@ internal class WebDavClient(private val config: WebDavConfig, private val http: 
     /** Overwrites the remote file. */
     fun upload(name: String, bytes: ByteArray, condition: Pair<String, String>? = null) {
         execute("PUT", fileUrl(name), bytes.toRequestBody("application/json; charset=utf-8".toMediaType()), condition = condition).use {
-            if (!it.isSuccessful) throw davError(it.code)
+            if (it.code !in listOf(200, 201, 204)) throw davError(it.code)
         }
     }
 
     fun download(name: String): ByteArray {
         execute("GET", fileUrl(name)).use { response ->
-            if (!response.isSuccessful) throw davError(response.code)
+            if (response.code != 200) throw davError(response.code)
             val body = response.body ?: throw IOException("服务返回的备份为空")
             if (body.contentLength() > MAX_BACKUP_BYTES) throw IOException("服务上的备份文件过大")
             val bytes = body.byteStream().use { input ->
@@ -198,42 +207,68 @@ internal fun davError(code: Int, folder: Boolean = false) = IOException(when (co
 private fun httpDate(value: String): Long? =
     runCatching { SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(value)?.time }.getOrNull()
 
-/** Entries of a PROPFIND multistatus. Entries without an href are dropped. */
-internal fun parsePropfind(xml: String): List<DavFile> {
-    val files = mutableListOf<DavFile>()
+private data class DavResponse(val file: DavFile, val status: Int)
+
+// A PROPFIND 207 can contain both a successful propstat and a 404 for missing
+// properties. Never use a failed property's ETag or another resource's status.
+private fun davResponses(xml: String): List<DavResponse> = runCatching {
+    if (xml.contains("<!DOCTYPE", ignoreCase = true)) return emptyList()
     val parser = Xml.newPullParser()
     parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
     parser.setInput(StringReader(xml))
-    var href = ""
-    var modified: Long? = null
-    var size: Long? = null
-    var etag: String? = null
-    val text = StringBuilder()
-    runCatching {
-        while (true) {
-            when (parser.next()) {
-                XmlPullParser.START_TAG -> {
-                    text.setLength(0)
-                    if (parser.name == "response") { href = ""; modified = null; size = null; etag = null }
+    val files = mutableListOf<DavResponse>()
+    var file: DavFile? = null
+    var props: DavFile? = null
+    var status = 200
+    var propertyStatus = 200
+    while (true) {
+        val event = parser.next()
+        if (event == XmlPullParser.END_DOCUMENT) break
+        if (parser.namespace != "DAV:") continue
+        if (event == XmlPullParser.START_TAG) when (parser.name) {
+            "response" -> {
+                require(file == null)
+                file = DavFile("", null, null)
+                status = 200
+            }
+            "href" -> if (file != null && props == null) file = file.copy(href = parser.nextText().trim())
+            "propstat" -> {
+                require(props == null && file != null)
+                props = DavFile("", null, null)
+                propertyStatus = 200
+            }
+            "status" -> {
+                val code = parser.nextText().trim().split(' ').getOrNull(1)?.toIntOrNull() ?: error("status")
+                if (props != null) propertyStatus = code else status = code
+            }
+            "getlastmodified" -> props = props?.copy(modified = httpDate(parser.nextText().trim()))
+            "getcontentlength" -> props = props?.copy(size = parser.nextText().trim().toLongOrNull()?.takeIf { it >= 0 })
+            "getetag" -> props = props?.copy(etag = parser.nextText().trim().takeIf { tag ->
+                tag.length in 2..1024 && tag.all { it.code in 33..126 } && '"' !in tag.removePrefix("W/").drop(1).dropLast(1)
+            })
+        }
+        if (event == XmlPullParser.END_TAG) when (parser.name) {
+            "propstat" -> {
+                if (propertyStatus in 200..299) {
+                    val valid = requireNotNull(props)
+                    val item = requireNotNull(file)
+                    file = item.copy(modified = valid.modified ?: item.modified, size = valid.size ?: item.size,
+                        etag = valid.etag ?: item.etag)
                 }
-                XmlPullParser.TEXT -> text.append(parser.text)
-                XmlPullParser.END_TAG -> {
-                    val value = text.toString().trim()
-                    when (parser.name) {
-                        "href" -> href = value
-                        "getlastmodified" -> modified = httpDate(value)
-                        "getetag" -> etag = value.takeIf { it.all { c -> c.code in 32..126 } }
-                        "getcontentlength" -> size = value.toLongOrNull()
-                        "response" -> if (href.isNotEmpty()) files += DavFile(href, modified, size, etag)
-                    }
-                    text.setLength(0)
-                }
-                XmlPullParser.END_DOCUMENT -> break
+                props = null
+            }
+            "response" -> {
+                val item = requireNotNull(file)
+                if (item.href.isNotEmpty()) files += DavResponse(item, status)
+                file = null
             }
         }
     }
-    return files
-}
+    files
+}.getOrDefault(emptyList())
+
+internal fun parsePropfind(xml: String): List<DavFile> =
+    davResponses(xml).filter { it.status in 200..299 }.map { it.file }
 
 // ---- backup content ----
 
@@ -258,12 +293,14 @@ internal fun backupKeyAllowed(key: String) = key != PREF_RCMD_DISLIKED && key !=
 
 data class BackupItem(val entry: Entry, val progress: Long)
 
-data class Backup(val created: Long, val device: String, val prefs: Map<String, Map<String, Any>>,
-                  val library: Map<Shelf, List<BackupItem>>) {
+internal data class Backup(val created: Long, val device: String, val prefs: Map<String, Map<String, Any>>,
+                  val library: Map<Shelf, List<BackupItem>>, val extras: ArchiveExtras = ArchiveExtras(),
+                  // Only the local preview and its undo hold this. Never read or written by archive codecs.
+                  val localPaths: LocalPaths? = null) {
     val settingCount get() = prefs.values.sumOf { it.size }
 }
 
-private fun prefValue(value: Any?): JSONObject? = when (value) {
+internal fun prefValue(value: Any?): JSONObject? = when (value) {
     is Boolean -> JSONObject().put("t", "b").put("v", value)
     is Int -> JSONObject().put("t", "i").put("v", value)
     is Long -> JSONObject().put("t", "l").put("v", value)
@@ -273,7 +310,7 @@ private fun prefValue(value: Any?): JSONObject? = when (value) {
     else -> null
 }
 
-private fun readPrefValue(json: JSONObject): Any? {
+internal fun readPrefValue(json: JSONObject): Any? {
     val v = json.opt("v") ?: return null
     return when (json.optString("t")) {
         "b" -> v as? Boolean
@@ -303,7 +340,7 @@ internal fun encodeBackup(backup: Backup): String {
         }))
     }
     return JSONObject().put("format", BACKUP_FORMAT).put("version", 1).put("created", backup.created)
-        .put("device", backup.device).put("prefs", prefs).put("library", library).toString()
+        .put("device", backup.device).put("prefs", prefs).put("library", library).also(backup.extras::addNativeFields).toString()
 }
 
 /** Reads a backup defensively: unknown files, keys, shelves and items without an id are dropped. */

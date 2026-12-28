@@ -1,6 +1,10 @@
 package com.example.piliplus.nativeapp
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -90,10 +94,31 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
     var chat by remember { mutableStateOf<Long?>(null) }
     val feed = rememberLiveFeed(chat, messages)
     var focus by remember { mutableStateOf(false) }
-    LaunchedEffect(chat) { if (chat == null) focus = false }
-    androidx.activity.compose.BackHandler(focus) { focus = false }
+    val controls = remember(id) { LiveControls() }
+    val full = controls.full
+    val solo = full || focus
+    val scroll = rememberScrollState()
+    val window = LocalActivity.current?.window
+    LaunchedEffect(chat) { if (chat == null) { focus = false; controls.full = false } }
+    LaunchedEffect(solo) { if (solo) scroll.scrollTo(0) }
+    DisposableEffect(window, full) {
+        val bars = if (full && window != null) WindowCompat.getInsetsController(window, window.decorView) else null
+        val behavior = bars?.systemBarsBehavior
+        if (bars != null) {
+            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (bars != null && behavior != null) {
+                bars.show(WindowInsetsCompat.Type.systemBars())
+                bars.systemBarsBehavior = behavior
+            }
+        }
+    }
+    androidx.activity.compose.BackHandler(solo) { if (full) controls.full = false else focus = false }
+    chat?.let { room -> LiveSelection(feed, room, open) { controls.full = false; focus = false } }
     Column {
-        Heading("直播间", { if (focus) focus = false else back() }) {
+        if (!full) Heading("直播间", { if (focus) focus = false else back() }) {
             if (chat != null) TextButton({ focus = !focus }) { Text(if (focus) "退出纯享" else "纯享") }
             TextButton({ revision++ }) { Text("刷新房间") }
         }
@@ -101,14 +126,14 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
         // rotating between them keeps the loaded room, the player and the chosen line.
         BoxWithConstraints(Modifier.weight(1f)) {
             // Wide: cap the 16:9 player so it and its status row fit the pane height.
-            val playerWidth = if (wide && !focus && constraints.hasBoundedHeight)
+            val playerWidth = if (((wide && !solo) || full) && constraints.hasBoundedHeight)
                 ((maxHeight - 64.dp) * (16f / 9f)).coerceAtLeast(160.dp) else Dp.Unspecified
             Row(Modifier.fillMaxSize()) {
-                Column(Modifier.weight(if (wide) .65f else 1f).verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(if (wide) .65f else 1f).verticalScroll(scroll)
+                    .padding(horizontal = if (full) 0.dp else 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Load(revision, { app.api.guest { room(id) } }) { room ->
                         val updated = room.copy(title = feed.title.ifBlank { room.title }, watched = feed.watched.ifBlank { room.watched })
-                        if (!wide && !focus) RoomInfo(updated)
+                        if (!wide && !solo) RoomInfo(updated)
                         if (room.status != null && room.status != 1) Text(statusText(room.status))
                         else Load(quality, { app.api.guest { livePlay(room.id, quality) } }) player@{ play ->
                             if (play.status != 1) Text(statusText(play.status))
@@ -122,26 +147,57 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                                     return@player
                                 }
                                 var line by remember { mutableIntStateOf(0) }
+                                var attempts by remember { mutableIntStateOf(0) }
+                                var recover by remember { mutableStateOf(false) }
+                                var generation by remember { mutableIntStateOf(0) }
+                                val lifecycle = LocalLifecycleOwner.current.lifecycle
+                                if (recover) {
+                                    LaunchedEffect(generation, lifecycle) {
+                                        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                                            delay(1000L shl attempts)
+                                            if (recover && !blocked) {
+                                                attempts++
+                                                line = (line + 1) % play.lines.size
+                                                generation++
+                                                recover = false
+                                            }
+                                        }
+                                    }
+                                }
                                 val source = play.lines[line]
                                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                                     Column(Modifier.widthIn(max = playerWidth).fillMaxWidth(),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        key(source) {
-                                            GuestPlayer(source.url, source.format, playing, { playing = it }, { revision++ }) {
+                                        key(source, generation) {
+                                            GuestPlayer(source.url, source.format, playing, { playing = it }, { revision++ },
+                                                controls = controls, onNetworkFailure = {
+                                                    recover = attempts < minOf(3, maxOf(1, play.lines.size - 1))
+                                                }) {
+                                                recover = false
                                                 blocked = true
                                             }
                                         }
                                     }
                                     if (messages && !blocked && !focus) Box(
                                         Modifier.widthIn(max = playerWidth).fillMaxWidth().aspectRatio(16f / 9f)
-                                    ) { LiveOverlay(feed) }
+                                    ) {
+                                        LiveOverlay(feed)
+                                        if (full && feed.showSuper) feed.recentSuper?.let { item ->
+                                            Surface(Modifier.align(Alignment.BottomStart).padding(8.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                shape = MaterialTheme.shapes.medium) {
+                                                Text("${item.author} ¥${item.price} · ${item.message}", Modifier.padding(8.dp), maxLines = 2)
+                                            }
+                                        }
+                                    }
                                 }
                                 if (blocked) return@player
                                 DisposableEffect(room.id) {
                                     chat = room.id
                                     onDispose { chat = null }
                                 }
-                                if (focus) return@player
+                                if (recover) Text("网络中断，正在重连线路（第 ${attempts + 1} 次）")
+                                if (solo) return@player
                                 feed.online?.let { Text("在线 $it", style = MaterialTheme.typography.bodySmall) }
                                 if (quality > 0 && quality != play.quality)
                                     Text("所选画质不可用，当前为${play.options[play.quality]}")
@@ -149,15 +205,19 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                                     quality = play.options.keys.elementAt(it)
                                 }
                                 Choices(play.lines.mapIndexed { i, item -> "线路 ${i + 1} · ${item.format.uppercase()}" }, line) {
+                                    if (it != line || attempts > 0 || recover) generation++
+                                    recover = false
+                                    attempts = 0
                                     line = it
                                 }
+                                RoomInteractions(room, feed, open)
                                 if (!wide) {
                                     DanmakuSwitch(messages) { messages = it }
                                     if (messages) LiveMessages(feed, room.id, open)
                                 }
                             }
                         }
-                        if (focus) return@Load
+                        if (solo) return@Load
                         if (wide) RoomInfo(updated)
                         if (room.anchor.isNotBlank()) TextButton({ open("user:${room.uid}") }, enabled = room.uid > 0) {
                             Text("主播 · ${room.anchor}")
@@ -169,7 +229,7 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                         Spacer(Modifier.height(16.dp))
                     }
                 }
-                if (wide && !focus) {
+                if (wide && !solo) {
                     VerticalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
                     Column(Modifier.weight(.35f).fillMaxHeight()) {
                         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -182,12 +242,12 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                                 if (messages) LiveMessages(feed, current, open)
                             }
                         }
-                        chat?.let { LiveSendBar(it, open) }
+                        chat?.let { LiveSendBar(it, open, feed = feed) }
                     }
                 }
             }
         }
-        if (!wide && !focus) chat?.let { LiveSendBar(it, open) }
+        if (!wide && !solo) chat?.let { LiveSendBar(it, open, feed = feed) }
     }
 }
 
@@ -212,17 +272,19 @@ private fun watchStatus(room: Room, qn: Int): String? {
     var stopped by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(lifecycle, room.id, qn) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var failures = 0
             while (isActive && stopped == null) {
-                delay(45_000)
+                delay(if (failures == 0) 45_000 else 5000L * failures)
                 try {
                     val status = api.guest {
                         if (room.status != null) room(room.id).status else livePlay(room.id, qn).status
                     }
+                    failures = 0
                     if (status != 1) stopped = statusText(status ?: -1)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    stopped = e.readable()
+                    if (!e.liveTransportLoss() || ++failures >= 3) stopped = e.readable()
                 }
             }
         }

@@ -40,10 +40,29 @@ import java.io.IOException
 /** "更多" button for the space heading: opens the standalone extras pages. */
 @Composable
 internal fun SpaceExtrasMenu(mid: Long, open: Open) {
+    val active = signedIn()
+    val app = LocalApp.current
+    var report by remember(mid, active) { mutableStateOf(false) }
+    if (report && active != null && mid != active.profile.mid)
+        WhisperReportDialog(active, mid, "UID $mid") { report = false }
     var shown by remember { mutableStateOf(false) }
     Box {
         IconButton({ shown = true }) { Icon(Icons.Default.MoreVert, "更多空间内容") }
         DropdownMenu(shown, { shown = false }) {
+            val share = if (active?.profile?.mid == mid) "分享我的主页" else "分享UP主"
+            DropdownMenuItem({ Text(share) }, {
+                shown = false
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_TEXT, "https://space.bilibili.com/$mid")
+                }
+                app.startActivity(android.content.Intent.createChooser(send, share)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            })
+            if (active != null && mid != active.profile.mid) DropdownMenuItem({ Text("举报") }, {
+                shown = false
+                report = true
+            })
             SPACE_EXTRA_KINDS.forEach { (kind, label) ->
                 DropdownMenuItem({ Text(label) }, {
                     shown = false

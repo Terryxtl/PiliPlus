@@ -3,7 +3,6 @@ package com.example.piliplus.nativeapp
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
@@ -108,7 +107,7 @@ internal fun <T> SearchGrid(
             if (state.loading) pager.load(state, itemKey, fetch, firstAid)
         }
         val empty = state.items.isEmpty() && state.header?.groups.isNullOrEmpty()
-        PullToRefreshBox(state.refreshing, pager::reload, Modifier.fillMaxSize()) {
+        Refreshable(state.refreshing, pager::reload, Modifier.fillMaxSize()) {
             LazyVerticalGrid(GridCells.Adaptive(cell), modifier.fillMaxSize(), state = state.grid,
                 contentPadding = PaddingValues(7.dp)) {
                 prefix(state.header, state.items.isNotEmpty())

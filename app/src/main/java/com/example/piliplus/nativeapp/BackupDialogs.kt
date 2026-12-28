@@ -34,10 +34,14 @@ internal fun ExportOptions(
             BACKUP_SHELVES.forEach { shelf ->
                 BackupCheck(shelf.label, shelf in choice.shelves) { choice = choice.toggle(shelf) }
             }
-            Text("本地文件和 WebDAV 共用这组选项。备份为明文，请妥善保管。")
+            Text("另选数据", style = MaterialTheme.typography.titleSmall)
+            Extra.entries.forEach { kind ->
+                BackupCheck(kind.label, kind in choice.extras) { choice = choice.toggle(kind) }
+            }
+            Text("黑名单仅含当前资料库的 UID。评论为本机所有账号共用。仅导出获授权的字体。文件与 WebDAV 共用以上选项，备份为明文。")
         }
     }, dismissButton = { TextButton(dismiss) { Text("取消") } },
-        confirmButton = { TextButton({ save(choice) }, enabled = choice.settings || choice.shelves.isNotEmpty()) { Text("确定") } })
+        confirmButton = { TextButton({ save(choice) }, enabled = choice.settings || choice.shelves.isNotEmpty() || choice.extras.isNotEmpty()) { Text("确定") } })
 }
 
 @Composable
@@ -50,7 +54,7 @@ internal fun RestorePreview(
     apply: (Backup) -> Unit
 ) {
     val data = migration.data
-    var selection by remember { mutableStateOf(BackupSelection(data.prefs.isNotEmpty(), data.library.keys)) }
+    var selection by remember { mutableStateOf(BackupSelection(data.prefs.isNotEmpty(), data.library.keys, data.extras.kinds())) }
     var mode by remember { mutableStateOf(RestoreMode.MERGE) }
     val planned = remember(selection, mode) { migration.plan(before, selection, mode) }
     AlertDialog({ if (!busy) dismiss() }, title = { Text(title) }, text = {
@@ -79,12 +83,21 @@ internal fun RestorePreview(
                     if (!busy) selection = selection.toggle(shelf)
                 }
             }
+            for (kind in data.extras.kinds()) {
+                val old = before.extras.summary(kind).removeSuffix(" 条")
+                val selected = kind in selection.extras
+                val next = if (selected) planned.extras.summary(kind).removeSuffix(" 条") else old
+                BackupCheck("${kind.label} ${data.extras.summary(kind)} · 本机 $old → $next", selected) {
+                    if (!busy) selection = selection.toggle(kind)
+                }
+            }
+            if (Extra.REPLIES in selection.extras) Text("评论按时间排序，最多保留 ${MyReplies.LIMIT} 条。")
             if (Shelf.QUERY in data.library) Text("搜索历史最多保留 30 条。")
             Text("登录账号、离线缓存和 WebDAV 配置不受影响。")
         }
     }, dismissButton = { TextButton(dismiss, enabled = !busy) { Text("取消") } },
         confirmButton = {
-            TextButton({ apply(planned) }, enabled = !busy && (planned.prefs.isNotEmpty() || planned.library.isNotEmpty())) {
+            TextButton({ apply(planned) }, enabled = !busy && planned.hasContent()) {
                 Text(if (busy) "恢复中…" else "恢复")
             }
         })
@@ -97,4 +110,19 @@ internal fun ImportText(dismiss: () -> Unit, preview: (ByteArray) -> Unit) {
         OutlinedTextField(json, { json = it }, label = { Text("输入或粘贴 JSON") }, minLines = 3, maxLines = 8)
     }, dismissButton = { TextButton(dismiss) { Text("取消") } },
         confirmButton = { TextButton({ preview(json.toByteArray()) }, enabled = json.isNotBlank()) { Text("预览") } })
+}
+
+internal enum class RestoreStartup { READY, CHECKING, RETRY }
+
+@Composable
+internal fun RestoreGate(app: PiliApp, content: @Composable () -> Unit) {
+    when (app.restoreStartup) {
+        RestoreStartup.READY -> content()
+        RestoreStartup.CHECKING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        RestoreStartup.RETRY -> AlertDialog({}, title = { Text("上次恢复尚未完成") },
+            text = { Text("请检查存储空间后重试。完成回滚前暂不载入资料库。") },
+            confirmButton = { TextButton(app::startRecovery) { Text("重试") } })
+    }
 }

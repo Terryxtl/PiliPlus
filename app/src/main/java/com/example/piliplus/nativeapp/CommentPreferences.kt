@@ -13,18 +13,29 @@ internal class CommentPreferences(values: Map<String, *>) {
     val lines = AppSettings.lines.read(values)
     private val maximum = AppSettings.mentions.read(values)
     private val mentionsOnly = AppSettings.mentionOnly.read(values)
+    private val goods = AppSettings.goodsReplies.read(values)
     private val words = AppSettings.words.read(values).lines().map(String::trim).filter(String::isNotEmpty)
 
-    fun hidden(message: String): Boolean {
+    fun hidden(message: String): Boolean = hidden(message, null)
+
+    fun hidden(reply: Reply): Boolean = (goods && reply.goods) || hidden(reply.message, reply)
+
+    private fun hidden(message: String, reply: Reply?): Boolean {
         if (words.any { message.contains(it, ignoreCase = true) }) return true
-        if (maximum > 0 && message.count { it == '@' } >= maximum) return true
-        return mentionsOnly && '@' in message && mention.replace(message, "").isBlank()
+        val names = reply?.mentions
+        if (maximum > 0 && (names?.size ?: message.count { it == '@' }) >= maximum) return true
+        if (!mentionsOnly || reply?.hasEmotes == true || !reply?.pictures.isNullOrEmpty()) return false
+        val text = if (reply != null && reply.root != reply.parent)
+            message.substringAfter(':', message.substringAfter('：', message)) else message
+        return '@' in text && mention.replace(text) {
+            if (names == null || it.value.drop(1) in names) "" else it.value
+        }.isBlank()
     }
 
     fun filter(items: List<Reply>): List<Reply> {
-        if (words.isEmpty() && maximum == 0 && !mentionsOnly) return items
-        return items.filterNot { hidden(it.message) }.map { reply ->
-            if (reply.preview.isEmpty()) reply else reply.copy(preview = reply.preview.filterNot { hidden(it.message) })
+        if (!goods && words.isEmpty() && maximum == 0 && !mentionsOnly) return items
+        return items.filterNot { hidden(it) }.map { reply ->
+            if (reply.preview.isEmpty()) reply else reply.copy(preview = reply.preview.filterNot { hidden(it) })
         }
     }
 

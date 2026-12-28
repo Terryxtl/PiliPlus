@@ -50,6 +50,7 @@ internal sealed interface LiveEvent {
     data object Heartbeat : LiveEvent
     class Message(val chat: LiveMessage) : LiveEvent
     class Super(val item: LiveSuper) : LiveEvent
+    class Medal(val badge: RoomBadge) : LiveEvent
     class Remove(val ids: Set<Long>) : LiveEvent
     class Watched(val text: String) : LiveEvent
     class Online(val count: Long) : LiveEvent
@@ -58,7 +59,7 @@ internal sealed interface LiveEvent {
 }
 
 internal class LiveSuper(val id: Long, val uid: Long, val author: String, val message: String,
-                         val price: Int, val end: Long, val token: String, val ts: Long)
+                         val price: Int, val end: Long, val token: String, val ts: Long, val badge: RoomBadge? = null)
 
 private fun JSONObject.superChat(): LiveSuper? {
     val id = str("id").toLongOrNull() ?: return null
@@ -68,7 +69,7 @@ private fun JSONObject.superChat(): LiveSuper? {
     val price = optInt("price")
     if (uid <= 0 || id <= 0 || message.isBlank() || end <= 0 || price <= 0) return null
     return LiveSuper(id, uid, obj("user_info").str("uname").take(80), message.take(500),
-        price, end, str("token"), optLong("ts"))
+        price, end, str("token").take(2048), optLong("ts"), obj("uinfo").obj("medal").badge(true) ?: obj("medal_info").badge(true))
 }
 
 internal fun Bili.currentSuperChats(id: Long) = api(LIVE_SC, "room_id" to id)
@@ -90,11 +91,14 @@ private fun command(root: JSONObject, room: Long): LiveEvent? {
             val extra = runCatching { JSONObject(modern?.str("extra").orEmpty()) }.getOrNull()
             val text = (info.opt(1) as? String)?.takeIf { it.isNotBlank() } ?: return null
             val check = info.optJSONObject(9)
-            LiveEvent.Message(LiveMessage(name.take(80), text.take(500), uid, extra?.str("id_str").orEmpty(),
+            LiveEvent.Message(LiveMessage(name.take(80), text.take(500), uid, extra?.str("id_str").orEmpty().take(80),
                 extra?.optInt("color", 0xffffff) ?: first.optInt(3, 0xffffff),
                 extra?.optInt("mode", 1) ?: first.optInt(1, 1), extra?.str("reply_uname").orEmpty().take(80),
-                extra?.optInt("dm_type") ?: 0, check?.optLong("ts") ?: 0, check?.str("ct").orEmpty()))
+                extra?.optInt("dm_type") ?: 0, check?.optLong("ts") ?: 0, check?.str("ct").orEmpty().take(1024),
+                user?.obj("medal")?.badge(true), extra?.obj("emots")?.liveIcons().orEmpty(),
+                first.optJSONObject(13)?.liveImage(), extra?.optLong("reply_mid") ?: 0))
         }
+        "MESSAGEBOX_USER_MEDAL_CHANGE" -> data.obj("uinfo_medal").badge()?.let(LiveEvent::Medal)
         "SUPER_CHAT_MESSAGE" -> data.superChat()?.let(LiveEvent::Super)
         "SUPER_CHAT_MESSAGE_DELETE" -> data.optJSONArray("ids")?.let { ids ->
             LiveEvent.Remove((0 until minOf(500, ids.length())).mapTo(mutableSetOf()) { ids.optLong(it) })

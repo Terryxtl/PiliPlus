@@ -6,13 +6,12 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 internal class ReplyActions(
     val oid: Long, val type: Int, val owner: Long, val active: Active?,
-    val locate: (Reply) -> Unit, val completed: (Reply, ReplyOperation) -> Unit,
+    val filter: (String) -> Unit, val locate: (Reply) -> Unit, val completed: (Reply, ReplyOperation) -> Unit,
 )
 
 internal val LocalReplyActions = staticCompositionLocalOf<ReplyActions> { error("Missing comment area") }
@@ -29,23 +28,23 @@ internal fun ReplyMenu(reply: Reply, main: Boolean, translated: String?, show: (
     var expanded by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<ReplyOperation?>(null) }
     var cached by remember { mutableStateOf<String?>(null) }
-    var translating by remember { mutableStateOf(false) }
+    var translation by remember { mutableStateOf<Job?>(null) }
+    val translating = translation != null
     var failure by remember { mutableStateOf<String?>(null) }
 
     fun translate() {
         if (translating) return
         failure = null
-        translating = true
-        scope.launch {
+        translation = scope.launch {
             try {
-                cached = withContext(Dispatchers.IO) { translateReply(app.mediaClient, area.oid, area.type, reply.id) }
+                cached = cancellableCalls { translateReply(app.mediaClient, area.oid, area.type, reply.id, it) }
                 show(cached)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 failure = e.readable()
             } finally {
-                translating = false
+                translation = null
             }
         }
     }
@@ -54,15 +53,20 @@ internal fun ReplyMenu(reply: Reply, main: Boolean, translated: String?, show: (
         IconButton({ expanded = true }) { Icon(Icons.Default.MoreVert, "评论操作 ${reply.id}") }
         DropdownMenu(expanded, { expanded = false }) {
             if (reply.message.isNotBlank()) DropdownMenuItem({
-                Text(if (translated != null) "原文" else if (translating) "翻译中…" else "翻译")
+                Text(if (translated != null) "原文" else if (translating) "取消翻译" else "翻译")
             }, {
                 expanded = false
                 when {
+                    translating -> translation?.cancel()
                     translated != null -> show(null)
                     cached != null -> show(cached)
                     else -> translate()
                 }
-            }, enabled = !translating)
+            })
+            if (reply.message.isNotBlank()) DropdownMenuItem({ Text("加入过滤") }, {
+                expanded = false
+                area.filter(reply.message)
+            })
             if (!main) DropdownMenuItem({ Text("定位主评论") }, { expanded = false; area.locate(reply) })
             if (active != null) {
                 val operations = buildList {

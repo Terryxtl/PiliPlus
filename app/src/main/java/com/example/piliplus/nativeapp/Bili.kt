@@ -4,14 +4,11 @@ import android.text.Html
 import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicReference
 import okhttp3.Call
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 
 const val REFERER = "https://www.bilibili.com/"
 const val AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
@@ -56,26 +53,16 @@ internal fun signedQuery(params: Map<String, Any>, key: String, seconds: Long): 
     return "$text&w_rid=$hash"
 }
 
-private val client = OkHttpClient.Builder().followRedirects(false).callTimeout(18, TimeUnit.SECONDS).build()
-private val defaultGet: (String) -> ByteArray = { request(it) }
-private fun request(url: String, started: (Call) -> Unit = {}): ByteArray {
-    val request = Request.Builder().url(url).header("Referer", REFERER).header("User-Agent", AGENT).build()
-    client.newCall(request).also(started).execute().use {
-        if (!it.isSuccessful) throw IOException("服务返回 HTTP ${it.code}")
-        return it.body?.bytes() ?: throw IOException("响应为空")
-    }
-}
-
-class Bili(private val get: (String) -> ByteArray = defaultGet) {
+class Bili(private val get: (String) -> ByteArray = PublicGet()) {
     // A page can own several sequential requests (navigation keys, then play info).
     // Cancel the current call even when it is blocked reading the response body.
     internal suspend fun <T> guest(load: Bili.() -> T): T = withContext(Dispatchers.IO) {
-        if (get !== defaultGet) return@withContext runInterruptible { load() }
+        if (get !is PublicGet) return@withContext runInterruptible { load() }
         suspendCancellableCoroutine { continuation ->
             val current = AtomicReference<Call>()
             continuation.invokeOnCancellation { current.get()?.cancel() }
             val scoped = Bili { url ->
-                request(url) { call ->
+                get.request(url) { call ->
                     current.set(call)
                     if (!continuation.isActive) call.cancel()
                 }

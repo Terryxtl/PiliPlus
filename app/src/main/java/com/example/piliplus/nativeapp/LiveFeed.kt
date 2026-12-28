@@ -27,13 +27,21 @@ internal class LiveFeed {
     var failure by mutableStateOf<String?>(null)
     var messages by mutableStateOf(emptyList<LiveMessage>())
     var paid by mutableStateOf(emptyList<LiveSuper>())
+    var recentSuper by mutableStateOf<LiveSuper?>(null)
+    private var superUntil = 0L
     private val removed = linkedSetOf<Long>()
     var bullets by mutableStateOf(emptyList<Bullet>())
     var showOverlay by mutableStateOf(true)
     var showSuper by mutableStateOf(true)
+    var medalUpdate by mutableStateOf<RoomBadge?>(null)
+    var reply by mutableStateOf<LiveMessage?>(null)
+    var selected by mutableStateOf<LiveMessage?>(null)
+    private var sequence = 0L
+    private val sources = linkedMapOf<Long, LiveMessage>()
+    fun select(bullet: Bullet) { selected = sources[bullet.id] }
     var refresh by mutableIntStateOf(0)
 
-    fun update(events: List<LiveEvent>, rules: LiveDmRules, now: Long = System.currentTimeMillis() / 1000) {
+    fun update(events: List<LiveEvent>, rules: LiveDmRules, now: Long = System.currentTimeMillis() / 1000, historyOnly: Boolean = false) {
         val batch = ArrayList<LiveMessage>()
         val seen = messages.mapTo(HashSet()) { it.id }
         val cards = paid.toMutableList()
@@ -47,13 +55,20 @@ internal class LiveFeed {
             is LiveEvent.Super -> {
                 val item = event.item
                 if (item.id !in removed && item.end > now && cards.none { it.id == item.id } &&
-                    liveDanmakuAllowed(item.message, item.uid, rules, item.author)) cards.add(item)
+                    liveDanmakuAllowed(item.message, item.uid, rules, item.author)) {
+                    cards.add(item)
+                    if (!historyOnly && showSuper) {
+                        recentSuper = item
+                        superUntil = minOf(now + 10, item.end)
+                    }
+                }
             }
             is LiveEvent.Remove -> {
                 removed.addAll(event.ids)
                 while (removed.size > 500) removed.remove(removed.first())
                 cards.removeAll { it.id in event.ids }
             }
+            is LiveEvent.Medal -> medalUpdate = event.badge
             is LiveEvent.Online -> online = event.count
             is LiveEvent.Title -> title = event.text
             is LiveEvent.Watched -> watched = event.text
@@ -61,12 +76,15 @@ internal class LiveFeed {
             LiveEvent.Heartbeat -> Unit
         }
         paid = cards.filter { it.end > now }.takeLast(50)
+        if (now >= superUntil || recentSuper !in paid) recentSuper = null
         if (batch.isNotEmpty()) {
             messages = (messages + batch).takeLast(50)
             val time = SystemClock.elapsedRealtime()
-            bullets = (bullets.filter { it.ms >= time - 6000 } + batch.takeLast(40).map {
-                Bullet(time, it.mode.coerceIn(1, 5), it.color or 0xff000000.toInt(), it.text.take(120))
+            bullets = (bullets.filter { it.ms >= time - 15000 } + batch.takeLast(40).map {
+                sources[++sequence] = it
+                Bullet(time, it.mode.coerceIn(1, 5), it.color or 0xff000000.toInt(), it.text.take(120), id = sequence)
             }).takeLast(80)
+            while (sources.size > 80) sources.remove(sources.keys.first())
         }
     }
 }
@@ -76,14 +94,19 @@ internal fun rememberLiveFeed(room: Long?, enabled: Boolean): LiveFeed {
     val app = LocalApp.current
     val active = signedIn()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val feed = remember(room, enabled, active) { LiveFeed() }
+    val feed = remember(room, enabled, active) {
+        LiveFeed().apply { showOverlay = AppSettings.liveOverlay.read(app.prefs) }
+    }
     if (room == null || !enabled) return feed
     val rules by rememberUpdatedState(rememberLiveDmRules(room))
     SideEffect { feed.rules = rules }
     LaunchedEffect(feed, rules) {
         feed.messages = feed.messages.filter { liveDanmakuAllowed(it.text, it.uid, rules, it.author) }
         feed.paid = feed.paid.filter { liveDanmakuAllowed(it.message, it.uid, rules, it.author) }
+        if (feed.recentSuper !in feed.paid) feed.recentSuper = null
         feed.bullets = emptyList()
+        feed.reply = feed.reply?.takeIf { liveDanmakuAllowed(it.text, it.uid, rules, it.author) }
+        feed.selected = feed.selected?.takeIf { liveDanmakuAllowed(it.text, it.uid, rules, it.author) }
     }
     LaunchedEffect(feed, lifecycle, feed.refresh) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -108,7 +131,7 @@ internal fun rememberLiveFeed(room: Long?, enabled: Boolean): LiveFeed {
             launch {
                 try {
                     val cards = app.api.guest { currentSuperChats(room) }
-                    feed.update(cards.map(LiveEvent::Super), rules)
+                    feed.update(cards.map(LiveEvent::Super), rules, historyOnly = true)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -123,11 +146,12 @@ internal fun rememberLiveFeed(room: Long?, enabled: Boolean): LiveFeed {
                 if (feed.history == null || !feed.connected) {
                     try {
                         feed.history = app.api.guest { recentMessages(room) }
+                        feed.failure = null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         feed.failure = e.readable()
-                        break
+                        if (!e.liveTransportLoss()) break
                     }
                 }
                 delay(15_000)
@@ -145,11 +169,16 @@ internal fun LiveOverlay(feed: LiveFeed) {
         LaunchedEffect(feed.bullets) {
             while (isActive && feed.bullets.isNotEmpty()) {
                 now = SystemClock.elapsedRealtime()
-                if (now - feed.bullets.last().ms > 6000) feed.bullets = emptyList()
+                if (now - feed.bullets.last().ms > 15000) feed.bullets = emptyList()
                 delay(40)
             }
         }
-        BulletLayer(feed.bullets, { now })
+        val app = LocalApp.current
+        val values = rememberSettings(app.prefs)
+        val block by app.danmakuBlock.state.collectAsState()
+        val options = block.options.copy(minimum = 0, merge = block.options.merge || AppSettings.mergeDm.read(values))
+        val shown = remember(options, feed.bullets) { options.applyTo(feed.bullets, null, null) }
+        BulletLayer(shown, { now }, if (AppSettings.tapDm.read(values)) feed::select else null)
     }
 }
 
@@ -159,11 +188,15 @@ internal fun LiveMessages(feed: LiveFeed, room: Long, open: Open) {
         .filter { liveDanmakuAllowed(it.text, it.uid, feed.rules, it.author) }
         .distinctBy { if (it.id.isBlank()) it else it.id }.take(50)
     var paused by remember(feed) { mutableStateOf<List<LiveMessage>?>(null) }
-    var selected by remember(feed) { mutableStateOf<LiveMessage?>(null) }
+    val app = LocalApp.current
+    val showMedal = AppSettings.liveMedal.read(rememberSettings(app.prefs))
     Text(if (feed.connected) "实时弹幕已连接" else "近期弹幕 · 每 15 秒刷新", style = MaterialTheme.typography.titleSmall)
     if (!feed.connected) Text(feed.status, style = MaterialTheme.typography.bodySmall)
     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-        FilterChip(feed.showOverlay, { feed.showOverlay = !feed.showOverlay }, { Text("屏幕弹幕") })
+        FilterChip(feed.showOverlay, {
+            feed.showOverlay = !feed.showOverlay
+            app.prefs.edit().putBoolean(AppSettings.liveOverlay.key, feed.showOverlay).apply()
+        }, { Text("屏幕弹幕") })
         FilterChip(feed.showSuper, { feed.showSuper = !feed.showSuper }, { Text("醒目留言") })
         TextButton({ paused = if (paused == null) all else null }) { Text(if (paused == null) "暂停滚动" else "继续滚动") }
         if (!feed.connected && feed.status != "正在连接实时弹幕" && !feed.status.contains("正在重连"))
@@ -171,26 +204,32 @@ internal fun LiveMessages(feed: LiveFeed, room: Long, open: Open) {
     }
     if (feed.showSuper) feed.paid.asReversed().forEach { card ->
         Card(Modifier.fillMaxWidth().clickable { open("user:${card.uid}") }) {
+            if (showMedal && card.badge != null) RoomBadgeLabel(card.badge)
             Text("${card.author}  ¥${card.price}", Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall)
             Text(card.message, Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+            SuperReport(room, card)
         }
     }
     val visible = paused?.filter { liveDanmakuAllowed(it.text, it.uid, feed.rules, it.author) } ?: all
     when {
         visible.isNotEmpty() -> visible.forEach { msg ->
-            val reply = msg.reply.takeIf { it.isNotBlank() }?.let { "回复 @$it " }.orEmpty()
-            Text(listOf(msg.author, reply + msg.text).filter(String::isNotBlank).joinToString("  "),
-                Modifier.fillMaxWidth().clickable { selected = msg }, style = MaterialTheme.typography.bodyMedium)
+            RichLiveMessage(msg, showMedal) { feed.selected = msg }
         }
         feed.failure != null && !feed.connected -> Failure(feed.failure!!) { feed.refresh++ }
         feed.history == null && !feed.connected -> LinearProgressIndicator(Modifier.fillMaxWidth())
         else -> Text("暂无弹幕")
     }
-    selected?.let { msg -> LiveActions(room, msg, open) { selected = null } }
 }
 
-private val liveReasons = mapOf(1 to "违法违规", 2 to "低俗色情", 3 to "垃圾广告",
+@Composable
+internal fun LiveSelection(feed: LiveFeed, room: Long, open: Open, exitFull: () -> Unit) {
+    feed.selected?.let { msg -> key(msg) {
+        LiveActions(room, msg, open, { exitFull(); feed.reply = msg }) { feed.selected = null }
+    } }
+}
+
+internal val liveReasons = mapOf(1 to "违法违规", 2 to "低俗色情", 3 to "垃圾广告",
     4 to "辱骂引战", 5 to "政治敏感", 6 to "青少年不良信息", 0 to "其他")
 
 internal fun AccountApi.reportLiveMessage(session: Session, room: Long, msg: LiveMessage, reason: Int) {
@@ -202,7 +241,7 @@ internal fun AccountApi.reportLiveMessage(session: Session, room: Long, msg: Liv
 }
 
 @Composable
-private fun LiveActions(room: Long, msg: LiveMessage, open: Open, close: () -> Unit) {
+private fun LiveActions(room: Long, msg: LiveMessage, open: Open, reply: () -> Unit, close: () -> Unit) {
     val app = LocalApp.current
     val active = signedIn()
     var block by remember { mutableStateOf(false) }
@@ -224,9 +263,11 @@ private fun LiveActions(room: Long, msg: LiveMessage, open: Open, close: () -> U
     } else AlertDialog(close, title = { Text(msg.author) }, text = {
         Column {
             Text(msg.text)
+            if (msg.replyUid > 0) TextButton({ close(); open("user:${msg.replyUid}") }) { Text("查看被回复用户") }
             if (msg.uid > 0) {
                 TextButton({ close(); open("user:${msg.uid}") }) { Text("用户主页") }
                 if (active != null) {
+                    if (msg.id.isNotBlank()) TextButton({ close(); reply() }) { Text("回复此弹幕") }
                     TextButton({ block = true }) { Text("屏蔽此用户") }
                     if (report) {
                         Text("举报原因")

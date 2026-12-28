@@ -13,8 +13,8 @@ import androidx.compose.ui.unit.Density
 internal val LocalAppearance = compositionLocalOf<Map<String, *>> { emptyMap<String, Any>() }
 
 @Composable
-internal fun SettingsTheme(values: Map<String, *>, content: @Composable () -> Unit) {
-    val dark = when (AppSettings.theme.read(values)) {
+internal fun SettingsTheme(values: Map<String, *>, player: Boolean = false, content: @Composable () -> Unit) {
+    val dark = (player && AppSettings.darkPlayer.read(values)) || when (AppSettings.theme.read(values)) {
         1 -> false
         2 -> true
         else -> isSystemInDarkTheme()
@@ -53,6 +53,7 @@ internal fun SettingsTheme(values: Map<String, *>, content: @Composable () -> Un
         if (scale == 1f && font == 1f) density else Density(density.density * scale, density.fontScale * font)
     }
     CompositionLocalProvider(LocalDensity provides scaled, LocalAppearance provides values) {
-        MaterialTheme(colorScheme = colors, content = content)
+        val face = (LocalContext.current.applicationContext as? PiliApp)?.backupTypeface?.value
+        MaterialTheme(colorScheme = colors, typography = remember(face) { backupTypography(face) }, content = content)
     }
 }

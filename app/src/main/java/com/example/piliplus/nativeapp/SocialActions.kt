@@ -56,7 +56,7 @@ internal fun ReportDialog(reply: Boolean, author: String, close: () -> Unit,
                             label = { Text(if (required) "补充说明（必填）" else "补充说明") }, maxLines = 3)
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (reply) {
+                        Row(Modifier.clickable { block = !block }, verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(block, { block = it })
                             Text("拉黑该用户")
                         }
@@ -109,9 +109,10 @@ internal fun DynamicManagement(active: Active, post: DynamicPost, open: Open, ch
         app.note("动态已删除")
         remove()
     })
+    val result = remember(post.id, active) { AtomicReference<PostReportResult>() }
     if (reporting) ReportDialog(false, post.author.name, { reporting = false }, { report ->
-        app.accounts.scoped(active) { reportPost(it, post, report) }
-    }, { reporting = false; app.note("举报成功") })
+        result.set(app.accounts.scoped(active) { reportPost(it, post, report) })
+    }, { reporting = false; app.note(result.get().message) })
 }
 
 @Composable
@@ -127,11 +128,11 @@ internal fun PollCard(post: DynamicPost, id: Long, open: Open) {
         Surface(shape = MaterialTheme.shapes.extraLarge) {
             Column(Modifier.padding(16.dp)) {
                 Load(id to active, {
-                    val data = if (active == null) app.api.api(POLL_INFO, "vote_id" to id).obj("data")
-                    else app.accounts.scoped(active) { signed(POLL_INFO, it, mapOf("vote_id" to id)) }
+                    val data = if (active == null) app.api.guest { api(POLL_INFO, "vote_id" to id).obj("data") }
+                    else app.socialRead(active) { signed(POLL_INFO, it, mapOf("vote_id" to id)) }
                     parsePoll(data, id)
                 }) { poll ->
-                    PollSheet(poll, post.id, active) { showing = false; open("login") }
+                    PollSheet(poll, post.id, active) { showing = false; open(it) }
                 }
                 TextButton({ showing = false }, Modifier.align(Alignment.End)) { Text("关闭") }
             }
@@ -140,7 +141,7 @@ internal fun PollCard(post: DynamicPost, id: Long, open: Open) {
 }
 
 @Composable
-private fun ColumnScope.PollSheet(initial: DynamicPoll, postId: String, active: Active?, login: () -> Unit) {
+private fun ColumnScope.PollSheet(initial: DynamicPoll, postId: String, active: Active?, open: Open) {
     val app = LocalApp.current
     var poll by remember { mutableStateOf(initial) }
     var choices by remember { mutableStateOf(initial.voted) }
@@ -154,6 +155,7 @@ private fun ColumnScope.PollSheet(initial: DynamicPoll, postId: String, active: 
         Text(poll.title, style = MaterialTheme.typography.titleLarge)
         if (poll.description.isNotBlank()) Text(poll.description)
         Text("${poll.joined}人参与 · 最多选${poll.limit}项\n截止 ${dynTimeText(poll.deadline * 1000)}")
+        if (active != null) FolloweeVotes(active, poll, open)
         poll.options.forEach { option ->
             val selected = option.index in choices
             Row(Modifier.fillMaxWidth().clickable(enabled = enabled) {
@@ -173,7 +175,7 @@ private fun ColumnScope.PollSheet(initial: DynamicPoll, postId: String, active: 
                 Checkbox(anonymous, { anonymous = it })
                 Text("匿名")
             }
-            if (active == null) TextButton(login) { Text("登录后投票") }
+            if (active == null) TextButton({ open("login") }) { Text("登录后投票") }
             else Button({ confirm = true }, enabled = choices.isNotEmpty()) { Text("投票") }
         } else Text(if (poll.voted.isEmpty()) "投票已截止" else "已投票")
     }
@@ -189,4 +191,25 @@ private fun ColumnScope.PollSheet(initial: DynamicPoll, postId: String, active: 
                 choices = poll.voted
             })
     }
+}
+
+@Composable
+private fun FolloweeVotes(active: Active, poll: DynamicPoll, open: Open) {
+    val app = LocalApp.current
+    var show by remember(active, poll.id) { mutableStateOf(false) }
+    TextButton({ show = true }) { Text("关注的人的投票") }
+    if (show) AlertDialog({ show = false }, title = { Text("关注的人的投票") }, text = {
+        Load(active to poll.id, { app.socialRead(active) { followeeVotes(it, poll) } }) { rows ->
+            if (rows.isEmpty()) Text("暂无公开的投票记录")
+            else Column(Modifier.verticalScroll(rememberScrollState())) {
+                rows.forEach { row ->
+                    ListItem({ Text(row.user.name) }, supportingContent = { Text("投给了 " + row.choices) },
+                        leadingContent = {
+                            if (row.user.face.isNotBlank()) AsyncImage(row.user.face, null, Modifier.size(40.dp))
+                        }, trailingContent = { Text(replyTime(row.time)) },
+                        modifier = Modifier.clickable { row.user.route?.let { show = false; open(it) } })
+                }
+            }
+        }
+    }, confirmButton = { TextButton({ show = false }) { Text("返回投票") } })
 }

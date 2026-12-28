@@ -84,7 +84,10 @@ internal fun DlnaPanel(target: CastTarget, state: DlnaCastState = remember { Dln
     val app = LocalApp.current
     val open: () -> SsdpChannel = channel ?: { UdpSsdpChannel(app) }
     val quality = remember { app.prefs.getInt("quality", 32) }
-    Load(target, { app.api.guest { castStream(target, quality) } }) { stream ->
+    val identity by app.accounts.state.collectAsState()
+    if (identity === Identity.Checking) return
+    val main = (identity as? Identity.Signed)?.account
+    Load(target to main, { app.authorizedCast(main, target, quality) }) { stream ->
         CastDevices(target, stream, state, onCast, open, http)
     }
 }

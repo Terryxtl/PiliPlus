@@ -31,6 +31,7 @@ class SteinApp : TestApp() {
     override val accounts get() = portal.accounts
     var player: ExoPlayer? = null
     @Volatile var interactive = true
+    @Volatile var recommendations = "[]"
     @Volatile var graph = """{"interaction":{"graph_version":3000000001}}"""
     @Volatile var edges: (String?) -> String = { if (it == "72") LEAF else ROOT_EDGE }
     @Volatile var stream: (String?) -> String = { if (it == "39") STREAM.replace("32.mp4","16.mp4") else STREAM }
@@ -47,7 +48,10 @@ class SteinApp : TestApp() {
         val data = when (url.encodedPath) {
             "/x/web-interface/nav" -> return@Bili J2_NAV.toByteArray()
             "/x/web-interface/wbi/index/top/feed/rcmd" -> """{"item":[$VIDEO]}"""
-            "/x/web-interface/wbi/view" -> if (interactive) VIDEO.replaceFirst("{", """{"rights":{"is_stein_gate":1},""") else VIDEO
+            "/x/web-interface/archive/related" -> recommendations
+            "/x/web-interface/wbi/view" -> if (url.queryParameter("bvid") == "BV17x411w7KD")
+                VIDEO.replace("BV17x411w7KC", "BV17x411w7KD").replace("测试投稿", "推荐第二项")
+            else if (interactive) VIDEO.replaceFirst("{", """{"rights":{"is_stein_gate":1},""") else VIDEO
             "/x/player/wbi/playurl" -> stream(url.queryParameter("cid"))
             "/x/player/wbi/v2" -> graph
             "/x/stein/edgeinfo_v2" -> edges(url.queryParameter("edge_id"))
@@ -101,6 +105,96 @@ class SteinEntryTest {
         }
     }
     private fun edges() = app.calls.filter { it.encodedPath == "/x/stein/edgeinfo_v2" }
+
+    @Test fun activityRecreationRestoresBranchOffsetButGraphEditRestartsRoot() {
+        click("测试投稿")
+        val root = ready(19)
+        finish(root)
+        click("走左边")
+        val child = ready(39, root)
+        watch(child, 1100L)
+        // Anchor the offset after pause, independent of elapsed playback between play and pause.
+        rule.runOnIdle {
+            assertFalse(child.playWhenReady)
+            child.seekTo(1700L)
+            assertEquals(1700L, child.currentPosition)
+        }
+        val writes = app.writes
+        val history = app.library
+        val saved = kotlinx.coroutines.runBlocking {
+            writes.async { history.interactive(0, "BV17x411w7KC#0") }.await()
+        }
+        assertEquals("19|3000000001|1700|19:0,39:72", saved)
+        rule.activityRule.scenario.recreate()
+        val restored = ready(39, child, 1700L)
+        shown("上一节点")
+        assertEquals("72", edges().last().queryParameter("edge_id"))
+        app.graph = """{"interaction":{"graph_version":3000000002}}"""
+        rule.activityRule.scenario.recreate()
+        ready(19, restored)
+        rule.onNodeWithText("上一节点").assertDoesNotExist()
+        assertEquals("3000000002", edges().last().queryParameter("graph_version"))
+    }
+
+    @Test fun privatePlaybackLeavesExistingBranchUntouched() {
+        val key = "BV17x411w7KC#0"
+        val saved = "19|3000000001|1700|19:0,39:72"
+        app.library.saveInteractive(0, key, saved)
+        app.prefs.edit().putBoolean("private", true).apply()
+        click("测试投稿")
+        val root = ready(19)
+        finish(root)
+        click("走左边")
+        val leaf = ready(39, root)
+        watch(leaf, 2500)
+        click("上一节点")
+        ready(19, leaf)
+        back()
+        shown("测试投稿")
+        val writes = app.writes
+        kotlinx.coroutines.runBlocking { writes.async { Unit }.await() }
+        assertEquals(saved, app.library.interactive(0, key))
+    }
+
+    @Test fun autoPlayRelatedAtEndOfPartsSkipsSelfAndDoesNotBounceBack() {
+        app.interactive = false
+        val second = VIDEO.replace("BV17x411w7KC", "BV17x411w7KD")
+        app.recommendations = "[$VIDEO,$second]"
+        val store = SettingsStore(app.prefs)
+        assertTrue(kotlinx.coroutines.runBlocking { store.save(AppSettings.byKey.getValue("autoNext"), true) })
+        click("测试投稿")
+        val first = ready(19)
+        shown("播放模式 · 自动连播")
+        finish(first)
+        rule.waitUntil(UI_WAIT) {
+            shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.MILLISECONDS)
+            app.player !== first && app.player?.isPlaying == true
+        }
+        val last = app.player!!
+        rule.runOnIdle { last.pause() }
+        assertEquals("20", app.calls.last { it.encodedPath.endsWith("/playurl") }.queryParameter("cid"))
+        assertTrue(app.calls.none { it.encodedPath.endsWith("/related") })
+        finish(last)
+        shown("推荐第二项")
+        rule.waitUntil(UI_WAIT) {
+            shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.MILLISECONDS)
+            app.player !== last && app.player?.isPlaying == true
+        }
+        val next = app.player!!
+        rule.runOnIdle { next.pause() }
+        assertEquals("BV17x411w7KD", app.calls.last { it.encodedPath.endsWith("/playurl") }.queryParameter("bvid"))
+        finish(next)
+        rule.waitUntil(UI_WAIT) {
+            shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.MILLISECONDS)
+            app.player !== next && app.player?.isPlaying == true
+        }
+        val end = app.player!!
+        finish(end)
+        rule.waitUntil(UI_WAIT) { app.calls.count { it.encodedPath.endsWith("/related") } == 2 }
+        rule.waitForIdle()
+        assertSame(end, app.player)
+        assertEquals(4, app.calls.count { it.encodedPath.endsWith("/playurl") })
+    }
 
     @Test fun choicesWaitForEndAndSwitchMediaEvenInFullscreen() {
         click("测试投稿")

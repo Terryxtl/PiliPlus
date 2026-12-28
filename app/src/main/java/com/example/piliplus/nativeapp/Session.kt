@@ -1,6 +1,8 @@
 package com.example.piliplus.nativeapp
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -20,11 +22,11 @@ import javax.crypto.spec.GCMParameterSpec
 
 // Deliberately not a data class. Never put this in saved state, an Intent or a log.
 class Session(val mid: Long, private val sess: String, val csrf: String, private val checksum: String = "",
-              internal val accessKey: String = "", private val expires: Long = 0) {
+              internal val accessKey: String = "", private val expires: Long = 0, internal val refresh: String = "") {
     init {
         require(mid > 0 && sess.length in 1..4096 && csrf.length in 1..128)
-        require(checksum.length <= 128 && accessKey.length <= 512 && expires >= 0)
-        require(listOf(sess, csrf, checksum, accessKey).all { token ->
+        require(checksum.length <= 128 && accessKey.length <= 512 && refresh.length <= 1024 && expires >= 0)
+        require(listOf(sess, csrf, checksum, accessKey, refresh).all { token ->
             token.all { it.code in 33..126 && it !in ";,\"\\" }
         })
     }
@@ -35,15 +37,17 @@ class Session(val mid: Long, private val sess: String, val csrf: String, private
     internal fun canUseApp(now: Long = System.currentTimeMillis() / 1000) =
         accessKey.isNotEmpty() && expires > now
 
+    internal fun webOnly() = Session(mid, sess, csrf, checksum)
+
     fun encode() = JSONObject().put("id", mid).put("s", sess).put("c", csrf).put("m", checksum)
-        .put("access", accessKey).put("until", expires)
+        .put("access", accessKey).put("until", expires).put("refresh", refresh)
         .toString().toByteArray()
 
     companion object {
         fun decode(bytes: ByteArray): Session {
             val fields = JSONObject(String(bytes))
             return Session(fields.getLong("id"), fields.getString("s"), fields.getString("c"), fields.optString("m"),
-                fields.optString("access"), fields.optLong("until"))
+                fields.optString("access"), fields.optLong("until"), fields.optString("refresh"))
         }
     }
 }
@@ -58,6 +62,18 @@ interface Vault {
     fun select(mid: Long)
     fun remove(mid: Long)
     fun clear()
+}
+
+enum class Purpose(val label: String) {
+    HISTORY("记录观看"), RECOMMEND("推荐"), VIDEO("视频取流")
+}
+
+// Missing settings follow the main account for history and recommendations.
+// A zero is always anonymous. Existing installs keep guest playback until explicitly changed.
+interface PurposeVault : Vault {
+    fun assignments(main: Long): Map<Purpose, Long>
+    fun assign(main: Long, purpose: Purpose, target: Long)
+    fun replace(session: Session)
 }
 
 private const val ALIAS = "piliplus.session.v1"
@@ -83,7 +99,7 @@ class EncryptedVault(
     file: File,
     private val key: (String) -> SecretKey,
     private val destroy: (String) -> Unit
-) : Vault {
+) : PurposeVault {
     constructor(context: Context) : this(context.noBackupFilesDir.resolve("session.v1"), ::deviceKey,
         { keyStore().deleteEntry(it) })
 
@@ -147,7 +163,7 @@ class EncryptedVault(
         return Session.decode(open(slot.getString("alias"), bytes)).also { require(it.mid == mid) }
     }
 
-    private fun put(doc: JSONObject, session: Session) {
+    private fun put(doc: JSONObject, session: Session, select: Boolean = true) {
         val slots = doc.getJSONObject("slots")
         val id = session.mid.toString()
         val previous = slots.optJSONObject(id)?.getString("alias")
@@ -155,7 +171,7 @@ class EncryptedVault(
         try {
             val data = Base64.encodeToString(seal(alias, session.encode()), Base64.NO_WRAP)
             slots.put(id, JSONObject().put("alias", alias).put("sealed", data))
-            commit(doc.put("selected", session.mid))
+            commit(if (select) doc.put("selected", session.mid) else doc)
         } catch (e: Exception) {
             if (previous == null) runCatching { destroy(alias) }
             throw e
@@ -163,6 +179,25 @@ class EncryptedVault(
     }
 
     override fun save(session: Session) = put(load(), session)
+
+    override fun replace(session: Session) {
+        val doc = load()
+        require(doc.getJSONObject("slots").has(session.mid.toString()))
+        put(doc, session, select = false)
+    }
+
+    override fun assignments(main: Long): Map<Purpose, Long> {
+        val values = load().obj("uses").obj(main.toString())
+        return Purpose.entries.filter { values.has(it.name) }.associateWith { values.getLong(it.name) }
+    }
+
+    override fun assign(main: Long, purpose: Purpose, target: Long) {
+        val doc = load()
+        require(doc.optLong("selected") == main && (target == 0L || doc.obj("slots").has(target.toString())))
+        val uses = doc.obj("uses")
+        val settings = uses.obj(main.toString()).put(purpose.name, target)
+        commit(doc.put("uses", uses.put(main.toString(), settings)))
+    }
 
     override fun select(mid: Long) {
         val doc = load()
@@ -175,6 +210,12 @@ class EncryptedVault(
         val slots = doc.getJSONObject("slots")
         val slot = slots.remove(mid.toString()) as? JSONObject ?: return
         if (doc.optLong("selected") == mid) doc.remove("selected")
+        val uses = doc.obj("uses")
+        uses.remove(mid.toString())
+        uses.keys().forEach { key ->
+            val settings = uses.getJSONObject(key)
+            Purpose.entries.filter { settings.optLong(it.name) == mid }.forEach { settings.put(it.name, 0L) }
+        }
         if (slots.length() == 0) erase() else commit(doc)
         destroy(slot.getString("alias"))
     }
@@ -194,10 +235,36 @@ class EncryptedVault(
     private companion object { const val MAX_BYTES = 1024 * 1024 }
 }
 
-class AccountFailure(message: String) : IOException(message)
+open class AccountFailure(message: String) : IOException(message)
+internal class GrantRejected : AccountFailure("App 授权已失效，请重新登录")
 class Expired : IOException()
 class Profile(val mid: Long, val name: String, val face: String, internal val webKey: String = "")
-class Active(val profile: Profile, internal val session: Session) {
+class Active(val profile: Profile, session: Session, private val uses: Map<Purpose, Active?> = emptyMap()) {
+    internal var session by androidx.compose.runtime.mutableStateOf(session)
+        private set
+    internal fun update(grant: Session) {
+        require(grant.mid == profile.mid)
+        session = grant
+    }
+
+    internal fun forUse(purpose: Purpose): Active? =
+        if (uses.containsKey(purpose)) uses[purpose]?.let { if (it.profile.mid == profile.mid) this else it }
+        else if (purpose == Purpose.VIDEO) null else this
+
+    internal fun revokeConsent() {
+        setReporting(false)
+        personalize(false)
+        uses.values.filterNotNull().distinct().forEach { it.revokeConsent() }
+    }
+
+    private fun rebind(settings: Map<Purpose, Active?>) = Active(profile, session,
+        settings.mapValues { (_, value) -> value?.let { Active(it.profile, it.session) } })
+
+    internal fun withAssignment(purpose: Purpose, target: Active?) = rebind(uses + (purpose to target))
+
+    internal fun without(mid: Long) =
+        rebind(uses.mapValues { (_, value) -> value?.takeUnless { it.profile.mid == mid } })
+
     // A fresh login or process restart always requires a new opt-in.
     private val reporting = MutableStateFlow(false)
     val reportHistory: StateFlow<Boolean> = reporting
@@ -246,10 +313,7 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
 
     private fun change(identity: Identity) {
         generation++
-        (current.value as? Identity.Signed)?.account?.apply {
-            setReporting(false)
-            personalize(false)
-        }
+        (current.value as? Identity.Signed)?.account?.revokeConsent()
         current.value = identity
         requests.forEach { it.cancel() }
         requests.clear()
@@ -258,6 +322,10 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
     private fun forget(mid: Long, reason: String) {
         val selected = stored.value.selected == mid
         if (selected) change(Identity.Guest(reason))
+        else (current.value as? Identity.Signed)?.account?.let { main ->
+            if (Purpose.entries.any { main.forUse(it)?.profile?.mid == mid })
+                change(Identity.Signed(main.without(mid)))
+        }
         try {
             vault.remove(mid)
             stored.value = vault.roster()
@@ -293,18 +361,54 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
     fun verify(token: Long, session: Session, persist: Boolean = true,
                started: (okhttp3.Call) -> Unit = {}): Boolean {
         synchronized(this) { if (token != generation) return false }
-        val profile = api.observing(started).profile(session)
+        val gateway = api.observing(started)
+        // A stored App grant may still be renewable when the Web cookie no longer works.
+        // Never refresh an unverified import. A transient failure keeps the stored slot for retry.
+        var effective = session
+        val profile = try {
+            gateway.profile(session)
+        } catch (expired: Expired) {
+            if (persist || session.refresh.isEmpty()) throw expired
+            synchronized(this) { if (token != generation) return false }
+            effective = try { gateway.refreshGrant(session) } catch (_: GrantRejected) { throw expired }
+            gateway.profile(effective)
+        }
         if (session.mid != profile.mid) throw Expired()
+        val settings = synchronized(this) {
+            if (generation != token) return false
+            (vault as? PurposeVault)?.assignments(session.mid).orEmpty()
+        }
+        val loaded = mutableMapOf<Long, Active?>()
+        val uses = mutableMapOf<Purpose, Active?>()
+        for ((purpose, mid) in settings) {
+            if (mid == session.mid && purpose != Purpose.VIDEO) continue
+            if (mid !in loaded) loaded[mid] = when (mid) {
+                0L -> null
+                session.mid -> Active(profile, effective)
+                else -> try {
+                    val target = synchronized(this) {
+                        if (generation != token) return false
+                        vault.read(mid)
+                    }
+                    val other = gateway.profile(target)
+                    if (other.mid == mid) Active(other, target) else null
+                } catch (_: Exception) {
+                    // Do not borrow main credentials when a saved assignment is unavailable.
+                    null
+                }
+            }
+            uses[purpose] = loaded[mid]
+        }
         return synchronized(this) {
             if (generation != token) return false
             try {
-                if (persist) vault.save(session)
+                if (persist || effective !== session) vault.save(effective)
                 else if (stored.value.selected != session.mid) vault.select(session.mid)
                 stored.value = vault.roster()
             } catch (_: Exception) {
                 throw AccountFailure("无法安全保存会话，未切换账号")
             }
-            change(Identity.Signed(Active(profile, session)))
+            change(Identity.Signed(Active(profile, effective, uses)))
             true
         }
     }
@@ -331,9 +435,75 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
         forget(mid, "")
     }
 
-    fun <T> scoped(active: Active, block: AccountApi.(Session) -> T): T {
+    internal fun assign(token: Long, main: Active, purpose: Purpose, mid: Long,
+                        started: (okhttp3.Call) -> Unit = {}): Boolean {
+        val store = vault as? PurposeVault ?: throw AccountFailure("无法保存账号模式")
+        fun valid() = token == generation && (current.value as? Identity.Signed)?.account === main
+        val target = when (mid) {
+            0L -> null
+            main.profile.mid -> main
+            else -> {
+                val session = synchronized(this) {
+                    if (!valid() || mid !in stored.value.ids) return false
+                    store.read(mid)
+                }
+                val profile = api.observing(started).profile(session)
+                if (profile.mid != mid) throw Expired()
+                Active(profile, session)
+            }
+        }
+        return synchronized(this) {
+            if (!valid()) return false
+            store.assign(main.profile.mid, purpose, mid)
+            change(Identity.Signed(main.withAssignment(purpose, target)))
+            true
+        }
+    }
+
+    private fun owner(purpose: Purpose?): Active? {
+        val main = (current.value as? Identity.Signed)?.account ?: return null
+        return if (purpose == null) main else main.forUse(purpose)
+    }
+
+    private fun replace(active: Active, old: Session, updated: Session) = synchronized(this) {
+        val main = owner(null) ?: throw Expired()
+        val all = (listOf(main) + Purpose.entries.mapNotNull { main.forUse(it) }).distinct()
+        if (active !in all || active.session !== old) throw Expired()
+        if (vault is PurposeVault) vault.replace(updated)
+        else if (main === active) vault.save(updated) else throw AccountFailure("无法保存授权")
+        all.filter { it.profile.mid == old.mid }.forEach { it.update(updated) }
+        // Invalidate switches or assignments which read this slot before the rotation.
+        generation++
+    }
+
+    // Refresh only before a request, never replay a mutation. A failed grant leaves Web cookies intact.
+    internal fun ensureGrant(active: Active, purpose: Purpose?, started: (okhttp3.Call) -> Unit,
+                             force: Boolean = false) = synchronized(refreshLock) {
+        if (owner(purpose) !== active) throw Expired()
+        val old = active.session
+        if (!force && old.canUseApp() && (old.refresh.isEmpty() ||
+                old.canUseApp(System.currentTimeMillis() / 1000 + 300))) return@synchronized
+        if (old.refresh.isBlank()) throw GrantRejected()
+        val updated = scopedFor(active, purpose) {
+            val gateway = observing(started)
+            val fresh = gateway.refreshGrant(old)
+            val checked = try { gateway.profile(fresh) } catch (_: Expired) {
+                throw AccountFailure("刷新后的登录验证失败")
+            }
+            if (checked.mid != old.mid) throw AccountFailure("刷新授权账号不匹配")
+            fresh
+        }
+        replace(active, old, updated)
+    }
+
+    private val refreshLock = Any()
+
+    fun <T> scoped(active: Active, block: AccountApi.(Session) -> T): T = scopedFor(active, null, block)
+
+    internal fun <T> scopedFor(active: Active, purpose: Purpose?, block: AccountApi.(Session) -> T): T {
+        val original = active.session
         fun validate() {
-            if ((current.value as? Identity.Signed)?.account !== active) throw Expired()
+            if (owner(purpose) !== active || active.session !== original) throw Expired()
         }
         validate()
         // A page may add its own cancellation observer. Keep the account guard as well.
@@ -346,9 +516,15 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
             }
         }
         try {
-            val value = bound.block(active.session)
+            val value = bound.block(original)
             validate()
             return value
+        } catch (e: GrantRejected) {
+            synchronized(this) {
+                validate()
+                replace(active, original, original.webOnly())
+            }
+            throw e
         } catch (e: Expired) {
             synchronized(this) {
                 validate()

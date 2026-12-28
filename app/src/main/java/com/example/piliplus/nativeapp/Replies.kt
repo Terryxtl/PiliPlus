@@ -32,7 +32,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -61,7 +60,7 @@ private fun ReplyArea(oid: Long, type: Int, open: Open, modifier: Modifier, init
         return
     }
     val filters = remember(preferences) { CommentPreferences(preferences) }
-    var sort by rememberSaveable(oid, type) { mutableIntStateOf(AppSettings.sort.read(preferences)) }
+    var sort by rememberSaveable(oid, type, AppSettings.sort.read(preferences)) { mutableIntStateOf(AppSettings.sort.read(preferences)) }
     var thread by rememberSaveable(oid, type, initialRoot) { mutableStateOf(initialRoot) }
     // The tapped comment, shown at the top of the thread until the thread itself has loaded.
     var tapped by remember(oid, type) { mutableStateOf<Reply?>(null) }
@@ -91,7 +90,26 @@ private fun ReplyArea(oid: Long, type: Int, open: Open, modifier: Modifier, init
     var saving by remember(oid, type) { mutableStateOf<Reply?>(null) }
     var locate by rememberSaveable { mutableStateOf<Long?>(null) }
     val hidden = remember { mutableStateMapOf<Long, Long>() }
-    val actions = ReplyActions(oid, type, ownerMid.takeIf { it > 0 } ?: pager.owner, active, { r ->
+    var word by rememberSaveable { mutableStateOf<String?>(null) }
+    var undo by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var savingFilter by remember { mutableStateOf(false) }
+    val savedWords = AppSettings.words.read(preferences)
+    fun changeFilter(expected: String, replacement: String, adding: Boolean) {
+        if (savingFilter || AppSettings.words.read(app.prefs) != expected) return
+        savingFilter = true
+        scope.launch {
+            try {
+                if (SettingsStore(app.prefs).save(AppSettings.words, replacement)) {
+                    word = null
+                    undo = if (adding) expected to replacement else null
+                } else app.note("过滤规则保存失败")
+            } finally {
+                savingFilter = false
+            }
+        }
+    }
+    val actions = ReplyActions(oid, type, ownerMid.takeIf { it > 0 } ?: pager.owner, active,
+        { word = it.lineSequence().firstOrNull(String::isNotBlank).orEmpty() }, { r ->
         locate = r.root.takeIf { it > 0 } ?: r.id
         thread = null
     }) { r, op ->
@@ -119,6 +137,34 @@ private fun ReplyArea(oid: Long, type: Int, open: Open, modifier: Modifier, init
     }
     CompositionLocalProvider(LocalComments provides filters, LocalReplyActions provides actions, LocalHiddenReplies provides hidden,
         LocalReplySave provides { saving = it }, LocalReplyVoting provides voting) { Column(modifier) {
+        // Keep the keyword field in the existing pane so it shares its IME and width constraints.
+        word?.let { draft ->
+            val keyword = draft.trim()
+            val combined = listOf(savedWords, keyword).filter(String::isNotBlank).joinToString("\n")
+            val valid = keyword.isNotBlank() && keyword.lines().size == 1 && AppSettings.words.valid(combined) &&
+                savedWords.lines().none { it.trim().equals(keyword, ignoreCase = true) }
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
+                    OutlinedTextField(draft, { word = it }, Modifier.fillMaxWidth(),
+                        label = { Text("加入评论过滤") }, singleLine = true)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (valid) "隐藏包含该词的评论" else "请输入未重复的单行关键词",
+                            style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        TextButton({ word = null }, enabled = !savingFilter) { Text("取消") }
+                        TextButton({ changeFilter(savedWords, combined, true) }, enabled = valid && !savingFilter) {
+                            Text("确认过滤")
+                        }
+                    }
+                }
+            }
+        }
+        undo?.takeIf { it.second == savedWords }?.let { (old, current) ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("已加入评论过滤", Modifier.weight(1f).padding(start = 14.dp))
+                TextButton({ changeFilter(current, old, false) }, enabled = !savingFilter) { Text("撤销过滤") }
+                IconButton({ undo = null }) { Icon(Icons.Default.Close, "关闭提示") }
+            }
+        }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val sideBySide = layout.twoPane && maxWidth >= 600.dp
             val root = thread
@@ -222,7 +268,7 @@ private suspend fun <T> votedRead(app: PiliApp, active: Active?, votes: ReplyVot
                                   accountRead: AccountApi.(Session) -> Voted<T>, publicRead: Bili.() -> T): T {
     if (active != null && votes != null) {
         try {
-            val voted = withContext(Dispatchers.IO) { app.accounts.scoped(active) { session -> accountRead(this, session) } }
+            val voted = app.socialRead(active, accountRead)
             votes.record(voted.actions)
             return voted.value
         } catch (e: CancellationException) {
@@ -253,6 +299,9 @@ private class ReplyPager<C : Any>(start: C) {
     var error by mutableStateOf<String?>(null)
     var loaded by mutableStateOf(false)
 
+    private val visited = hashSetOf<C>()
+    private var lastPage: List<Long>? = null
+
     suspend fun more(fetch: suspend (C) -> ReplyChunk<C>) {
         val cursor = next ?: return
         if (loading) return
@@ -269,7 +318,11 @@ private class ReplyPager<C : Any>(start: C) {
             val seen = (pinned + items).mapNotNullTo(HashSet()) { it.id.takeIf { id -> id != 0L } }
             items.addAll(chunk.replies.filter { it.id == 0L || seen.add(it.id) })
             if (chunk.total >= 0) total = chunk.total
-            next = chunk.next
+            visited += cursor
+            val ids = chunk.replies.map { it.id }
+            val repeated = cursor is Int || cursor is ReplyCursor.Page
+            next = chunk.next?.takeUnless { it in visited || (repeated && ids.isNotEmpty() && ids == lastPage) }
+            lastPage = ids
             loaded = true
         } catch (e: CancellationException) {
             throw e
@@ -279,6 +332,29 @@ private class ReplyPager<C : Any>(start: C) {
             loading = false
         }
     }
+}
+
+private fun ReplyPager<*>.contains(id: Long) = pinned.any { it.id == id } || items.any { it.id == id }
+
+// Search in bounded batches. Keep raw pages so changing filters never loses a cursor or re-fetches a page.
+// Clearing the target cancels the in-flight call and retains all completed pages.
+@Composable
+private fun <C : Any> LocatePages(pager: ReplyPager<C>, target: Long?,
+                                  fetch: suspend (C) -> ReplyChunk<C>): () -> Unit {
+    var attempt by remember(pager, target) { mutableIntStateOf(0) }
+    LaunchedEffect(pager, target, attempt) {
+        if (target == null) {
+            if (!pager.loaded) pager.more(fetch)
+            return@LaunchedEffect
+        }
+        repeat(20) {
+            if (pager.contains(target) || pager.next == null || pager.loading) return@LaunchedEffect
+            pager.more(fetch)
+            if (pager.error != null) return@LaunchedEffect
+            kotlinx.coroutines.yield()
+        }
+    }
+    return { attempt++ }
 }
 
 @Composable
@@ -294,21 +370,13 @@ private fun ReplyMainPane(oid: Long, type: Int, sort: ReplySort, pager: ReplyPag
         val page = votedRead(app, active, votes, { signedReplies(it, oid, type, sort, cursor) }) {
             replies(oid, type, sort, cursor)
         }
-        ReplyChunk(filters.filter(page.replies), page.next, page.total, filters.filter(page.pinned), owner = page.owner)
+        ReplyChunk(page.replies, page.next, page.total, page.pinned, owner = page.owner)
     }
     val more = { scope.launch { pager.more(fetch) }; Unit }
-    // Coming back from a thread must not fetch the next page by itself.
-    LaunchedEffect(pager, locate) {
-        if (!pager.loaded) pager.more(fetch)
-        if (locate != null) repeat(4) {
-            if (pager.error != null || pager.next == null || pager.pinned.any { it.id == locate } ||
-                pager.items.any { it.id == locate }) return@LaunchedEffect
-            pager.more(fetch)
-        }
-    }
+    val resume = LocatePages(pager, locate, fetch)
     val hidden = LocalHiddenReplies.current
-    val pinned = pager.pinned.visibleReplies(hidden)
-    val rows = pager.items.visibleReplies(hidden)
+    val pinned = filters.filter(pager.pinned.visibleReplies(hidden))
+    val rows = filters.filter(pager.items.visibleReplies(hidden))
     val index = if (locate == null) -1 else (pinned + rows).indexOfFirst { it.id == locate }
     LaunchedEffect(index, locate) { if (index >= 0) scroll.scrollToItem(index) }
     Column(modifier) {
@@ -320,14 +388,17 @@ private fun ReplyMainPane(oid: Long, type: Int, sort: ReplySort, pager: ReplyPag
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         val error = pager.error
-        if (locate != null && pager.loaded && !pager.loading && error == null) {
+        if (locate != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(when {
                     index >= 0 -> "已定位主评论"
+                    pager.contains(locate) -> "主评论已被过滤"
+                    pager.loading -> "正在定位主评论…"
+                    error != null -> "定位中断"
                     pager.next != null -> "暂未找到主评论，可继续加载"
                     else -> "未找到主评论"
                 }, Modifier.weight(1f).padding(start = 14.dp))
-                if (index < 0 && pager.next != null) TextButton(more) { Text("继续定位") }
+                if (!pager.contains(locate) && !pager.loading && pager.next != null) TextButton(resume) { Text("继续定位") }
                 IconButton(clear) { Icon(Icons.Default.Close, "结束定位") }
             }
         }
@@ -357,26 +428,17 @@ private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, op
     val pager = remember(oid, type, root, active) { ReplyPager(1) }
     val filters = LocalComments.current
     val hidden = LocalHiddenReplies.current
-    val rows = pager.items.visibleReplies(hidden)
+    val rows = filters.filter(pager.items.visibleReplies(hidden))
     val fetch: suspend (Int) -> ReplyChunk<Int> = { page ->
         val thread = votedRead(app, active, votes, { signedReplyThread(it, oid, type, root, page) }) {
             replyThread(oid, type, root, page)
         }
-        ReplyChunk(filters.filter(thread.replies), thread.next, thread.total,
-            head = thread.root?.takeUnless { filters.hidden(it.message) })
+        ReplyChunk(thread.replies, thread.next, thread.total, head = thread.root)
     }
     val more = { scope.launch { pager.more(fetch) }; Unit }
     val scroll = rememberSaveable(root, saver = LazyListState.Saver) { LazyListState() }
-    LaunchedEffect(pager) {
-        if (!pager.loaded) pager.more(fetch)
-        // Bound automatic paging on a deleted or inaccessible secondary comment.
-        if (anchor != null && anchor != root) {
-            repeat(4) {
-                if (pager.next == null || pager.error != null || pager.items.any { it.id == anchor }) return@LaunchedEffect
-                pager.more(fetch)
-            }
-        }
-    }
+    var target by rememberSaveable(root, anchor) { mutableStateOf(anchor) }
+    val resume = LocatePages(pager, target?.takeIf { it != root }, fetch)
     Column(modifier) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -389,23 +451,34 @@ private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, op
                 Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleMedium)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-        val head = pager.head ?: tapped
+        val head = (pager.head ?: tapped)?.takeUnless { filters.hidden(it) || it.id in hidden }
         val error = pager.error
-        val mine = sent.filter { r -> r.root == root && pager.items.none { it.id == r.id } }
-        val match = if (anchor == null) -1 else rows.indexOfFirst { it.id == anchor }
-        LaunchedEffect(pager, match) {
+        val mine = filters.filter(sent.filter { r -> r.root == root && pager.items.none { it.id == r.id } })
+        val match = if (target == null) -1 else rows.indexOfFirst { it.id == target }
+        LaunchedEffect(pager, match, target) {
             if (match >= 0) scroll.scrollToItem(match + mine.size + if (head != null) 2 else 0)
         }
-        if (anchor != null && head == null && pager.loaded && error == null) {
-            Text("未找到主评论", Modifier.padding(horizontal = 14.dp))
+        if (target != null && head == null && pager.loaded && error == null) {
+            Text(if (pager.head == null) "未找到主评论" else "主评论已被过滤", Modifier.padding(horizontal = 14.dp))
         }
-        if (anchor != null && anchor != root && match < 0 && pager.loaded && !pager.loading && error == null) {
-            Text(if (pager.next == null) "未找到这条回复" else "尚未找到这条回复，可继续加载",
-                modifier = Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.bodySmall)
+        val lookingFor = target
+        if (lookingFor != null && lookingFor != root && match < 0) {
+            val present = pager.contains(lookingFor)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(when {
+                    present -> "这条回复已被过滤"
+                    pager.loading -> "正在定位回复…"
+                    error != null -> "定位中断"
+                    pager.next == null -> "未找到这条回复"
+                    else -> "尚未找到这条回复，可继续加载"
+                }, Modifier.weight(1f).padding(start = 14.dp), style = MaterialTheme.typography.bodySmall)
+                if (!present && !pager.loading && pager.next != null) TextButton(resume) { Text("继续定位") }
+                IconButton({ target = null }) { Icon(Icons.Default.Close, "结束定位") }
+            }
         }
         LazyColumn(Modifier.fillMaxSize(), state = scroll) {
             if (head != null) {
-                item { ReplyRow(head, open, null, selected = anchor == root, answer = answer) }
+                item { ReplyRow(head, open, null, selected = target == root, answer = answer) }
                 item { HorizontalDivider(thickness = 6.dp, color = MaterialTheme.colorScheme.surfaceVariant) }
             }
             items(mine) { ReplyRow(it, open, null, answer = answer) }
@@ -414,7 +487,7 @@ private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, op
                 !pager.loaded -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 rows.isEmpty() && pager.next == null -> if (mine.isEmpty()) item { Text("暂无回复", Modifier.padding(16.dp)) }
                 else -> {
-                    items(rows) { ReplyRow(it, open, null, selected = it.id == anchor, answer = answer) }
+                    items(rows) { ReplyRow(it, open, null, selected = it.id == target, answer = answer) }
                     item { ReplyFooter(pager.loading, error, pager.next != null, more) }
                 }
             }
@@ -452,7 +525,7 @@ private fun ReplyRow(reply: Reply, open: Open, thread: ((Reply) -> Unit)?, selec
         .padding(horizontal = 14.dp, vertical = 10.dp)) {
         val avatar = Modifier.size(36.dp).clip(CircleShape).background(colors.surfaceVariant)
             .then(if (user != null) Modifier.clickable(onClick = user) else Modifier)
-        if (reply.avatar.isNotEmpty()) AsyncImage(reply.avatar, null, avatar, contentScale = ContentScale.Crop)
+        if (reply.avatar.isNotEmpty()) ContentImage(reply.avatar, null, avatar, contentScale = ContentScale.Crop)
         else Box(avatar)
         Column(Modifier.padding(start = 10.dp).weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -472,7 +545,7 @@ private fun ReplyRow(reply: Reply, open: Open, thread: ((Reply) -> Unit)?, selec
             if (reply.pictures.isNotEmpty()) Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 reply.pictures.forEach { url ->
-                    AsyncImage(url, "评论图片", Modifier.size(88.dp).clip(RoundedCornerShape(6.dp))
+                    ContentImage(url, "评论图片", Modifier.size(88.dp).clip(RoundedCornerShape(6.dp))
                         .background(colors.surfaceVariant).clickable { viewing = url }, contentScale = ContentScale.Crop)
                 }
             }
@@ -516,7 +589,7 @@ private fun ReplyRow(reply: Reply, open: Open, thread: ((Reply) -> Unit)?, selec
     }
     viewing?.let { url ->
         Dialog({ viewing = null }) {
-            AsyncImage(url, "评论图片", Modifier.fillMaxWidth().clickable { viewing = null }, contentScale = ContentScale.Fit)
+            ContentImage(url, "评论图片", Modifier.fillMaxWidth().clickable { viewing = null }, contentScale = ContentScale.Fit, preview = true)
         }
     }
 }

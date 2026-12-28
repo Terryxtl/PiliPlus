@@ -73,8 +73,26 @@ class PlaybackExpansionTest {
     }
 }
 
+private class PlaybackVault : MemoryVault(), PurposeVault {
+    private val uses = mutableMapOf<Long, MutableMap<Purpose, Long>>()
+    override fun assignments(main: Long) = uses[main]?.toMap().orEmpty()
+    override fun assign(main: Long, purpose: Purpose, target: Long) {
+        uses.getOrPut(main) { mutableMapOf() }[purpose] = target
+    }
+    override fun replace(session: Session) {
+        check(stored?.mid == session.mid)
+        save(session)
+    }
+}
+
 class EpisodeApp : LiveApp() {
-    val portal = FakePortal()
+    val portal = FakePortal(PlaybackVault())
+    fun enableSignedVideo(): Active {
+        val main = (accounts.state.value as Identity.Signed).account
+        check(main.forUse(Purpose.VIDEO) == null)
+        check(accounts.assign(accounts.ticket(), main, Purpose.VIDEO, main.profile.mid))
+        return (accounts.state.value as Identity.Signed).account
+    }
     override val accounts get() = portal.accounts
     @Volatile var last: Stream? = null
     override fun onCreate() {

@@ -37,7 +37,7 @@ internal fun rememberVideoOrder(local: Boolean, playAll: Boolean): MutableState<
 
 internal fun PiliApp.saveVideoOrder(order: VideoOrder, local: Boolean) {
     val edit = prefs.edit().putString(if (local) "cachePlayOrder" else "videoPlayOrder", order.name)
-    if (!local) edit.putBoolean("autoNext", order == VideoOrder.ORDER || order == VideoOrder.RELATED)
+    if (!local) edit.putBoolean("autoNext", order == VideoOrder.RELATED)
         .remove("videoListCycle")
     edit.apply()
 }
@@ -185,17 +185,21 @@ internal fun ShelfPlaylist(entries: List<Entry>, open: Open) {
 }
 
 @Composable
-internal fun rememberRelated(id: String, switch: (String) -> Unit): () -> Unit {
+internal fun rememberRelated(id: String, seen: Set<String>, enabled: Boolean, switch: (String) -> Unit): () -> Unit {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
+    val owner = signedIn()
     var fetching by remember(id) { mutableStateOf(false) }
+    val stillEnabled by rememberUpdatedState(enabled)
+    val nextVideo by rememberUpdatedState(switch)
     return {
         if (!fetching) {
             fetching = true
             scope.launch {
                 try {
-                    val next = app.api.guest { related(id) }.firstOrNull { it.id != id && videoId(it.id) == it.id }
-                    if (next != null) switch(next.id) else app.note("暂无可连播的相关推荐")
+                    val next = app.api.guest { relatedFor(id, app.relatedRules(owner)) }.firstOrNull { it.id != id && it.id !in seen && videoId(it.id) == it.id }
+                    if (!stillEnabled) return@launch
+                    if (next != null) nextVideo(next.id) else app.note("暂无可连播的相关推荐")
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

@@ -20,7 +20,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import kotlinx.coroutines.*
 
 @Composable
@@ -41,13 +40,13 @@ fun Mine(open: Open) {
         AccountCard(open)
         signedIn()?.let { OnlineLibrary(open, it) }
         HorizontalDivider(Modifier.padding(16.dp))
-        Action("离线缓存", Icons.Default.PlayArrow) { open("shelf:LOCAL") }
-        Action("观看记录", Icons.AutoMirrored.Filled.List) { open("shelf:HISTORY") }
-        Action("我的收藏", Icons.Default.Star) { open("shelf:FAVORITE") }
-        Action("稍后再看", Icons.Default.CheckCircle) { open("shelf:LATER") }
-        Action("追番追剧", Icons.Default.Favorite) { open("shelf:SERIES") }
-        Action("我的关注", Icons.Default.Person) { open("shelf:FOLLOW") }
-        Action("评论记录", Icons.Default.Email) { open("myReplies") }
+        val icons = listOf(Icons.Default.PlayArrow, Icons.AutoMirrored.Filled.List, Icons.Default.Star,
+            Icons.Default.CheckCircle, Icons.Default.Favorite, Icons.Default.Person, Icons.Default.Email)
+        val routes = listOf("shelf:LOCAL", "shelf:HISTORY", "shelf:FAVORITE", "shelf:LATER",
+            "shelf:SERIES", "shelf:FOLLOW", "myReplies")
+        MineOrder.indices(LocalAppearance.current).forEach { i ->
+            Action(MineOrder.names[i], icons[i]) { open(routes[i]) }
+        }
         HorizontalDivider(Modifier.padding(16.dp))
         Action("设置", Icons.Default.Settings) { open("settings") }
     } }
@@ -82,7 +81,7 @@ fun EntryLine(entry: Entry, open: Open, remove: (() -> Unit)? = null) {
     }, Modifier.clickable { open(entry.id) },
         supportingContent = { Text(listOf(entry.by, entry.info).filter { it.isNotEmpty() }.joinToString(" · ")) },
         leadingContent = {
-            if (entry.image.isNotEmpty()) AsyncImage(entry.image, null,
+            if (entry.image.isNotEmpty()) ContentImage(entry.image, null,
                 Modifier.size(106.dp, 66.dp).clip(RoundedCornerShape(9.dp)), contentScale = ContentScale.Crop)
         },
         trailingContent = {

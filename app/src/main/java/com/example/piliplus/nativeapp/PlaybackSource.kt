@@ -14,8 +14,10 @@ import androidx.media3.exoplayer.source.*
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 fun Stream.source(context: Context, entry: Entry?): MediaSource {
     val http = DefaultHttpDataSource.Factory().setUserAgent(AGENT).setDefaultRequestProperties(mapOf("Referer" to REFERER))
-    // PGC retains its guest-only transport, including redirect refusal for every segment/track.
-    val factory = if (entry?.id?.startsWith("ep:") == true && context is PiliApp) {
+    // Keep the CDN transport free of account cookies and redirects for PGC and account DASH.
+    val protectedTransport = entry?.id?.startsWith("ep:") == true ||
+        (audioTracks.any { it.id == 30251 } && urls.firstOrNull()?.startsWith("https://") == true)
+    val factory = if (protectedTransport && context is PiliApp) {
         val client = context.mediaClient.newBuilder().followRedirects(false).retryOnConnectionFailure(false)
             .apply { interceptors().add(0, okhttp3.Interceptor { chain ->
                 if (!allowedMedia(chain.request().url.toString())) throw java.io.IOException("服务未提供允许的媒体地址")

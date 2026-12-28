@@ -72,8 +72,8 @@ internal fun DynamicCreatePage(
     key(active, route) {
         when (parsed) {
             is DynCreateRoute.Edit -> {
-                val accounts = LocalApp.current.accounts
-                Load(parsed.id, { accounts.scoped(active) { dynamicDetail(it, parsed.id) } }) { post ->
+                val app = LocalApp.current
+                Load(parsed.id, { app.socialRead(active) { dynamicDetail(it, parsed.id) } }) { post ->
                     if (!post.ownedBy(active.profile.mid) || post.id != parsed.id || !post.editable) {
                         Column { Heading("编辑动态", back); Text("此动态无法编辑", Modifier.padding(16.dp)) }
                     } else DynCreateEditor(active, DynCreateRoute.Create(), open, back, emotePanel, post)
@@ -88,35 +88,83 @@ internal fun DynamicCreatePage(
 private enum class DynPicker { MENTION, TOPIC, VOTE, RESERVE }
 
 /** Text, cursor and tokens of the editor; kept outside the editor so sub-pages can replace it on phones. */
-@Stable
-private class DynEditorState {
-    var value by mutableStateOf(TextFieldValue(""))
-    var tokens by mutableStateOf(listOf<DynToken>())
+internal data class DynMark(val start: Int, val token: DynToken) {
+    val end get() = start + token.shown.length
+}
 
-    fun insert(piece: String, token: DynToken? = null) {
-        val current = value
-        val start = minOf(current.selection.start, current.selection.end).coerceIn(0, current.text.length)
-        val end = maxOf(current.selection.start, current.selection.end).coerceIn(start, current.text.length)
-        value = TextFieldValue(current.text.substring(0, start) + piece + current.text.substring(end), TextRange(start + piece.length))
-        if (token != null) tokens = listOf(token) + tokens.filter { it.shown != token.shown }
+// Tokens are ranges, not search terms: plain text that happens to match a poll title or handle
+// must never become another attachment. Editing through a token removes only that token.
+@Stable
+internal class DynEditorState {
+    private var marks by mutableStateOf(emptyList<DynMark>())
+    private var fieldValue by mutableStateOf(TextFieldValue(""))
+    val voteMark get() = marks.firstOrNull { it.token.type == DYN_PART_VOTE }
+
+    var value: TextFieldValue
+        get() = fieldValue
+        set(next) {
+            val before = fieldValue.text
+            val after = next.text
+            if (after != before && marks.isNotEmpty()) {
+                val left = before.commonPrefixWith(after).length.coerceAtMost(next.selection.max)
+                val right = before.drop(left).commonSuffixWith(after.drop(left)).length
+                shift(left, before.length - right, after.length - before.length)
+            }
+            fieldValue = next
+        }
+
+    private fun shift(start: Int, end: Int, delta: Int) {
+        marks = marks.mapNotNull {
+            when {
+                it.end <= start -> it
+                it.start >= end -> it.copy(start = it.start + delta)
+                else -> null
+            }
+        }
+    }
+
+    fun restore(parts: List<DynPart>, fallback: String) {
+        val text = parts.joinToString("") { it.raw }.ifBlank { fallback }
+        var cursor = 0
+        marks = parts.mapNotNull {
+            val start = cursor
+            cursor += it.raw.length
+            if (it.type == DYN_PART_TEXT || it.raw.isBlank()) null else DynMark(start, DynToken(it.raw, it.type, it.biz))
+        }
+        fieldValue = TextFieldValue(text, TextRange(text.length))
+    }
+
+    private fun insert(piece: String, token: DynToken, offset: Int = 0) {
+        val start = value.selection.min
+        val end = value.selection.max
+        shift(start, end, piece.length - (end - start))
+        fieldValue = TextFieldValue(value.text.replaceRange(start, end, piece), TextRange(start + piece.length))
+        marks = (marks + DynMark(start + offset, token)).sortedBy { it.start }
     }
 
     fun mention(users: List<DynMentionUser>) = users.forEach { insert("@${it.name} ", dynMentionToken(it.name, it.uid)) }
     fun emote(text: String) { if (text.isNotBlank()) insert(text, dynEmoteToken(text)) }
 
-    /** Inserts the vote, or swaps the title of the one already in the text. */
-    fun vote(title: String, id: Long, old: DynToken?) {
+    fun vote(title: String, id: Long, old: DynMark?) {
         val token = dynVoteToken(title, id)
-        val text = value.text
-        val at = old?.let { text.indexOf(it.shown) } ?: -1
-        if (old != null && at >= 0) {
-            val changed = text.substring(0, at) + title + text.substring(at + old.shown.length)
-            value = TextFieldValue(changed, TextRange(at + title.length))
-            tokens = listOf(token) + tokens.filter { it != old && it.shown != title }
-        } else insert("我发起了一个投票 $title ", token)
+        if (old != null && old in marks) {
+            fieldValue = value.copy(selection = TextRange(old.start, old.end))
+            insert(title, token)
+        } else {
+            val prefix = "我发起了一个投票 "
+            insert(prefix + title + " ", token, prefix.length)
+        }
     }
 
-    fun contents() = dynContents(value.text, tokens)
+    fun contents(): List<DynPart> = buildList {
+        var cursor = 0
+        for (mark in marks) {
+            if (mark.start > cursor) add(DynPart(value.text.substring(cursor, mark.start), DYN_PART_TEXT))
+            with(mark.token) { add(DynPart(raw, type, biz)) }
+            cursor = mark.end
+        }
+        if (cursor < value.text.length) add(DynPart(value.text.substring(cursor), DYN_PART_TEXT))
+    }
 }
 
 /** Editor beside a picker on two-pane windows; on others the picker takes the page while it is open. */
@@ -138,11 +186,7 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
     val app = LocalApp.current
     val editor = remember {
         DynEditorState().apply {
-            if (edit != null) {
-                val text = edit.editParts.joinToString("") { it.raw }.ifBlank { edit.text }
-                value = TextFieldValue(text, TextRange(text.length))
-                tokens = edit.editParts.filter { it.type != DYN_PART_TEXT }.map { DynToken(it.raw, it.type, it.biz) }
-            }
+            if (edit != null) restore(edit.editParts, edit.text)
         }
     }
     var retained by remember { mutableStateOf(edit?.pictures.orEmpty()) }
@@ -157,6 +201,7 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
     var reply by remember { mutableIntStateOf(edit?.replyMode ?: 0) }
     var onlyMe by remember { mutableStateOf(edit?.onlyMe ?: false) }
     var publishAt by remember { mutableStateOf<Long?>(null) }
+    var originalReserve by remember { mutableStateOf(edit?.reserveId) }
     var reserve by remember { mutableStateOf<DynReserveDraft?>(null) }
     var vote by remember { mutableStateOf<DynVoteDraft?>(null) }
     var picker by remember { mutableStateOf<DynPicker?>(null) }
@@ -186,13 +231,15 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
         else DynDone("发布动态", "发布成功", finished, open, back)
         return
     }
-    val voteToken = editor.tokens.firstOrNull { it.type == DYN_PART_VOTE }
+    val voteToken = editor.voteMark
+    val voteId = (attachedVote?.biz ?: voteToken?.token?.biz)?.toLongOrNull()
+    val reserveId = originalReserve
     DynPickerLayout(picker, { picker = null }, editor = { modifier ->
         Column(modifier) {
             Heading(if (edit == null) "发布动态" else "编辑动态", back) {
                 FilledTonalButton({
                     pending = DynPublish(editor.contents() + listOfNotNull(attachedVote), title.trim(), topic, onlyMe, reply, publishAt?.let { it / 1000 },
-                        reserve?.id ?: edit?.reserveId, edit?.original?.id,
+                        reserve?.id ?: originalReserve, edit?.original?.id,
                         retained.map { DynPicture(it.url, it.width, it.height, 0.0) })
                 }, Modifier.padding(end = 8.dp), enabled = (editor.value.text.isNotBlank() || images.isNotEmpty() ||
                     retained.isNotEmpty()) && pending == null && title.length <= DYN_TITLE_LIMIT) {
@@ -218,15 +265,18 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
                         placeholder = { Text("说点什么吧") },
                         supportingText = { Text("${editor.value.text.length} 字") })
                     DynToolbar(onMention = { picker = DynPicker.MENTION }, emotePanel != null, { emotes = !emotes }) {
-                        if (edit?.voteId == null) TextButton({ picker = DynPicker.VOTE }) { Text(if (voteToken != null) "编辑投票" else "投票") }
-                        if (edit?.reserveId == null) TextButton({ picker = DynPicker.RESERVE }) { Text("直播预约") }
+                        TextButton({ picker = DynPicker.VOTE }) { Text(if (voteId != null) "编辑投票" else "投票") }
+                        TextButton({ picker = DynPicker.RESERVE }) { Text(if (reserveId != null || reserve != null) "编辑预约" else "直播预约") }
                     }
                     attachedVote?.let { part ->
-                        InputChip(true, { attachedVote = null }, { Text("附加投票：${part.raw}") },
+                        InputChip(true, { attachedVote = null; vote = null }, { Text("附加投票：${part.raw}") },
                             trailingIcon = { Icon(Icons.Default.Close, "移除附加投票") })
                     }
                     // EMOTE HOOK: the shared emote panel goes here; it reports emote text such as "[doge]".
                     if (emotes && emotePanel != null) emotePanel { editor.emote(it) }
+                    if (reserveId != null) InputChip(true, { originalReserve = null },
+                        { Text("预约：" + edit?.extra?.title.orEmpty().ifBlank { reserveId.toString() }) },
+                        trailingIcon = { Icon(Icons.Default.Close, "移除原预约") })
                     reserve?.let { card ->
                         Surface(onClick = { picker = DynPicker.RESERVE }, modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -278,12 +328,23 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
         when (which) {
             DynPicker.MENTION -> DynMentionPicker(active, { picker = null }, modifier) { editor.mention(it); picker = null }
             DynPicker.TOPIC -> DynTopicPicker(active, { picker = null }, modifier) { topic = it; picker = null }
-            DynPicker.VOTE -> DynVoteEditor(active, vote, { picker = null }, modifier) { saved ->
-                vote = saved
-                editor.vote(saved.title.trim(), saved.id ?: 0, voteToken)
-                picker = null
+            DynPicker.VOTE -> CardEditor(active, voteId, vote?.takeIf { it.id == voteId }, modifier,
+                { session, id -> attachedVote(session, id) }) { draft ->
+                DynVoteEditor(active, draft, { picker = null }, modifier) { saved ->
+                    vote = saved
+                    if (attachedVote != null) attachedVote = DynPart(saved.title.trim(), DYN_PART_VOTE, saved.id.toString())
+                    else editor.vote(saved.title.trim(), requireNotNull(saved.id), voteToken)
+                    picker = null
+                }
             }
-            DynPicker.RESERVE -> DynReserveEditor(active, reserve, { picker = null }, modifier) { reserve = it; picker = null }
+            DynPicker.RESERVE -> CardEditor(active, reserveId, reserve, modifier,
+                { session, id -> attachedReserve(session, id) }) { draft ->
+                DynReserveEditor(active, draft, { picker = null }, modifier) {
+                    originalReserve = null
+                    reserve = it
+                    picker = null
+                }
+            }
         }
     }
     if (timer) {
@@ -298,6 +359,9 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
             if (request.title.isNotEmpty()) append("\n标题：").append(request.title)
             request.topic?.let { append("\n话题：#").append(it.name) }
             attachedVote?.let { append("\n投票：").append(it.raw) }
+            originalReserve?.let { append("\n保留预约：").append(it) }
+            if (edit?.reserveId != null && request.reserveId == null) append("\n移除预约卡片")
+            if (edit?.voteId != null && request.contents.none { it.type == DYN_PART_VOTE }) append("\n移除投票卡片")
             reserve?.let { append("\n直播预约：").append(it.title) }
             append("\n").append(if (request.privatePub) "仅自己可见" else "所有人可见")
             append("，").append(listOf("允许评论", "关闭评论", "精选评论")[request.reply ?: 0])
@@ -331,7 +395,7 @@ private fun DynCreateEditor(active: Active, route: DynCreateRoute.Create, open: 
 
 /** Picked pictures as thumbnails with a remove button each; [trailing] follows them (the add button). */
 @Composable
-internal fun DynImageStrip(images: List<Uri>, remove: (Int) -> Unit, trailing: @Composable () -> Unit) {
+internal fun DynImageStrip(images: List<*>, remove: (Int) -> Unit, trailing: @Composable () -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         images.forEachIndexed { index, uri ->
@@ -486,7 +550,7 @@ internal fun DynMentionPicker(active: Active, close: () -> Unit, modifier: Modif
         OutlinedTextField(input, { input = it.take(30) }, Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             singleLine = true, placeholder = { Text("输入你想@的人") })
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            Load(query, { app.accounts.scoped(active) { mentionSearch(it, query) } }) { groups ->
+            Load(query, { app.socialRead(active) { mentionSearch(it, query) } }) { groups ->
                 LazyColumn(Modifier.fillMaxSize()) {
                     if (groups.isEmpty()) item(key = "empty") { Text("没有找到用户", Modifier.padding(16.dp)) }
                     groups.forEachIndexed { index, group ->
@@ -544,7 +608,7 @@ private fun DynTopicPicker(active: Active, close: () -> Unit, modifier: Modifier
             LaunchedEffect(count) {
                 if (!more) return@LaunchedEffect
                 val result = withContext(Dispatchers.IO) {
-                    runCatching { app.accounts.scoped(active) { topicSearch(it, query, page) } }
+                    runCatching { app.socialRead(active) { topicSearch(it, query, page) } }
                 }
                 result.onSuccess {
                     topics = (topics + it.topics).distinctBy { topic -> topic.id }
@@ -603,7 +667,7 @@ private fun DynVoteEditor(active: Active, initial: DynVoteDraft?, close: () -> U
         if (uri != null && index in images.indices) images = images.toMutableList().also { it[index] = DynVoteImage(local = uri) }
     }
     val update = initial?.id != null
-    val draft = DynVoteDraft(title, desc, options, choices.coerceIn(1, options.size), endAt, initial?.id)
+    val draft = DynVoteDraft(title, desc, options, choices.coerceIn(1, options.size), endAt, initial?.id, onlyFansLevel = initial?.onlyFansLevel ?: 0)
     val ready = draft.valid && (!imageVote || (images.size == options.size && images.all { it != null }))
     Column(modifier) {
         Heading(if (update) "编辑投票" else "投票", close)
@@ -653,7 +717,7 @@ private fun DynVoteEditor(active: Active, initial: DynVoteDraft?, close: () -> U
             OutlinedButton({ picking = true }) { Text(dynTimeText(endAt)) }
             Spacer(Modifier.height(8.dp))
         }
-        Button({ confirm = draft }, Modifier.fillMaxWidth().padding(16.dp), enabled = ready && confirm == null) {
+        Button({ confirm = draft }, Modifier.fillMaxWidth().padding(16.dp), enabled = ready && endAt > start && confirm == null) {
             Text(if (update) "保存投票" else "发起投票")
         }
     }
@@ -718,7 +782,7 @@ private fun DynReserveEditor(active: Active, initial: DynReserveDraft?, close: (
                 supportingText = { Text("${title.length}/$DYN_RESERVE_TITLE_LIMIT") })
         }
         Button({ confirm = DynReserveDraft(title.trim(), at / 1000, guard, initial?.id) },
-            Modifier.fillMaxWidth().padding(16.dp), enabled = title.isNotBlank() && confirm == null) {
+            Modifier.fillMaxWidth().padding(16.dp), enabled = title.isNotBlank() && title.length <= DYN_RESERVE_TITLE_LIMIT && at > start && confirm == null) {
             Text(if (update) "保存预约" else "添加预约")
         }
     }
@@ -777,4 +841,15 @@ private fun DynTimeDialog(title: String, initial: Long, firstDay: Long, lastDay:
             }
         }) { Text("确定") }
     }, dismissButton = { TextButton(dismiss) { Text("取消") } })
+}
+
+@Composable
+private fun <T : Any> CardEditor(active: Active, id: Long?, draft: T?, modifier: Modifier,
+                                 fetch: AccountApi.(Session, Long) -> T, content: @Composable (T?) -> Unit) {
+    val app = LocalApp.current
+    if (draft != null || id == null) content(draft)
+    else Box(modifier) {
+        // A failed read must never turn an update into a create.
+        Load(id, { app.socialRead(active) { fetch(it, id) } }) { content(it) }
+    }
 }

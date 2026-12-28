@@ -1,13 +1,13 @@
 # 播放器移植记录
 
-对照基线为 `cc14046fe1af6a1722e3929fa44e835d1a82ef5e` 的 `lib/pages/video/controller.dart`、`lib/http/video.dart`、`lib/models_new/video/video_play_info/subtitle.dart` 和 `lib/models/common/video/audio_quality.dart`。当前只处理公开投稿和系统选择器授权的本地文件。
+对照基线为 `cc14046fe1af6a1722e3929fa44e835d1a82ef5e` 的 `lib/pages/video/controller.dart`、`lib/http/video.dart`、`lib/models_new/video/video_play_info/subtitle.dart` 和 `lib/models/common/video/audio_quality.dart`。本文保留早期实现与抽样记录。当前账号、番剧和播放器设置见[播放器专项](PLAYER-PGC.md)。
 
 ## 互动视频与账号进度
 
 对照固定提交的 `lib/pages/video/view.dart`、`controller.dart`、`models_new/video/video_stein_edgeinfo`、`plugin/pl_player/controller.dart` 和 `http/video.dart`。
 
 - 详情标有 `rights.is_stein_gate=1` 的公开投稿会读取 `/x/player/wbi/v2` 的 `interaction.graph_version`。根节点请求 `/x/stein/edgeinfo_v2` 携带 BV 与版本，后续节点带上选项的 `id` 作为 `edge_id`。只有当前节点播完才显示首个问题的选项。选择后按 `cid` 重新取公开播放源，进度从零开始。选项优先于循环和自动连播。终点才恢复队列策略。加载失败可重试，受限媒体仍拒播。
-- “上一节点”与非全屏系统返回重播父节点，保留最近 128 步。全屏系统返回先退出全屏。“重播本段”只重播当前节点，“从头开始”重取起点。分 P、合集、账号或页面切换会丢弃旧路径并取消相应播放源和图请求。画中画需展开选择。节点路径仅留在当前播放页内存中，暂不跨重建或离页还原。游客分支偏移不覆盖起始分 P 的历史。未实现上游该版本未展示的多问题、定时选择或脚本求值。
+- “上一节点”与非全屏系统返回重播父节点，保留最近 128 步。全屏系统返回先退出全屏。“重播本段”只重播当前节点，“从头开始”重取起点。分 P、合集、账号或页面切换会取消相应播放源和图请求。画中画需展开选择。开启记忆播放且未使用无痕模式时，按 UID、视频和分 P 将数字节点路径与偏移写入本机数据库。重建时复核图版本及节点后再加载，图版本变化会丢弃旧路径。返回根节点或从头开始清除路径。游客分支偏移不覆盖起始分 P 的历史。未实现上游该版本未展示的多问题、定时选择或脚本求值。
 - 登录后普通投稿按当前账号读取最近 CID 和毫秒进度，明确指定分 P 或 CID 时只接受匹配记录。临时打开其他页面再返回时，仅同一账号恢复手动选中的分 P。设置中关闭“续播上次分P”会阻止自动跨 P。手动指定的时间（含零）优先于历史。关闭记忆播放或开启无痕后不读取历史偏移。远端明确返回零时从头播放。没有有效远端记录时可使用同一 UID 的本机分 P 进度。游客进度和本地文件仍只走本机资料库。
 - “我的 → 同步播放进度”每次登录默认关闭。主动打开后首次上报前检查该账号是否暂停记录。非零秒数变化、每约 5 秒的播放检查、暂停、离页及完成触发去重上报，完成值为 -1。隐私状态不明、服务拒绝或网络失败会停用上报。关再开不会恢复旧队列。换账号后旧会话失效。重新打开时等待排队的上报结束再读服务端记录，真实网络下的延迟和服务器最终一致性需另验。
 - `SteinEntryTest` 通过 MainActivity、合成会话、拦截器和本地 Media3 音视频样本验证。没有使用真实账号、线上投稿或 ARM 真机。受保护播放、CDN 可达性、硬件解码和账号实际落库均未通过真机验收。

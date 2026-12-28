@@ -12,25 +12,40 @@ import org.json.JSONObject
 import java.io.IOException
 import kotlin.math.roundToLong
 
-internal data class EpisodeMedia(val episode: Episode, val stream: Stream, val clips: List<SkipSegment>)
+internal data class EpisodeMedia(val episode: Episode, val stream: Stream, val clips: List<SkipSegment>,
+                                 val seasonId: Long = 0, val remotePosition: Long? = null, val subType: Int? = null)
 
-internal fun Bili.episodeMedia(episode: Episode, quality: Int, dash: Boolean): EpisodeMedia {
+internal fun Bili.episodeMedia(episode: Episode, quality: Int, dash: Boolean, sid: Long = 0): EpisodeMedia {
     if (!episode.available || episode.id <= 0 || episode.cid <= 0)
         throw IOException("服务未明确允许公开播放")
     val result = api("/pgc/player/web/v2/playurl", "ep_id" to episode.id, "cid" to episode.cid,
         "qn" to quality, "fnval" to (if (dash) 4048 else 1), "fnver" to 0).getJSONObject("result")
+    return result.parseEpisode(episode, quality, sid, authorized = false)
+}
+
+internal fun JSONObject.parseEpisode(episode: Episode, quality: Int, sid: Long = 0,
+                                     allowed: (String) -> Boolean = ::allowedMedia,
+                                     authorized: Boolean = sid > 0): EpisodeMedia {
+    val result = this
     val video = result.getJSONObject("video_info")
     for (node in listOf(result, result.obj("arc"), video, video.obj("dash"))) {
-        if (!node.canWatch() || (node.has("ep_id") && node.optLong("ep_id") != episode.id) ||
+        if (!node.canWatch() || (sid > 0 && node.has("season_id") && node.optLong("season_id") != sid) || (node.has("ep_id") && node.optLong("ep_id") != episode.id) ||
             (node.has("cid") && node.optLong("cid") != episode.cid))
             throw IOException("服务未提供指定分集的公开播放源")
     }
-    if (video.list("durl").any { !it.canWatch() || !allowedMedia(it.str("url")) })
+    if (video.list("durl").any { !it.canWatch() || !allowed(it.str("url")) })
         throw IOException("服务未提供允许的媒体地址")
-    val stream = video.playable(quality, allowed = ::allowedMedia)
+    val stream = if (authorized) video.authorizedDash(quality, allowed) else video.playable(quality, allowed = allowed)
     if (stream.quality <= 0 || (stream.videoTracks.isNotEmpty() && stream.audioTracks.isEmpty()))
         throw IOException("服务未提供完整的公开音视频")
-    return EpisodeMedia(episode, stream, parseEpisodeClips(video))
+    val progress = result.obj("play_view_business_info").obj("user_status").obj("watch_progress")
+    val position = progress.str("current_watch_progress").toLongOrNull()?.takeIf {
+        authorized && sid > 0 && it in -1..MAX_POSITION &&
+            (!progress.has("ep_id") || progress.optLong("ep_id") == episode.id) &&
+            (!progress.has("cid") || progress.optLong("cid") == episode.cid)
+    }?.coerceAtLeast(0)
+    return EpisodeMedia(episode, stream, parseEpisodeClips(video), sid, position,
+        result.obj("arc").optInt("season_type").takeIf { it > 0 })
 }
 
 internal fun parseEpisodeClips(video: JSONObject): List<SkipSegment> =

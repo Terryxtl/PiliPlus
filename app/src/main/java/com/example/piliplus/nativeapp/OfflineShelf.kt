@@ -15,34 +15,48 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun CacheButton(detail: Detail, index: Int, open: Open) {
-    val app = LocalApp.current
-    var visible by rememberSaveable { mutableStateOf(false) }
+    val owner = signedIn()
+    var visible by rememberSaveable(owner) { mutableStateOf(false) }
     FilterChip(false, { visible = true }, { Text("缓存") })
-    if (!visible) return
-    val snapshot by app.offline.snapshot.collectAsState()
-    val existing = snapshot.items.filter { it.bvid == detail.video.id }.associateBy { it.cid }
-    val levels = listOf(16, 32, 64, 80)
+    if (visible) CacheDialog(detail, index, open, null) { visible = false }
+}
+
+@Composable
+internal fun CacheDialog(detail: Detail, index: Int, open: Open, catalog: CacheCatalog?, dismiss: () -> Unit) {
+    val app = LocalApp.current
+    val queue = app.offline
+    val snapshot by queue.snapshot.collectAsState()
+    val existing = snapshot.items.filter { it.group == detail.video.id }.associateBy { it.cid }
+    val levels = offlineLevels
     var level by remember { mutableIntStateOf(levels.indexOf(app.prefs.getInt("quality", 32)).coerceAtLeast(0)) }
-    var selected by remember { mutableStateOf(setOf(detail.parts[index].cid)) }
+    var selected by remember { mutableStateOf(setOfNotNull(detail.parts.getOrNull(index)?.cid)) }
     val available = detail.parts.map { it.cid }.toSet() - existing.keys
     val additions = selected intersect available
     var format by rememberSaveable { mutableStateOf(OfflineFormat.MP4) }
     var audio by rememberSaveable { mutableIntStateOf(0) }
     var subtitles by rememberSaveable { mutableStateOf(false) }
-    AlertDialog({ visible = false }, title = { Text("离线缓存") }, text = {
+    var codec by rememberSaveable { mutableStateOf(VideoCodec.AVC) }
+    var dm by rememberSaveable { mutableStateOf(false) }
+    AlertDialog(dismiss, title = { Text("离线缓存") }, text = {
         if (!detail.offlineAllowed) {
             Text("服务未明确允许离线保存此视频。可在“我的 → 离线缓存”导入已获授权的本地文件。")
         } else LazyColumn(Modifier.heightIn(max = 420.dp)) {
                 item {
-                    Text("仅缓存服务明确允许的公开音视频。")
+                    Text("仅保存明确授权的非加密内容，高级格式需要设备支持。")
                     Choices(OfflineFormat.entries.map { it.label }, format.ordinal) { format = OfflineFormat.entries[it] }
                     Choices(levels.map(::qualityLabel), level) { level = it }
+                    if (format == OfflineFormat.DASH) {
+                        Choices(VideoCodec.entries.map { it.name }, codec.ordinal) { codec = VideoCodec.entries[it] }
+                    }
                     if (format != OfflineFormat.MP4) {
                         TrackMenu("音质 · ${audioQualities[audio]}", audioQualities.values.toList()) {
                             audio = audioQualities.keys.elementAt(it)
                         }
                     }
-                    FilterChip(subtitles, { subtitles = !subtitles }, { Text("缓存字幕") })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(subtitles, { subtitles = !subtitles }, { Text("缓存字幕") })
+                        FilterChip(dm, { dm = !dm }, { Text("缓存弹幕") })
+                    }
                     Row {
                         val all = additions == available
                         TextButton({ selected = if (all) emptySet() else available }, enabled = available.isNotEmpty()) {
@@ -65,13 +79,15 @@ internal fun CacheButton(detail: Detail, index: Int, open: Open) {
         }
     }, confirmButton = {
         TextButton({
-            visible = false
+            dismiss()
+            if (queue !== app.offline) return@TextButton
             if (detail.offlineAllowed && additions.isNotEmpty()) {
-                app.offline.enqueue(detail, additions, levels[level], OfflineOptions(format, audio, subtitles))
+                queue.enqueue(detail, additions, levels[level], OfflineOptions(format, audio, subtitles,
+                    if (format == OfflineFormat.DASH) codec else VideoCodec.AVC, dm), catalog)
                 open("downloads")
             } else open("shelf:LOCAL")
         }) { Text(if (detail.offlineAllowed && additions.isNotEmpty()) "加入队列 (${additions.size})" else "查看缓存") }
-    }, dismissButton = { TextButton({ visible = false }) { Text("关闭") } })
+    }, dismissButton = { TextButton(dismiss) { Text("关闭") } })
 }
 
 @Composable
@@ -123,7 +139,7 @@ internal fun OfflineShelf(startQueue: Boolean, filter: String, imports: List<Ent
             }
             if (results.isEmpty() && (running || imports.isEmpty())) Text("暂无内容", Modifier.padding(16.dp))
         }
-        results.groupBy { it.bvid }.forEach { (id, group) ->
+        results.groupBy { it.group }.forEach { (id, group) ->
             item(key = id) {
                 Text(group.first().title, Modifier.padding(vertical = 10.dp), style = MaterialTheme.typography.titleMedium)
             }
@@ -136,6 +152,7 @@ internal fun OfflineShelf(startQueue: Boolean, filter: String, imports: List<Ent
                     OfflineState.QUEUED -> when {
                         active && snapshot.total > 0 -> "${size(snapshot.bytes)} / ${size(snapshot.total)}"
                         active -> "正在检查授权和空间"
+                        item.retryAt > System.currentTimeMillis() -> "网络异常，等待第 ${item.retries} 次自动重试"
                         snapshot.active != null -> "排队中"
                         snapshot.wifiOnly -> "等待 Wi-Fi"
                         else -> "等待网络"
@@ -149,10 +166,13 @@ internal fun OfflineShelf(startQueue: Boolean, filter: String, imports: List<Ent
                         val format = item.options.format
                         val quality = if (format == OfflineFormat.AUDIO) audioQualities[item.options.audioId]
                             else qualityLabel(item.quality)
-                        Text("${item.part} · $quality · ${format.label}")
+                        val codec = if (format == OfflineFormat.DASH) " · ${item.options.codec}" else ""
+                        Text("${item.part} · $quality · ${format.label}$codec")
                     }
                     if (item.state == OfflineState.READY && item.options.subtitles)
                         Text(if (item.captionSize > 0) "含字幕" else "暂无公开字幕", style = MaterialTheme.typography.bodySmall)
+                    if (item.state == OfflineState.READY && item.options.danmaku)
+                        Text(if (item.dmSize > 0) "含弹幕" else "暂无弹幕", style = MaterialTheme.typography.bodySmall)
                     Text(label, style = MaterialTheme.typography.bodySmall, color =
                         if (item.state == OfflineState.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                     val total = if (active) snapshot.total else item.expected
@@ -169,7 +189,7 @@ internal fun OfflineShelf(startQueue: Boolean, filter: String, imports: List<Ent
                             OfflineState.QUEUED -> TextButton({ queue.pause(item.key) }) { Text("暂停") }
                         }
                         if (item.state == OfflineState.READY) {
-                            TextButton({ open("${item.bvid}?cid=${item.cid}") }) { Text("在线播放") }
+                            TextButton({ open(item.online()) }) { Text("在线播放") }
                         } else if (item.downloaded > 0) {
                             TextButton({ restarting = setOf(item.key) }) { Text("重新缓存") }
                         }
@@ -180,7 +200,8 @@ internal fun OfflineShelf(startQueue: Boolean, filter: String, imports: List<Ent
             }
         }
         if (running) item {
-            Text("仅在应用进程运行时缓存。网络允许后自动继续，无断点支持时从头下载。",
+            OfflineNotificationPermission()
+            Text("网络允许后自动继续，无断点支持时从头下载。系统停止后台任务后，可回到这里继续。",
                 Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodySmall)
         }
         if (!running && imports.isNotEmpty()) {
@@ -209,4 +230,18 @@ internal fun PiliApp.shareOfflineLink(item: OfflineItem) {
         .setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, item.link)
     startActivity(android.content.Intent.createChooser(send, "分享视频")
         .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+@Composable
+private fun OfflineNotificationPermission() {
+    if (android.os.Build.VERSION.SDK_INT < 33) return
+    val app = LocalApp.current
+    val permission = android.Manifest.permission.POST_NOTIFICATIONS
+    var granted by remember {
+        mutableStateOf(app.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+    }
+    val request = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted = it }
+    if (!granted) TextButton({ request.launch(permission) }) { Text("允许显示缓存进度通知") }
 }

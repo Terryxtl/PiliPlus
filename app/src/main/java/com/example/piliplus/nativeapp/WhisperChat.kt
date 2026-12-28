@@ -29,8 +29,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.*
 
 // Upstream lib/pages/whisper (会话列表: 置顶、免打扰、删除、用户卡片) and lib/pages/whisper_detail
-// (图片展示、发送文字和图片、撤回、已读回执). Upstream uses the app IM gRPC gateway; this rewrite only holds a
-// web session, so every call is a web endpoint (see WhisperExtrasApi.kt). The message centre's 私信 tab and the
+// (图片展示、发送文字和图片、撤回、已读回执). The message centre's 私信 tab and the
 // folded conversation pages both open [WhisperConversation].
 
 internal enum class WhisperAction { PIN, UNPIN, MUTE, UNMUTE, DELETE }
@@ -231,7 +230,10 @@ internal fun WhisperConversation(active: Active, talker: Long, name: String, ope
         }
         val words = app.localWhisperRules(active.profile.mid).words
         result.rows.map { row ->
-            if (row.mine || row.recalled || (!words.blocksWhisper(row.text) && row.card?.links.orEmpty().none { words.blocksWhisper(it.label) })) row
+            if (row.mine || row.recalled || (!words.blocksWhisper(row.text) &&
+                    !words.blocksWhisper(row.card?.subtitle.orEmpty()) && row.card?.links.orEmpty().none {
+                        words.blocksWhisper(it.label) || words.blocksWhisper(it.detail)
+                    })) row
             else row.copy(text = "［已屏蔽］", image = null, card = null, emotes = emptyMap())
         } to result.next
     }
@@ -281,7 +283,7 @@ internal fun WhisperConversation(active: Active, talker: Long, name: String, ope
         Heading(name, leave) {
             if (!group) IconButton({ open("user:$talker") }) { Icon(Icons.Default.Person, "查看空间") }
             TextButton({ fetch(true) }, enabled = !page.busy && !self) { Text("刷新") }
-            if (!group) WhisperChatSettingsButton(talker, open)
+            if (!group) WhisperChatSettingsButton(talker, open) else GroupAuthors(active, page.rows, open)
         }
         if (self) {
             Text("不能给自己发私信", Modifier.padding(16.dp))
@@ -363,7 +365,8 @@ private fun WhisperBubble(active: Active, open: Open, row: WhisperMessage, peer:
             row.mine -> Alignment.End
             else -> Alignment.Start
         }) {
-        if (!tip) Text(if (row.mine) "我" else peer, style = MaterialTheme.typography.labelSmall, color = colors.primary)
+        if (!tip) Text(if (row.mine) "我" else peer,
+            if (!row.mine && row.sender > 0) Modifier.clickable { open("user:${row.sender}") } else Modifier, style = MaterialTheme.typography.labelSmall, color = colors.primary)
         val shape = RoundedCornerShape(12.dp)
         val press = Modifier.clip(shape).combinedClickable(
             onClickLabel = if (row.image != null && !row.recalled) "查看图片" else null,
@@ -374,7 +377,7 @@ private fun WhisperBubble(active: Active, open: Open, row: WhisperMessage, peer:
         when {
             row.recalled -> Text(if (row.mine) "你撤回了一条消息" else "对方撤回了一条消息",
                 Modifier.padding(vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = colors.outline)
-            image != null -> AsyncImage(image.url, "图片消息",
+            image != null -> AsyncImage(whisperMedia(image.url), "图片消息",
                 press.then(whisperImageSize(image)).background(colors.surfaceVariant),
                 contentScale = ContentScale.Fit)
             tip -> Text(row.text, Modifier.padding(4.dp), style = MaterialTheme.typography.bodySmall, color = colors.outline)
@@ -404,7 +407,7 @@ private fun WhisperImageViewer(image: WhisperImage, dismiss: () -> Unit) {
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black).clickable(onClick = dismiss),
             contentAlignment = Alignment.Center) {
-            AsyncImage(image.url, "图片", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            AsyncImage(whisperMedia(image.url), "图片", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         }
     }
 }

@@ -145,9 +145,9 @@ data class BulletOptions(val hideColor: Boolean = false, val hidePinned: Boolean
         val output = ArrayList<Bullet>()
         val counts = hashMapOf<Int, Int>()
         for (item in items) {
-            if ((hideColor && item.color != -1) || (hidePinned && item.mode in 4..5) ||
+            if ((hideColor && (item.color != -1 || item.vip)) || (hidePinned && item.mode in 4..5) ||
                 item.weight < minimum || local?.blocked(item) == true || cloud?.blocked(item) == true) continue
-            if (merge) {
+            if (merge && item.motion == null) {
                 val prior = seen.putIfAbsent(item.message, output.size)
                 if (prior != null) {
                     counts[prior] = (counts[prior] ?: 1) + 1

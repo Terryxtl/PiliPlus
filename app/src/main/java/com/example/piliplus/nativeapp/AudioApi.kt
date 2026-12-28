@@ -86,6 +86,7 @@ internal fun allowedAudio(url: String): Boolean {
 
 /** `data` of web/url: the first allowed CDN address. A preview clip (type -1) is refused. */
 internal fun parseAudioStream(data: JSONObject): String {
+    data.requirePublic()
     if (data.optInt("type") == -1) throw IOException("服务只提供试听片段，无法公开播放")
     val cdns = data.optJSONArray("cdns")
     val urls = (0 until (cdns?.length() ?: 0)).map { cdns!!.optString(it).https() }
@@ -97,6 +98,7 @@ internal fun Bili.audioStream(id: Long): String {
     require(id > 0) { "无效的音频" }
     val data = api("$AUDIO_WEB/url", "sid" to id, "privilege" to 2, "quality" to 2).optJSONObject("data")
         ?: throw IOException("服务未提供可用的音频地址")
+    if (data.has("sid") && data.optLong("sid") != id) throw IOException("服务返回的音频编号不符")
     return parseAudioStream(data)
 }
 

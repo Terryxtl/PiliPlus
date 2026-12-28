@@ -18,17 +18,22 @@ internal enum class PassportRoute(val path: String) {
     SMS("/x/passport-login/login/sms")
 }
 
+internal class MissingRegistration : AccountFailure("需要重新获取安全验证信息")
+
 // No server messages, challenge URLs or response bodies in UI errors.
 internal fun checkPassportResponse(root: JSONObject) {
     val code = root.getInt("code")
     val data = root.obj("data")
+    verificationRequired(code, data)?.let { throw it }
+    if (code == -105 && data.str("url").isBlank() && data.str("recaptcha_url").isBlank())
+        throw MissingRegistration()
     if (code in setOf(-105, -352, -403, -412, 86206, 86090) ||
         (data.has("status") && data.optInt("status", -1) != 0) || data.str("recaptcha_url").isNotBlank() || data.str("url").isNotBlank())
         throw AccountFailure("需要安全验证。请本人在哔哩哔哩官方客户端完成验证后重试，或改用扫码登录。")
     if (code != 0) throw AccountFailure("登录请求未完成（$code），请检查输入或改用扫码登录")
 }
 
-private fun sessionFrom(fields: List<Pair<String, String>>, access: String = "", expires: Long = 0): Session {
+private fun sessionFrom(fields: List<Pair<String, String>>, access: String = "", expires: Long = 0, refresh: String = ""): Session {
     val accepted = setOf("DedeUserID", "DedeUserID__ckMd5", "SESSDATA", "bili_jct")
     val kept = fields.filter { it.first in accepted }
     val map = kept.toMap()
@@ -36,7 +41,7 @@ private fun sessionFrom(fields: List<Pair<String, String>>, access: String = "",
         val mid = map["DedeUserID"]?.positiveId()
         if (mid != null) try {
             return Session(mid, map["SESSDATA"].orEmpty(), map["bili_jct"].orEmpty(),
-                map["DedeUserID__ckMd5"].orEmpty(), access, expires)
+                map["DedeUserID__ckMd5"].orEmpty(), access, expires, refresh)
         } catch (_: IllegalArgumentException) { /* reject malformed values without echoing them */ }
     }
     throw AccountFailure("会话无效，请检查 SESSDATA、bili_jct 和 DedeUserID 是否完整且唯一")
@@ -53,10 +58,10 @@ internal fun importedSession(input: String): Session {
 }
 
 internal fun passportSession(data: JSONObject): Session {
-    val token = data.obj("token_info")
+    val token = data.optJSONObject("token_info") ?: data
     val ttl = token.optLong("expires_in").coerceIn(0L, 365L * 86400)
     val session = sessionFrom(data.obj("cookie_info").list("cookies").map { it.str("name") to it.str("value") },
-        token.str("access_token"), System.currentTimeMillis() / 1000 + ttl)
+        token.str("access_token"), System.currentTimeMillis() / 1000 + ttl, token.str("refresh_token"))
     if (session.mid != token.optLong("mid") || !session.canUseApp())
         throw AccountFailure("登录授权不完整或账号不匹配")
     return session
@@ -89,21 +94,21 @@ private fun AccountApi.login(route: PassportRoute, fields: Map<String, Any>, pas
     return passportSession(authorize(route, form))
 }
 
-internal fun AccountApi.passwordLogin(name: String, password: String): Session {
+internal fun AccountApi.passwordLogin(name: String, password: String, proof: CaptchaProof? = null): Session {
     if (name.isBlank() || name.length > 128 || password.isBlank() || password.length > 128)
         throw AccountFailure("请输入账号和密码")
-    return login(PassportRoute.PASSWORD, mapOf("username" to name.trim(), "permission" to "ALL"), password)
+    return login(PassportRoute.PASSWORD, mapOf("username" to name.trim(), "permission" to "ALL") + proof.fields(), password)
 }
 
 internal class SmsTicket(val prefix: String, val phone: String, val key: String, val sent: Long) {
     fun remaining(now: Long) = ((60000L - (now - sent) + 999) / 1000).coerceIn(0, 60).toInt()
 }
 
-internal fun AccountApi.requestSms(prefix: String, phone: String): SmsTicket {
+internal fun AccountApi.requestSms(prefix: String, phone: String, proof: CaptchaProof? = null): SmsTicket {
     if (!prefix.matches(Regex("[1-9][0-9]{0,3}")) || !phone.matches(Regex("[0-9]{5,14}")) ||
         prefix.length + phone.length > 15 || (prefix == "86" && !phone.matches(Regex("1[0-9]{10}"))))
         throw AccountFailure("请检查区号和手机号")
-    val data = authorize(PassportRoute.SEND, mapOf("cid" to prefix, "tel" to phone))
+    val data = authorize(PassportRoute.SEND, mapOf("cid" to prefix, "tel" to phone) + proof.fields())
     val key = data.str("captcha_key")
     if (key.isBlank()) throw AccountFailure("验证码未发送，请稍后重试")
     return SmsTicket(prefix, phone, key, SystemClock.elapsedRealtime())

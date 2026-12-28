@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
@@ -26,6 +27,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import kotlinx.coroutines.*
@@ -34,15 +38,34 @@ import java.io.IOException
 open class PiliApp : Application() {
     open val accounts by lazy { Accounts(AccountApi(), EncryptedVault(this)) }
 
-    internal open val offline by lazy {
-        val manager = getSystemService(android.net.ConnectivityManager::class.java)!!
-        OfflineQueue(filesDir.resolve("offline"), manager::allowedNetwork).apply { watch(manager) }
-    }
+    internal val downloads by lazy { OfflineAccounts(this) }
+    internal open val offline: OfflineQueue get() = downloads.current()
 
     override fun onCreate() {
         super.onCreate()
+        if (filesDir.resolve("library.db").exists()) startRecovery() else startServices()
+    }
+
+    internal val backupTypeface = mutableStateOf<android.graphics.Typeface?>(null)
+    internal var restoreStartup by mutableStateOf(RestoreStartup.READY)
+    internal fun startRecovery() {
+        restoreStartup = RestoreStartup.CHECKING
+        writes.launch {
+            val recovered = runCatching { recoverRestore() }.getOrElse {
+                restoreStartup = RestoreStartup.RETRY
+                return@launch
+            }
+            if (recovered) note("已回滚上次中断的恢复")
+            backupTypeface.value = runCatching {
+                library.readSlot(BackupSlot.FONT)?.let { loadBackupFont(it) }
+            }.getOrNull()
+            startServices()
+            restoreStartup = RestoreStartup.READY
+        }
+    }
+
+    private fun startServices() {
         writes.launch { accounts.restore() }
-        writes.launch { offline.changed() }
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -55,7 +78,7 @@ open class PiliApp : Application() {
     internal open val mediaClient by lazy { okhttp3.OkHttpClient() }
 
     internal open val linkClient get() = shortLinkClient
-    open val api by lazy { Bili() }
+    open val api by lazy { Bili(PublicGet { GuestNetwork.from(prefs.all) }) }
     open val library by lazy {
         Library(BundledSQLiteDriver().open(filesDir.resolve("library.db").absolutePath))
     }
@@ -85,8 +108,11 @@ class MainActivity : ComponentActivity() {
 
     private val links = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
-    private fun destination(intent: Intent) =
-        intent.takeIf { it.action == Intent.ACTION_VIEW }?.dataString?.let(::incomingRoute)
+    private fun destination(intent: Intent) = when (intent.action) {
+        OPEN_DOWNLOADS -> "downloads"
+        Intent.ACTION_VIEW -> intent.dataString?.let(::incomingRoute)
+        else -> null
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -99,8 +125,10 @@ class MainActivity : ComponentActivity() {
         inPip = isInPictureInPictureMode
         addOnPictureInPictureModeChangedListener { inPip = it.isInPictureInPictureMode }
         enableEdgeToEdge()
+        watchDownloads()
         val initial = if (savedInstanceState == null) destination(intent) else null
-        setContent { App(application as PiliApp, initial, links) }
+        val app = application as PiliApp
+        setContent { RestoreGate(app) { App(app, initial, links) } }
     }
 }
 
@@ -127,7 +155,8 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
     val screen = stack.lastOrNull()
     val partition = (identity as? Identity.Signed)?.account?.profile?.mid ?: 0L
     fun destinationKey(size: Int, target: String) =
-        if (target.startsWith("search") || target.startsWith("shelf:")) "$partition/$size:$target"
+        if (target.startsWith("search") || target.startsWith("shelf:") ||
+            target == "downloads" || target.startsWith("cache:")) "$partition/$size:$target"
         else "$size:$target"
     val stateKey = if (screen == null) "root$root" else destinationKey(stack.size, screen)
     fun push(next: String) {
@@ -143,7 +172,12 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
     val open: Open = { target ->
         // Links with a native page open it; other bilibili.com pages go to the system browser (which keeps the
         // user's sign-in), and pages on other sites open in the in-app browser, which never gets account cookies.
+        val outside = if (AppSettings.browser.read(preferences)) {
+            val candidate = webAddress(target) ?: target
+            (webTarget(candidate) as? WebTarget.Page)?.url?.takeIf { incomingRoute(candidate) == null }
+        } else null
         when {
+            outside != null -> if (!openOutside(app, outside)) app.note("未找到浏览器")
             target.startsWith("https:") || target.startsWith("http:") || target.startsWith("bilibili:") -> {
                 val native = incomingRoute(target)
                 val host = Uri.parse(target).host
@@ -164,37 +198,35 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
     }
     BackHandler(stack.isNotEmpty() || (root != order.first() && !AppSettings.directExit.read(preferences)), back)
     CompositionLocalProvider(LocalApp provides app) {
-        SettingsTheme(preferences) {
+        SettingsTheme(preferences, player = playerDestination(screen)) {
+            DisplayModeEffect(AppSettings.frameRate.read(preferences))
             val layout = rememberWindowLayout()
             val tabs = listOf("首页" to Icons.Default.Home, "动态" to Icons.Default.Refresh, "我的" to Icons.Default.Person)
             val hideLabel = AppSettings.labels.read(preferences)
+            val feedback = rememberFeedback()
+            val selectRoot: (Int) -> Unit = { i -> if (i != root) { feedback(); root = i } }
+            val distance = with(LocalDensity.current) { 56.dp.toPx() }
+            val mode = AppSettings.collapseMode.read(preferences)
+            val bars = if (screen == null && root == 0 && !layout.rail) {
+                remember(distance, mode) { HomeBars(distance, mode == 0) }
+            } else null
             Scaffold(bottomBar = {
-                if (screen == null && !layout.rail) NavigationBar {
-                    order.forEach { i ->
-                        val (name, icon) = tabs[i]
-                        NavigationBarItem(selected = root == i, onClick = { root = i },
-                            icon = { Icon(icon, null) }, label = { Text(name) })
-                    }
-                }
+                if (screen == null && !layout.rail) BottomDestinations(preferences, order, tabs, root,
+                    bars.takeIf { AppSettings.collapseBottom.read(preferences) }, selectRoot)
             }) { padding ->
                 Row(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-                    // Wide windows keep the top-level destinations in a rail beside the content.
-                    if (screen == null && layout.rail) NavigationRail(header = { RailHeader(open) }) {
-                        Spacer(Modifier.weight(1f))
-                        order.forEach { i ->
-                            val (name, icon) = tabs[i]
-                            NavigationRailItem(selected = root == i, onClick = { root = i },
-                                icon = { Icon(icon, name.takeIf { hideLabel }) },
-                                label = if (hideLabel) null else ({ Text(name) }))
-                        }
-                        Spacer(Modifier.weight(1f))
-                    }
-                    Box(Modifier.weight(1f).fillMaxHeight().imePadding()) {
+                    if (screen == null && layout.rail) RailDestinations(open, order, tabs, root, hideLabel,
+                        !hideLabel && layout.width != WidthClass.COMPACT && AppSettings.tablet.read(preferences), selectRoot)
+                    Box(Modifier.weight(1f).fillMaxHeight().imePadding()
+                        .screenMotion(stateKey, stack.size, order.indexOf(root), preferences)
+                        .then(if (bars != null) Modifier.nestedScroll(bars) else Modifier)) {
                         holder.SaveableStateProvider(stateKey) {
                             when {
                                 screen == null -> when (root) {
-                                    0 -> Home(open, liveAreas, topBar = !layout.rail, ranks = ranks,
-                                        tabs = homeTabs.map(HomeTab::valueOf))
+                                    0 -> CompositionLocalProvider(LocalHomeBars provides bars) {
+                                        Home(open, liveAreas, topBar = !layout.rail, ranks = ranks,
+                                            tabs = homeTabs.map(HomeTab::valueOf))
+                                    }
                                     1 -> Updates(open)
                                     else -> Mine(open)
                                 }
@@ -256,7 +288,7 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
                                 screen == "followSearch" || screen.startsWith("followSearch:") -> FollowSearchPage(screen, open, back)
                                 screen.startsWith("user:") -> Member(screen.substringAfter(':'), open, back)
                                 screen == "downloads" -> ShelfPage(Shelf.LOCAL, open, back, startQueue = true)
-                                screen.startsWith("cache:") -> CachePlayer(screen, open, back)
+                                screen.startsWith("cache:") -> key(identity) { CachePlayer(screen, open, back) }
                                 screen.startsWith("content:") -> LocalPlayer(screen, back)
                                 screen.startsWith("audio:") -> AudioPage(screen, open, back)
                                 screen.startsWith("music:") -> MusicPage(screen, open, back)
@@ -344,10 +376,15 @@ internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true,
     SearchDefaultWordEffect()
     val layout = rememberWindowLayout()
     val cell = feedCell(layout)
+    val values = LocalAppearance.current
+    val bars = LocalHomeBars.current
+    val spring = remember(values) { tabSpring(values) }
+    val recommendWidth = AppSettings.homeWidth.read(values)
     val names = tabs.map { it.label }
     val pager = rememberPagerState(initialPage = tabs.indexOf(HomeTab.RECOMMEND).coerceAtLeast(0)) { names.size }
+    LaunchedEffect(pager.settledPage) { bars?.reveal() }
     Column {
-        if (topBar) Row(Modifier.padding(start = 14.dp, top = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (topBar) Row(Modifier.collapse(bars.takeIf { AppSettings.collapseTop.read(values) }, true).padding(start = 14.dp, top = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             // On wide windows the pill keeps a phone-like width at the start; the buttons stay at the end.
             val pill = if (layout.rail) Modifier.weight(1f).wrapContentWidth(Alignment.Start)
                 .widthIn(max = 560.dp).fillMaxWidth() else Modifier.weight(1f)
@@ -356,7 +393,7 @@ internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true,
                 Row(Modifier.padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Search, null)
                     // The 搜索默认词 (when enabled in the filter settings) replaces the placeholder.
-                    Text(SearchDefaultWord.value.ifBlank { "搜索视频、番剧、用户" }, Modifier.padding(start = 10.dp),
+                    Text(SearchDefaultWord.value.takeUnless { AppSettings.incognito.read(values) }.orEmpty().ifBlank { "搜索视频、番剧、用户" }, Modifier.padding(start = 10.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
@@ -368,7 +405,7 @@ internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true,
             names.forEachIndexed { i, name ->
                 Tab(i == pager.currentPage, {
                     if (i == pager.settledPage && tabs[i] == HomeTab.RANK) ranks.reselect?.invoke()
-                    else scope.launch { pager.animateScrollToPage(i) }
+                    else scope.launch { pager.animateScrollToPage(i, animationSpec = spring) }
                 }) {
                     Text(name, Modifier.padding(vertical = 12.dp), maxLines = 1)
                 }
@@ -377,19 +414,11 @@ internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true,
         // Six short labels spread over a tablet's width read poorly, so wide windows start-align them.
         if (layout.rail) ScrollableTabRow(pager.currentPage, edgePadding = 14.dp, divider = {}, tabs = tabRow)
         else TabRow(pager.currentPage, divider = {}, tabs = tabRow)
-        HorizontalPager(pager, Modifier.weight(1f)) { section ->
-            Column(Modifier.fillMaxSize()) {
-                val label = names[section]
-                when (tabs[section]) {
-                    HomeTab.LIVE -> LiveHome(open, liveAreas)
-                    HomeTab.ANIME, HomeTab.CINEMA -> {
-                        TextButton({ open(if (tabs[section] == HomeTab.ANIME) "pgcIndex:1" else "pgcIndex:102") },
-                            Modifier.align(Alignment.End).padding(end = 8.dp)) { Text("索引") }
-                        Feed(label, open, cell = cell) { page -> api.guest { feed(label, page, 0) } }
-                    }
-                    HomeTab.HOT -> Hot(open)
-                    HomeTab.RECOMMEND -> Recommendations(open, cell)
-                    HomeTab.RANK -> Rankings(open, ranks)
+        val pagerModifier = Modifier.weight(1f)
+        HomePagerThreshold { system ->
+            HorizontalPager(pager, pagerModifier, flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = spring)) { section ->
+                CompositionLocalProvider(LocalViewConfiguration provides system) {
+                    HomeSection(tabs[section], open, liveAreas, ranks, cell, recommendWidth, api)
                 }
             }
         }
@@ -397,14 +426,35 @@ internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true,
 }
 
 @Composable
+private fun HomeSection(tab: HomeTab, open: Open, liveAreas: LiveAreaState, ranks: RankSession,
+                        cell: androidx.compose.ui.unit.Dp, recommendWidth: Int, api: Bili) {
+    Column(Modifier.fillMaxSize()) {
+        val label = tab.label
+        when (tab) {
+            HomeTab.LIVE -> LiveHome(open, liveAreas)
+            HomeTab.ANIME, HomeTab.CINEMA -> {
+                TextButton({ open(if (tab == HomeTab.ANIME) "pgcIndex:1" else "pgcIndex:102") },
+                    Modifier.align(Alignment.End).padding(end = 8.dp)) { Text("索引") }
+                if (tab == HomeTab.ANIME && AppSettings.calendar.read(LocalAppearance.current)) AnimeCalendar(open)
+                Feed(label, open, cell = cell) { page -> api.guest { feed(label, page, 0) } }
+            }
+            HomeTab.HOT -> Hot(open)
+            HomeTab.RECOMMEND -> Recommendations(open, if (recommendWidth == 0) cell else recommendWidth.dp)
+            HomeTab.RANK -> Rankings(open, ranks)
+        }
+    }
+}
+
+@Composable
 private fun Hot(open: Open) {
     val app = LocalApp.current
-    val owner = signedIn()
+    val owner = signedIn()?.forUse(Purpose.RECOMMEND)
     val api = app.api
     val cell = feedCell(rememberWindowLayout())
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    Choices(listOf("综合热门", "每周必看", "入站必刷"), tab) { tab = it }
-    when (tab) {
+    val popular = AppSettings.popular.read(LocalAppearance.current)
+    if (popular) Choices(listOf("综合热门", "每周必看", "入站必刷"), tab) { tab = it }
+    when (if (popular) tab else 0) {
         0 -> Feed("popular" to owner, open, cell = cell) { page ->
             api.guest {
                 rankedVideos(api("/x/web-interface/popular", "pn" to page, "ps" to 20).obj("data").list("list"),

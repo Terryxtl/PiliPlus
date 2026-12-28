@@ -2,16 +2,15 @@ package com.example.piliplus.nativeapp
 
 import org.json.JSONObject
 
-// 账号资料 (upstream member_profile). Upstream reads /x/v2/account/myinfo and writes through the app-only
-// /x/member/app/{uname|sign|birthday|sex}/update, both of which need an access_key this app never holds.
-// The web account centre reads /x/member/web/account and writes the signature with
-// /x/member/web/sign/update (form user_sign, csrf); nickname, sex, birthday and avatar have no web
-// endpoint verified here, so those rows link to the official pages instead.
+import okhttp3.FormBody
+import okhttp3.MultipartBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /** The signed-in account's own profile. [sex] is the web text ("男" / "女" / "保密"), [birthday] "yyyy-MM-dd". */
 data class MyAccount(
     val mid: Long, val name: String, val sign: String = "", val birthday: String = "", val sex: String = "",
-    val userId: String = "", val nickFree: Boolean = false,
+    val userId: String = "", val nickFree: Boolean = false, val coins: Double? = null, val face: String = "",
 )
 
 /** Upstream caps the signature at 70 characters. */
@@ -28,7 +27,9 @@ internal fun parseMyAccount(data: JSONObject): MyAccount {
     }
     return MyAccount(mid, data.str("uname").trim().ifEmpty { "UID $mid" }, data.str("sign").trim(),
         data.str("birthday").trim().takeIf { Regex("""\d{4}-\d{2}-\d{2}""").matches(it) }.orEmpty(), sex,
-        data.str("userid").trim(), data.optBoolean("nick_free"))
+        data.str("userid").trim(), data.optBoolean("nick_free") || data.optInt("nick_free") == 1,
+        data.str("coins").toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 },
+        data.str("face").whisperCdn().orEmpty())
 }
 
 internal fun AccountApi.myAccount(session: Session): MyAccount =
@@ -41,4 +42,39 @@ internal fun AccountApi.updateSign(session: Session, sign: String) {
     val text = sign.trim()
     require(text.codePointCount(0, text.length) <= SIGN_LIMIT) { "签名最多 $SIGN_LIMIT 字" }
     signedRoot("/x/member/web/sign/update", session, form = mapOf("user_sign" to text))
+}
+
+internal fun MyAccount.coinIssue(field: SpaceField) =
+    if (field == SpaceField.NAME && !nickFree && coins != null && coins < 6) "硬币不足" else null
+
+internal fun MyAccount.updated(field: SpaceField, raw: String) = when (field) {
+    SpaceField.NAME -> copy(name = raw.trim(), nickFree = false, coins = if (nickFree) coins else coins?.minus(6))
+    SpaceField.SEX -> copy(sex = raw.trim())
+    SpaceField.BIRTHDAY -> copy(birthday = raw.trim())
+}
+
+internal fun AccountApi.updateProfileField(session: Session, account: MyAccount, field: SpaceField, raw: String) {
+    require(account.mid == session.mid)
+    if (!session.canUseApp()) throw AccountFailure("需要有效的客户端登录")
+    val value = raw.trim()
+    (field.issue(value, field.value(account)) ?: account.coinIssue(field))?.let { throw AccountFailure(it) }
+    val (key, datum) = when (field) {
+        SpaceField.NAME -> "uname" to value
+        SpaceField.BIRTHDAY -> "birthday" to value
+        SpaceField.SEX -> "sex" to listOf("保密", "男", "女").indexOf(value).toString()
+    }
+    val fields = memberSignedFields(mapOf("access_key" to session.accessKey, "build" to "2001100",
+        "c_locale" to "zh_CN", "channel" to "master", "mobi_app" to "android_hd", "platform" to "android",
+        "s_locale" to "zh_CN", "statistics" to """{"appId":5,"platform":3,"version":"2.0.1","abtest":""}""",
+        key to datum), System.currentTimeMillis() / 1000, true)
+    memberWrite(session, key, FormBody.Builder().apply {
+        fields.forEach { (name, text) -> add(name, text.toString()) }
+    }.build())
+}
+
+internal fun AccountApi.updateAvatar(session: Session, jpeg: ByteArray) {
+    require(jpeg.size in 1..2_097_152)
+    memberWrite(session, "face", MultipartBody.Builder().setType(MultipartBody.FORM)
+        .addFormDataPart("dopost", "save").addFormDataPart("DisplayRank", "10000")
+        .addFormDataPart("face", "avatar.jpg", jpeg.toRequestBody("image/jpeg".toMediaType())).build())
 }

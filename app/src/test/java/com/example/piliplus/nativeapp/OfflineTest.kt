@@ -59,13 +59,16 @@ class OfflineFixture {
         else -> """{"code":-352}"""
     }
 
+    var extra: (Request) -> ByteArray? = { null }
+    var account: () -> Active? = { null }
+    var retryDelay = 5_000L
     internal fun queue() = OfflineQueue(root, { if (online && (!it || wifi)) network else null },
         { OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests.add(request)
             val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
             if (request.url.host != "test.bilivideo.com") {
-                response.code(200).body(api(request.url.toString()).toResponseBody()).build()
+                response.code(200).body((extra(request) ?: api(request.url.toString()).toByteArray()).toResponseBody()).build()
             } else {
                 val ranged = request.header("Range") != null && mode != "ignore"
                 val start = if (ranged) 1024 else 0
@@ -100,7 +103,7 @@ class OfflineFixture {
                     .code(if (ranged) 206 else status)
                     .body(source.buffer().asResponseBody("video/mp4".toMediaType(), (end - start).toLong())).build()
             }
-        }.build() }, { available })
+        }.build() }, { available }, account, retryDelay)
 
     internal fun enqueue(queue: OfflineQueue, parts: Set<Long> = setOf(19L), options: OfflineOptions = OfflineOptions()) {
         val data = Bili { api(it).toByteArray() }.detail("BV17x411w7KC")

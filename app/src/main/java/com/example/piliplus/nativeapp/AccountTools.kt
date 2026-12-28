@@ -148,9 +148,9 @@ internal fun savedReplyFrom(reply: JSONObject): SavedReply? {
  * Local record of sent replies. Older entries have no root, so start at their own rpid.
  */
 internal object MyReplies {
-    private const val FILE = "my_replies"
-    private const val KEY = "list"
-    private const val LIMIT = 500
+    internal const val FILE = "my_replies"
+    internal const val KEY = "list"
+    internal const val LIMIT = 500
 
     private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -168,13 +168,17 @@ internal object MyReplies {
         }.distinctBy { it.rpid }.sortedByDescending { it.time }
     }
 
-    private fun write(context: Context, replies: List<SavedReply>) {
+    internal fun encode(replies: List<SavedReply>): String {
         val array = JSONArray()
         replies.take(LIMIT).forEach {
             array.put(JSONObject().put("rpid", it.rpid).put("oid", it.oid).put("type", it.type)
                 .put("message", it.message).put("time", it.time).put("root", it.root))
         }
-        prefs(context).edit().putString(KEY, array.toString()).apply()
+        return array.toString()
+    }
+
+    private fun write(context: Context, replies: List<SavedReply>) {
+        prefs(context).edit().putString(KEY, encode(replies)).apply()
     }
 
     @Synchronized

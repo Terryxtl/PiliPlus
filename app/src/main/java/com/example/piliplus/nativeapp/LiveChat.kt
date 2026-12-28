@@ -32,14 +32,14 @@ import kotlin.math.roundToInt
 // 直播发言（live_room/send_danmaku）、直播表情（live_emote）与直播弹幕屏蔽（live_dm_block）.
 // Every send and every rule change goes through ConfirmWrite; nothing is written on load.
 
-private class LivePending(val message: String, val label: String, val sticker: Boolean)
+private class LivePending(val message: String, val label: String, val sticker: Boolean, val reply: LiveMessage? = null)
 
 /**
  * Input, 表情 and 发送 for one live room. [roomId] must be the real room id (not a short id).
  * Signed out it shows a login hint. [onSent] runs after the server accepted a message.
  */
 @Composable
-internal fun LiveSendBar(roomId: Long, open: Open, modifier: Modifier = Modifier, onSent: () -> Unit = {}) {
+internal fun LiveSendBar(roomId: Long, open: Open, modifier: Modifier = Modifier, feed: LiveFeed? = null, onSent: () -> Unit = {}) {
     val active = signedIn()
     Column(modifier.fillMaxWidth()) {
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -52,12 +52,12 @@ internal fun LiveSendBar(roomId: Long, open: Open, modifier: Modifier = Modifier
             }
             return@Column
         }
-        key(active, roomId) { SendBarContent(active, roomId, open, onSent) }
+        key(active, roomId) { SendBarContent(active, roomId, open, feed, onSent) }
     }
 }
 
 @Composable
-private fun SendBarContent(active: Active, roomId: Long, open: Open, onSent: () -> Unit) {
+private fun SendBarContent(active: Active, roomId: Long, open: Open, feed: LiveFeed?, onSent: () -> Unit) {
     val app = LocalApp.current
     var text by rememberSaveable { mutableStateOf("") }
     var emotes by rememberSaveable { mutableStateOf(false) }
@@ -65,6 +65,12 @@ private fun SendBarContent(active: Active, roomId: Long, open: Open, onSent: () 
     if (emotes) LiveEmotePanel(active, roomId, insert = { text = (text + it).take(LIVE_DANMAKU_MAX) },
         sticker = { pending = LivePending(it.unique, it.label.ifBlank { "表情" }, true) },
         modifier = Modifier.fillMaxWidth().height(220.dp))
+    feed?.reply?.let { target ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("回复 @${target.author}", Modifier.weight(1f).padding(start = 12.dp), maxLines = 1)
+            TextButton({ feed.reply = null }) { Text("取消回复") }
+        }
+    }
     OutlinedTextField(text, { text = it.take(LIVE_DANMAKU_MAX) },
         Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp),
         placeholder = { Text("输入弹幕内容") }, maxLines = 2)
@@ -74,18 +80,23 @@ private fun SendBarContent(active: Active, roomId: Long, open: Open, onSent: () 
         Spacer(Modifier.weight(1f))
         FilledTonalButton({
             val message = text.trim()
-            if (message.isNotEmpty()) pending = LivePending(message, message, false)
+            if (message.isNotEmpty()) {
+                val target = feed?.reply
+                pending = LivePending(message, if (target == null) message else "回复 @${target.author} · $message", false, target)
+            }
         }, Modifier.padding(end = 6.dp), enabled = text.isNotBlank()) { Text("发送") }
     }
     pending?.let { send ->
         ConfirmWrite(if (send.sticker) "发送表情？" else "发送弹幕？", send.label, "确认发送", { pending = null }, {
             app.accounts.scoped(active) {
-                sendLiveMessage(it, roomId, send.message, active.profile.webKey, send.sticker)
+                sendLiveMessage(it, roomId, send.message, active.profile.webKey, send.sticker,
+                    send.reply?.uid ?: 0, send.reply?.id.orEmpty())
             }
         }) {
             pending = null
             // A failed send keeps the typed text so it can be sent again.
             if (!send.sticker) {
+                if (feed?.reply === send.reply) feed?.reply = null
                 if (text.trim() == send.message) text = ""
                 emotes = false
             }

@@ -128,14 +128,17 @@ fun ManageAccounts(open: Open, back: () -> Unit) {
             OutlinedButton({ open("login") }, Modifier.padding(16.dp), enabled = switching == null) {
                 Text("扫码添加账号")
             }
-            (identity as? Identity.Signed)?.account?.let { owner ->
+            (identity as? Identity.Signed)?.account?.let { main ->
+                PurposeSettings(accounts, main, roster, switching == null)
+            }
+            (identity as? Identity.Signed)?.account?.forUse(Purpose.RECOMMEND)?.let { owner ->
                 val enabled by owner.recommendations
                 ListItem({ Text("个性化推荐") },
                     Modifier.toggleable(enabled, role = Role.Switch, onValueChange = owner::personalize),
                     supportingContent = {
                     Text("本次登录使用 UID ${owner.profile.mid} 获取推荐。仅主动选择平台反馈才提交。")
                 }, trailingContent = { Switch(enabled, null) })
-                if (!owner.session.canUseApp()) Text("当前会话仅支持 Web 和桌面端个性化推荐。App 端和平台反馈需要有效的 App 授权。",
+                if (!owner.session.canUseApp() && owner.session.refresh.isEmpty()) Text("当前会话仅支持 Web 和桌面端个性化推荐。App 端和平台反馈需要有效的 App 授权。",
                     Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
             }
         } }
@@ -169,9 +172,11 @@ fun Login(back: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state by app.accounts.state.collectAsState()
     var method by remember { mutableStateOf(LoginMethod.QR) }
-    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var status by remember { mutableStateOf("正在生成二维码") }
     var attempt by remember { mutableIntStateOf(0) }
+    var hd by remember { mutableStateOf(false) }
+    var remaining by remember { mutableIntStateOf(180) }
+    var bitmap by remember(hd, method, attempt) { mutableStateOf<Bitmap?>(null) }
+    var status by remember { mutableStateOf("正在生成二维码") }
     var active by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
     DisposableEffect(window, lifecycle) {
         val flag = WindowManager.LayoutParams.FLAG_SECURE
@@ -194,18 +199,31 @@ fun Login(back: () -> Unit) {
     }
     val available = active && state !is Identity.Checking
     if (available && method == LoginMethod.QR) {
-        val token = remember(attempt) { app.accounts.ticket() }
+        val token = remember(attempt, hd) { app.accounts.ticket() }
         DisposableEffect(token) { onDispose { app.accounts.cancel(token) } }
         LaunchedEffect(token) {
             bitmap = null
             status = "正在生成二维码"
             try {
-                val challenge = cancellableCalls { app.accounts.api.observing(it).challenge() }
+                val challenge = cancellableCalls {
+                    val gateway = app.accounts.api.observing(it)
+                    if (hd) gateway.hdChallenge() else gateway.challenge()
+                }
                 bitmap = withContext(Dispatchers.Default) { qrBitmap(challenge.url) }
                 status = "等待扫码"
-                repeat(60) {
-                    delay(2000)
-                    when (val scan = cancellableCalls { app.accounts.api.observing(it).poll(challenge) }) {
+                val lifetime = if (hd) 180 else 120
+                remaining = lifetime
+                val deadline = android.os.SystemClock.elapsedRealtime() + lifetime * 1000L
+                while (remaining > 0) {
+                    delay(if (hd) 1000 else 2000)
+                    remaining = ((deadline - android.os.SystemClock.elapsedRealtime()) / 1000).toInt().coerceAtLeast(0)
+                    if (remaining == 0) break
+                    val scan = cancellableCalls {
+                        val gateway = app.accounts.api.observing(it)
+                        if (hd) gateway.hdPoll(challenge) else gateway.poll(challenge)
+                    }
+                    if (android.os.SystemClock.elapsedRealtime() >= deadline) break
+                    when (scan) {
                         Scan.Waiting -> Unit
                         Scan.Confirm -> status = "已扫码，请在官方客户端确认"
                         Scan.Timeout -> {
@@ -247,10 +265,16 @@ fun Login(back: () -> Unit) {
         }
         // The QR code keeps a fixed size; the rest is capped so the notes stay readable on tablets.
         ContentWidth { Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row {
+                FilterChip(!hd, { hd = false }, { Text("网页扫码") })
+                Spacer(Modifier.width(12.dp))
+                FilterChip(hd, { hd = true }, { Text("HD 扫码") })
+            }
             Text("请用哔哩哔哩客户端扫一扫", style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(vertical = 18.dp))
             if (active) bitmap?.let { Image(it.asImageBitmap(), "登录二维码", Modifier.size(248.dp)) }
             Text(status, Modifier.padding(16.dp))
+            if (hd && bitmap != null) Text("剩余 $remaining 秒 · 确认后授予 App 登录权限")
             OutlinedButton({ attempt++ }) { Text("刷新二维码") }
             Text("仅确认本人发起的登录。二维码请勿转发。登录会话将加密保存在此设备，退出时清除。",
                 Modifier.padding(24.dp), style = MaterialTheme.typography.bodySmall)

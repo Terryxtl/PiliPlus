@@ -390,12 +390,21 @@ private const val SHOP_APP_SEC = "b5475a8825547a4fc26c7d518eaaa02e"
  * App signing as upstream AppSign.appSign over [params]: sorted, form-encoded (a key with an empty value has
  * no "="), appsec appended, md5 as `sign`.
  */
-internal fun shopSignedQuery(params: Map<String, Any>, seconds: Long): Map<String, Any> {
+internal fun shopSignedQuery(params: Map<String, Any>, seconds: Long): Map<String, Any> =
+    memberSignedFields(params, seconds, false)
+
+internal fun memberSignedFields(params: Map<String, Any>, seconds: Long, componentEncoding: Boolean): Map<String, Any> {
+    // AppSign uses Uri.encodeComponent. Keep the existing shop form encoding for its callers.
+    fun encode(text: String): String {
+        val form = java.net.URLEncoder.encode(text, "UTF-8")
+        return if (!componentEncoding) form else form.replace("+", "%20").replace("%7E", "~")
+            .replace("%21", "!").replace("%27", "'").replace("%28", "(").replace("%29", ")")
+    }
     val withKey = params + mapOf("appkey" to SHOP_APP_KEY, "ts" to seconds.toString())
     val text = withKey.toSortedMap().entries.joinToString("&") { (name, value) ->
         val v = value.toString()
-        val key = java.net.URLEncoder.encode(name, "UTF-8")
-        if (v.isEmpty()) key else key + "=" + java.net.URLEncoder.encode(v, "UTF-8")
+        val key = encode(name)
+        if (v.isEmpty() && !componentEncoding) key else key + "=" + encode(v)
     }
     val digest = java.security.MessageDigest.getInstance("MD5").digest((text + SHOP_APP_SEC).toByteArray(Charsets.UTF_8))
     return withKey + ("sign" to digest.joinToString("") { "%02x".format(it) })

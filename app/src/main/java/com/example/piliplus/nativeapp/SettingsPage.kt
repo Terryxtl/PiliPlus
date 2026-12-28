@@ -34,9 +34,10 @@ import kotlinx.coroutines.withContext
 internal fun Settings(open: Open, back: () -> Unit, focus: String?) {
     val app = LocalApp.current
     val values = rememberSettings(app.prefs)
+    val feedback = rememberFeedback()
     val store = remember(app) { SettingsStore(app.prefs) }
     val wide = rememberWindowLayout().twoPane
-    val target = focus?.let { AppSettings.byKey[it]?.group }
+    val target = if (focus == "accountMode") SettingsGroup.PRIVACY else focus?.let { AppSettings.byKey[it]?.group }
     var selected by rememberSaveable(focus) { mutableStateOf(target) }
     val group = selected ?: if (wide) SettingsGroup.PRIVACY else null
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
@@ -58,6 +59,7 @@ internal fun Settings(open: Open, back: () -> Unit, focus: String?) {
                 busy = false
                 error = !ok
                 if (ok) {
+                    feedback()
                     editing = null
                     reset = false
                 } else app.note("保存失败，请重试")
@@ -101,6 +103,7 @@ internal fun Settings(open: Open, back: () -> Unit, focus: String?) {
             Column(modifier.verticalScroll(rememberScrollState())) {
                 if (wide) Text(section.title, Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium)
                 if (section == SettingsGroup.PRIVACY) {
+                    AccountModeInfo(values, Modifier.settingFocus("accountMode", focus))
                     SettingsLink("账号管理", "查看与切换账号") { open("accounts") }
                     SettingsLink("黑名单管理", "已拉黑用户，需登录") { open("blacklist") }
                     SettingsLink("空间设置", "管理公开信息，需登录") { open("spaceSettings") }
@@ -108,8 +111,8 @@ internal fun Settings(open: Open, back: () -> Unit, focus: String?) {
                 if (section == SettingsGroup.SUBTITLE || section == SettingsGroup.DANMAKU) {
                     DisplaySample(section, values)
                 }
-                if (section in listOf(SettingsGroup.PLAYER, SettingsGroup.SUBTITLE, SettingsGroup.DANMAKU)) {
-                    Text("自动播放、记忆播放、续播、自动连播与弹幕开关已接入。其余偏好保存在本机，等待播放器支持。",
+                if (section == SettingsGroup.PLAYER) {
+                    Text("倍速、手势与播放顺序在下次打开播放页时生效。播放中可通过播放模式菜单调整顺序。音轨取决于视频和账号授权，画中画需系统支持。",
                         Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
                 }
                 AppSettings.fields.filter { it.group == section }.forEach { field ->
@@ -184,7 +187,7 @@ private fun SettingRow(field: SettingField<*>, values: Map<String, *>, modifier:
         is NumberField -> "$value ${field.unit}"
         is ScaleField -> value.toString()
         is WordsField -> if (value == "") "未启用" else "${value.toString().lines().size} 个关键词"
-        NavigationOrder -> NavigationOrder.indices(values).joinToString(" · ") { navigationNames[it] }
+        is OrderedItems -> field.indices(values).joinToString(" · ") { field.names[it] }.ifEmpty { "全部隐藏" }
     }
     val summary = listOf(label, field.description, if (field.key in values && !field.valid(values[field.key]))
         "已忽略无效值，请重新设置" else "").filter(String::isNotEmpty).joinToString("\n")
@@ -230,8 +233,8 @@ private fun EditSetting(field: SettingField<*>, value: Any, busy: Boolean, error
                             Text(label, Modifier.padding(start = 12.dp))
                         }
                     }
-                    NavigationOrder -> {
-                        OrderEditor(draft) { draft = it }
+                    is OrderedItems -> {
+                        OrderEditor(field, draft) { draft = it }
                         if (!valid) Text("请至少保留首页或我的", color = MaterialTheme.colorScheme.error)
                     }
                     else -> OutlinedTextField(draft, { draft = it }, Modifier.fillMaxWidth(), singleLine = field !is WordsField,
@@ -254,18 +257,22 @@ private fun EditSetting(field: SettingField<*>, value: Any, busy: Boolean, error
 }
 
 @Composable
-private fun OrderEditor(order: String, change: (String) -> Unit) {
+private fun OrderEditor(field: OrderedItems, order: String, change: (String) -> Unit) {
     fun move(from: Any, to: Any) {
         reorderByKey(order.toList(), from, to) { it.toString() }?.let { change(it.joinToString("")) }
     }
     val state = rememberReorderState({ _, _ -> true }, ::move)
     LazyColumn(Modifier.heightIn(max = 240.dp), state = state.list) {
-        itemsIndexed((order + NavigationOrder.default.filterNot { it in order }).toList(), key = { _, id -> id.toString() }) { i, id ->
-            val label = navigationNames[id.digitToInt()]
+        itemsIndexed((order + field.default.filterNot { it in order }).toList(), key = { _, id -> id.toString() }) { i, id ->
+            val label = field.names[id.digitToInt()]
             Row(Modifier.fillMaxWidth().reorderRow(state, id.toString()), verticalAlignment = Alignment.CenterVertically) {
                 val enabled = id in order
-                Checkbox(enabled, { change(if (enabled) order.replace(id.toString(), "") else order + id) },
-                    modifier = Modifier.testTag("nav-visible-" + id))
+                Checkbox(enabled, {
+                    // A hidden row moves to the end. Keep the viewport here instead of
+                    // following the first visible row's stable key to its new position.
+                    state.list.requestScrollToItem(state.list.firstVisibleItemIndex, state.list.firstVisibleItemScrollOffset)
+                    change(if (enabled) order.replace(id.toString(), "") else order + id)
+                }, modifier = Modifier.testTag("nav-visible-" + id))
                 Text(label, Modifier.weight(1f))
                 MoveButtons(label, enabled && i > 0, i < order.lastIndex,
                     { move(id.toString(), order[i - 1].toString()) }, { move(id.toString(), order[i + 1].toString()) })

@@ -13,6 +13,8 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -53,13 +55,15 @@ internal fun Bili.readEdge(bvid: String, node: SteinNode): SteinEdge {
         node.edgeId?.let { add("edge_id" to it) }
     }
     val data = api("/x/stein/edgeinfo_v2", *params.toTypedArray()).getJSONObject("data")
+    if (data.has("cid")) require(data.str("cid").positiveId() == node.cid)
     if (node.edgeId != null && !data.isNull("edge_id")) require(data.str("edge_id").positiveId() == node.edgeId)
     return SteinEdge(version, parseChoices(data))
 }
 
 // Each traversal owns its own request and player, even for loops sharing a CID.
-internal class SteinVisit(val node: SteinNode, val initial: Boolean = false) {
-    var result by mutableStateOf<Result<SteinEdge>?>(null)
+internal class SteinVisit(val node: SteinNode, val initial: Boolean = false, val offset: Long = 0L,
+                          restored: SteinEdge? = null) {
+    var result by mutableStateOf(restored?.let { Result.success(it) })
         private set
     var attempt by mutableIntStateOf(0)
         private set
@@ -70,6 +74,7 @@ internal class SteinVisit(val node: SteinNode, val initial: Boolean = false) {
     }
 
     suspend fun load(api: Bili, bvid: String) = withContext(Dispatchers.Main.immediate) {
+        if (result != null) return@withContext
         result = try {
             Result.success(api.guest { readEdge(bvid, node) })
         } catch (e: CancellationException) {
@@ -80,10 +85,51 @@ internal class SteinVisit(val node: SteinNode, val initial: Boolean = false) {
     }
 }
 
-internal class SteinPath(private val root: SteinNode) {
+internal class SteinPath(private val root: SteinNode, private val persist: (String?) -> Unit = {}) {
     private val trail = ArrayDeque<SteinNode>()
     var current by mutableStateOf(SteinVisit(root, initial = true))
         private set
+
+    fun checkpoint(visit: SteinVisit, offset: Long) {
+        if (visit !== current || visit.node.edgeId == null) return
+        val nodes = (trail + visit.node).joinToString(",") { "${it.cid}:${it.edgeId ?: 0}" }
+        persist("${root.cid}|${visit.node.version}|${offset.coerceIn(0, MAX_POSITION)}|$nodes")
+    }
+
+    // Store only numeric IDs and an offset. Recheck the current graph and edge before
+    // loading any branch media. A graph edit invalidates the saved trail.
+    suspend fun restore(api: Bili, id: String, raw: String) {
+        try {
+            require(raw.length <= 6000)
+            val fields = raw.split('|')
+            require(fields.size == 4 && fields[0].toLong() == root.cid)
+            val version = requireNotNull(fields[1].positiveId())
+            val offset = fields[2].toLong().also { require(it in 0..MAX_POSITION) }
+            val nodes = fields[3].split(',').mapIndexed { i, pair ->
+                val cid = requireNotNull(pair.substringBefore(':').positiveId())
+                val edge = pair.substringAfter(':', "").toLong()
+                require(edge > 0 || (edge == 0L && i == 0 && cid == root.cid))
+                SteinNode(cid, edge.takeIf { it > 0 }, version)
+            }
+            require(nodes.size in 2..129)
+            val result = api.guest {
+                val graph = api("/x/player/wbi/v2", "bvid" to id, "cid" to root.cid)
+                    .obj("data").obj("interaction").str("graph_version").positiveId()
+                if (graph != version) return@guest null
+                readEdge(id, nodes.last())
+            }
+            if (result == null) {
+                persist(null)
+                return
+            }
+            trail.addAll(nodes.dropLast(1))
+            current = SteinVisit(nodes.last(), offset = offset, restored = result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A temporary graph read failure must not authorize the saved CID.
+        }
+    }
 
     fun select(from: SteinVisit, choice: SteinChoice) {
         if (current !== from) return
@@ -92,16 +138,36 @@ internal class SteinPath(private val root: SteinNode) {
         if (trail.size == 128) trail.removeFirst()
         trail.addLast(from.node.copy(version = edge.version))
         current = SteinVisit(SteinNode(choice.cid, choice.id, edge.version))
+        checkpoint(current, 0)
     }
 
     fun previous() {
         current = SteinVisit(trail.removeLastOrNull() ?: root)
+        if (current.node.edgeId == null) persist(null) else checkpoint(current, 0)
     }
 
     fun restart() {
+        persist(null)
         trail.clear()
         current = SteinVisit(root)
     }
+}
+
+internal suspend fun PiliApp.storyPath(detail: Detail, index: Int, route: String, owner: Active?): SteinPath {
+    val mid = owner?.profile?.mid ?: 0L
+    val id = detail.video.id
+    val key = if (detail.parts.size == 1) id else "$id#$index"
+    fun active() = prefs.getBoolean("resume", true) && !prefs.getBoolean("private", false) &&
+        (if (owner == null) accounts.state.value is Identity.Guest
+         else (accounts.state.value as? Identity.Signed)?.account === owner)
+    val path = SteinPath(SteinNode(detail.parts[index].cid)) { encoded ->
+        if (active()) writes.launch { if (active()) library.saveInteractive(mid, key, encoded) }
+    }
+    if (active() && '@' !in route && route.option("seek") == null) {
+        val encoded = writes.async { library.interactive(mid, key) }.await()
+        if (encoded != null && active()) path.restore(api, id, encoded)
+    }
+    return path
 }
 
 @Composable

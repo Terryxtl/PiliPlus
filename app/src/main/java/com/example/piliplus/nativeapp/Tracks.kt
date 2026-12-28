@@ -32,6 +32,7 @@ data class Representation(val id: Int, val url: String, val bandwidth: Int, val 
         30216 -> "64K"
         30232 -> "132K"
         30280 -> "192K"
+        30251 -> "Hi-Res无损"
         else -> if (bandwidth > 0) (bandwidth / 1000).toString() + " kbps" else "默认"
     }
 }

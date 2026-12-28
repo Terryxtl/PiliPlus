@@ -32,13 +32,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 // 主页 comes first as upstream; the original tabs follow in their order, then the G5 tabs (the chip row scrolls).
-private val SpaceTabs = listOf("主页", "投稿", "动态", "合集", "收藏", "资料", "专栏", "图文", "追番", "投币", "点赞")
+private val SpaceTabs = memberTabs
 
 private const val TAB_VIDEOS = 1
 private const val TAB_FOLDERS = 4
@@ -61,7 +60,7 @@ fun Member(mid: String, open: Open, back: () -> Unit) {
     val layout = rememberWindowLayout()
     val active = signedIn()
     val own = uid == active?.profile?.mid
-    var tab by rememberSaveable(mid) { mutableIntStateOf(0) }
+    var tab by rememberSaveable(mid) { mutableIntStateOf(AppSettings.member.read(app.prefs)) }
     var searching by rememberSaveable(mid) { mutableStateOf(false) }
     var folder by rememberSaveable(mid) { mutableLongStateOf(0) }
     var folderName by rememberSaveable(mid) { mutableStateOf("") }
@@ -157,7 +156,7 @@ private fun SpaceHeader(mid: String, card: SpaceCard?, wide: Boolean, open: Open
         val size = if (wide) 72.dp else 56.dp
         Box(Modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center) {
-            if (card.face.isNotEmpty()) AsyncImage(card.face, "头像", Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            if (card.face.isNotEmpty()) ContentImage(card.face, "头像", Modifier.matchParentSize(), contentScale = ContentScale.Crop)
             else Icon(Icons.Default.Person, null, tint = muted)
         }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
@@ -677,7 +676,7 @@ private fun CoverLine(title: String, image: String, info: String, pick: () -> Un
         leadingContent = {
             Box(Modifier.size(106.dp, 66.dp).clip(RoundedCornerShape(9.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center) {
-                if (image.isNotEmpty()) AsyncImage(image, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                if (image.isNotEmpty()) ContentImage(image, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
                 else Icon(Icons.Default.Star, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         })

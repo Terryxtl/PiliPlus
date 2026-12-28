@@ -1,38 +1,48 @@
-# 离线缓存与本机播放列表
+# 离线缓存和播放列表
 
-以 Terryxtl/PiliPlus native-android 的 fab79e7a5354033fd084c132d2102c0c34b7762c 为起点，对照 bggRGjQaUbCoE/PiliPlus 的 cc14046fe1af6a1722e3929fa44e835d1a82ef5e。主要参考 lib/pages/video/download_panel、lib/pages/download、lib/services/download、lib/pages/video/medialist、lib/pages/video/introduction/ugc/controller.dart 和 lib/plugin/pl_player/models/play_repeat.dart。
+本轮从 Terryxtl/PiliPlus native-android 的 bd43f99a41093ff3f556df961394cd7ddaabe96e 开发。固定上游为 bggRGjQaUbCoE/PiliPlus 的 cc14046fe1af6a1722e3929fa44e835d1a82ef5e。对照 lib/pages/video/download_panel、lib/pages/download、lib/services/download、lib/pages/video/medialist、lib/http/api.dart、lib/http/search.dart 和 lib/models/common/video/audio_quality.dart。
 
-## 从应用进入
+## 从应用操作
 
-- 在投稿简介点“缓存”。可选单文件 MP4、分开的 DASH 视频与音频、仅音频。选择画质、音质、是否缓存字幕以及分 P。已添加的分 P 不会重复入队。切换质量需先删除已有任务。
-- 在“我的 → 离线缓存”按视频、分 P 或 BV 号筛选。正在缓存页支持全部暂停、全部继续、多选、反选、清除断点重新缓存和确认删除。默认只用 Wi-Fi。进程退出后要再次打开应用才会继续。
-- 在已缓存页播放单项或播放全部。在离线播放列表里倒序或切集。点“离线字幕”选择已保存的字幕。分享只传公开视频页面链接。播放控制栏末尾的“切换在线”和“切换离线”按当前分 P 和进度打开目标播放器。离线播放不会请求在线视频、上传进度或写入在线分享链接以外的媒体地址。
-- 在投稿简介右滑操作栏加入本机播放列表，或在本机“我的收藏”“稍后再看”选择“播放全部”。列表支持选择、倒序、移除非当前项、分享和继续播放。列表按账号区分，手动添加会保存，关闭恢复或开启无痕时不记录或读取上次所在分 P。播放位置继续沿用原有游客、本机缓存和已登录用户各自的逻辑。
-- 播放模式包含播完暂停、顺序播放、单个循环、列表循环和自动连播。先走分 P，再走当前播放列表或合集。自动连播会在列表末尾尝试相关视频。离线播放仅提供前四项。
+- 在投稿简介点“缓存”，选择 MP4、DASH 或仅音频、画质、音轨、字幕、弹幕和分 P。DASH 可以指定 AVC、HEVC、AV1。音轨可选普通 AAC、杜比 30250/30255 或无损 30251。高级格式还需要设备解码支持。服务未提供指定格式时明确失败。更换格式需先删除同一分集的现有任务。
+- 在“番剧 → 剧集详情 → 缓存剧集”或“我的 → 在线收藏 → 课堂 → 缓存课程”重新查询离线许可。只有授权目录里的分集可加入队列。当前分集不符合条件时，不预选其他分集。课程在线链接沿用官方网页。
+- “我的 → 离线缓存 → 正在缓存”支持单项和多选、反选、全部暂停、继续、重试、清除断点和删除。默认只用 Wi-Fi。Android 13 及以上可在列表底部按需申请进度通知权限。传输由应用内单个串行工作器执行，Android dataSync 前台服务显示通知，支持批量暂停、继续、重试失败项和点按打开队列。通知权限被拒时仍能在页面操作。系统不允许启动后台服务时回到前台继续。任务用完系统时间配额后暂停。服务重建时恢复本账号队列，用户强制停止或系统没有重启服务时要重新打开应用。
+- 断网或切换网络时中止当前请求。重试或恢复都再次核对授权。连接失败、超时、DNS 故障和 HTTP 500/502/503/504 最多自动重试三次，间隔 5/10/20 秒。授权拒绝、存储、响应和格式问题需要人工处理。没有强 ETag 或服务器不支持 Range 时从头获取对应轨道。
+- 在“已缓存”按标题、分集或 BV 搜索，点单项播放或“播放全部”。播放列表可倒序和切集。字幕和弹幕使用本地数据。分段 MP4 在同一条时间线上播放。已缓存的投稿可按进度切换在线和离线，番剧可从缓存切换到原剧集。分享只传公开视频页链接。
+- 在“我的 → 在线稍后再看”或“我的 → 在线收藏 → 视频 → 收藏夹”点“同步播放列表”。按已提交搜索、当前排序、标签或搜索范围逐页读取，去重并跳过非投稿。仅在用户确认后替换当前账号的本机播放列表，可直接开始播放。取消、失败或换号不会写入半份列表。重复分页或超过 500 页时停止。重新同步需再次手动选择，未向云端写入。
+- 在投稿简介加入本机播放列表，也可从本机收藏与稍后再看选择“播放全部”。列表支持倒序、移除非当前项、分享和继续播放。关闭恢复或开启无痕时不读取或写入上次所在分 P。播放模式包括播完暂停、顺序播放、单个循环、列表循环和自动连播。离线只提供前四项。
 
-## 下载边界
+## 授权和存储
 
-每次开始和恢复都以游客身份复查稿件、分 P 和明确的下载授权。仅允许 HTTPS 白名单上的单文件 MP4 或普通 AVC/AAC 分轨。未声明长度的 DASH 轨道要求 HEAD 能复核长度。校验强 ETag、来源路径、长度、Range 响应和容器内样本，拒绝受限、加密、付费、预览、需要登录或服务风控拒绝的内容。缓存索引只保存任务、轨道长度和进度等元数据。字幕只保存解析后的公开时间轴，最多 8 轨，合计不超过 4 MB。没有公开字幕时仍可播放媒体。清空导入和删除离线任务保持独立。
+- 游客沿用原 offline 目录。登录后的索引、断点、媒体和进度在本账号的 offline-MID 目录中，云端同步使用已有的 video-playlist-MID。换号停止旧请求。注销不会删除已保存的文件，需回到原账号管理。登录状态无法恢复时不会将账号内容移交游客。
+- 投稿要求 rights.download 明确为 1，剧集要求季级明确的观看和下载授权及对应的可用分集，课程还要求分集明确的下载许可。付费、试看、会员限制、地区限制、加密和 DRM 标记会阻断传输。授权接口缺字段时不推断许可。真实生产接口若未返回上述字段，页面可能不提供任何可缓存分集。
+- 会话只用于当前账号的第一方授权和元数据请求，不发给媒体 CDN 或字幕地址。下载传输绑定同一网络，拒绝重定向，只接受 HTTPS 的 bilivideo.com 子域。索引不保存凭据和签名地址。
+- MP4 最多 256 段，分段逐一检查顺序、大小和时长。DASH 没有声明长度时用 HEAD 复核。强 ETag、来源路径和长度共同约束续传。Media3 检查每段容器、轨道、样本和加密状态，分轨还核对实际 MIME。无效文件不会标记完成。
+- 字幕最多 8 轨、总计 4 MB，弹幕按六分钟请求，最多 240 段、4 万条、6 MB。只保留解析后的数据。缺 BV 号的分集无法请求字幕。服务关闭弹幕时不尝试其他来源。
 
-## 独立复现
+## 专项复现
 
-用 JDK 21、Android SDK 35、Gradle 8.11.1 和 Robolectric 4.14.1。已有依赖缓存可加 --offline。Robolectric 预置包可用 JAVA_TOOL_OPTIONS 中的 -Drobolectric.dependency.dir 指向包含 android-all-instrumented-15-robolectric-12650502-i7.jar 的目录。
+JDK 21、SDK 35、Gradle 8.11.1、Robolectric 4.14.1。单个工作器串行执行，依赖预置时可加 --offline。共享环境统一使用构建锁。
 
 ```sh
-gradle --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process :app:testDebugUnitTest \
-  --tests '*OfflineTest' --tests '*OfflineEntryTest' --tests '*VideoPlaylistTest' \
-  --tests '*PlayerEntryTest' --tests '*SteinEntryTest'
+flock /tmp/piliplus-gradle-build.lock gradle --max-workers=1 --no-parallel \
+  -Pkotlin.compiler.execution.strategy=in-process :app:testDebugUnitTest \
+  --tests '*OfflineTest' --tests '*OfflineEntryTest' --tests '*OfflineWaveTest' \
+  --tests '*OfflineWaveEntryTest' --tests '*VideoPlaylistTest' --tests '*SeasonEntryTest' --tests '*ManageUiTest'
 ```
 
-全部下载请求由合成接口拦截，播放器使用 Media3 测试构建器和仓库的合成素材，Compose 测试从 MainActivity 真实界面进入。可用以下命令从现有合成视频重建本次分片样本。
+所有账号、接口和 CDN 流量均用合成测试替身。四个新增短样本为纯色视频和静音音轨，可在 app/src/test/resources/player 下生成。
 
 ```sh
-cd app/src/test/resources/player
-ffmpeg -v error -i 16.mp4 -c copy -movflags +dash+global_sidx offline-frag.mp4
+ffmpeg -v error -f lavfi -i color=blue:s=64x64:r=2 -t 1 -threads 1 -c:v libx265 -x265-params 'pools=none:frame-threads=1:log-level=error' -tag:v hvc1 verify-hevc.mp4
+ffmpeg -v error -f lavfi -i color=green:s=64x64:r=2 -t 1 -threads 1 -c:v libaom-av1 -cpu-used 8 verify-av1.mp4
+for codec in flac eac3; do
+  ffmpeg -v error -f lavfi -i 'anullsrc=r=48000:cl=stereo' -t 0.2 -threads 1 -c:a "$codec" -strict -2 "verify-$codec.mp4"
+done
 ```
 
 ## 集成与待验
 
-从基线导入 offline.bundle 的 native-offline 分支，按 commits.txt 顺序在集成分支 cherry-pick。offline.mbox 是同一批提交的另一种导入方式，二者择一。Player.kt 中需保留播放核心分支的新控件、进度与会话逻辑，并合并本模块的模式、前后集、字幕、切源和列表按钮。MainActivity.kt 的 cache 路由使用 CachePlayer，content 路由仍走 LocalPlayer。Personal.kt 只为本机收藏与稍后再看提供 ShelfPlaylist。未变更工作流、签名、ABI 或外部依赖。
+在指定基线从 offline.bundle 导入 offline-wave2，按 commits.txt 顺序 cherry-pick，或使用同源 offline.mbox。共享接线提交只涉及 LaterManage.kt、FavManage.kt、FavExtras.kt、Season.kt、Player.kt、MainActivity.kt 和 AndroidManifest.xml。保留其他模块修改。合并时检查 MainActivity 的账号分区、通知路由、watchDownloads 和 offline getter，播放器的 cachedDm、离线进度归属以及剧集面板的 open 参数。保持服务不导出并声明 dataSync 权限。没有新增依赖、ABI、签名或工作流变更。
 
-本次没有模拟服务端授权成功以访问生产资源。真实账号、生产 API/CDN、后台系统回收、设备解码、双 ARM 真机均待验证。未覆盖付费和 DRM、番剧课程下载、HEVC/AV1、高阶音轨、弹幕和分段下载、跨应用缓存导入导出、后台常驻服务、云端播放列表分页同步或完整手势视觉对齐。保留单个串行下载器。真实服务没有明确下载许可或不支持长度校验时，任务会拒绝或报错。
+仍待验证生产授权字段和可用性、真实账号、Android 系统回收与超时、厂商后台策略、双 ARM 真机播放及高级轨道硬件解码。未实现付费、加密和 DRM 离线许可，未做云端反向写入、跨应用导入导出、开机自动恢复、所有手势和视觉细节对齐。课程入口限收藏中的课堂。集成者需执行标准干净构建及集成回归。

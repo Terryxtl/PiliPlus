@@ -4,6 +4,8 @@
     <!-- Background audio playback (audio:<id> pages) and the multicast lock for DLNA discovery. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
     <application android:name=".PiliApp" android:label="${appLabel}" android:allowBackup="false"
         android:usesCleartextTraffic="false" android:icon="@mipmap/ic_launcher"
@@ -64,6 +66,7 @@
                 <data android:host="comment"/>
             </intent-filter>
         </activity>
+        <service android:name=".OfflineService" android:exported="false" android:foregroundServiceType="dataSync"/>
         <service android:name=".AudioPlaybackService" android:exported="true"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>

@@ -38,7 +38,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -105,7 +104,7 @@ internal fun DynamicPage(route: String, open: Open, back: () -> Unit) {
 // Signed in, the detail is read with the account so the 点赞 state is right; a failure falls back to the guest read.
 private suspend fun loadDynamic(app: PiliApp, active: Active?, id: String): DynamicPost {
     if (active != null) try {
-        return withContext(Dispatchers.IO) { app.accounts.scoped(active) { dynamicDetail(it, id) } }
+        return app.socialRead(active) { dynamicDetail(it, id) }
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
@@ -192,7 +191,7 @@ private fun DynamicBody(post: DynamicPost, open: Open, modifier: Modifier = Modi
 @Composable
 private fun DynamicAvatar(face: String, size: Dp) {
     val shape = Modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
-    if (face.isNotEmpty()) AsyncImage(face, null, shape, contentScale = ContentScale.Crop) else Box(shape)
+    if (face.isNotEmpty()) ContentImage(face, null, shape, contentScale = ContentScale.Crop) else Box(shape)
 }
 
 @Composable
@@ -265,7 +264,7 @@ private fun DynamicPictureGrid(pictures: List<DynamicPicture>, nested: Boolean, 
         // Very tall or wide pictures are cropped here; the viewer shows them whole.
         val ratio = if (picture.width > 0 && picture.height > 0)
             (picture.width.toFloat() / picture.height).coerceIn(.6f, 2.4f) else 1.5f
-        AsyncImage(picture.url, "动态图片", bound.fillMaxWidth().aspectRatio(ratio).clip(shape).background(background)
+        ContentImage(picture.url, "动态图片", bound.fillMaxWidth().aspectRatio(ratio).clip(shape).background(background)
             .clickable { view(0) }, contentScale = ContentScale.Crop)
         return
     }
@@ -275,7 +274,7 @@ private fun DynamicPictureGrid(pictures: List<DynamicPicture>, nested: Boolean, 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 chunk.forEachIndexed { column, picture ->
                     val index = row * columns + column
-                    AsyncImage(picture.url, "动态图片 ${index + 1}", Modifier.weight(1f).aspectRatio(1f).clip(shape)
+                    ContentImage(picture.url, "动态图片 ${index + 1}", Modifier.weight(1f).aspectRatio(1f).clip(shape)
                         .background(background).clickable { view(index) }, contentScale = ContentScale.Crop)
                 }
                 repeat(columns - chunk.size) { Spacer(Modifier.weight(1f)) }
@@ -290,8 +289,8 @@ private fun DynamicPictureViewer(pictures: List<DynamicPicture>, start: Int, dis
         val pager = rememberPagerState(initialPage = start.coerceIn(0, pictures.lastIndex.coerceAtLeast(0))) { pictures.size }
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
-                AsyncImage(pictures[page].url, "动态图片 ${page + 1}", Modifier.fillMaxSize().clickable(onClick = dismiss),
-                    contentScale = ContentScale.Fit)
+                ContentImage(pictures[page].url, "动态图片 ${page + 1}", Modifier.fillMaxSize().clickable(onClick = dismiss),
+                    contentScale = ContentScale.Fit, preview = true)
             }
             Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -308,7 +307,7 @@ private fun DynamicTargetCard(target: DynamicTarget, open: Open) {
     Surface(onClick = { if (target.route.isNotEmpty()) open(target.route) }, modifier = Modifier.fillMaxWidth(),
         enabled = target.route.isNotEmpty(), shape = RoundedCornerShape(10.dp), color = colors.surfaceContainer) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (target.cover.isNotEmpty()) AsyncImage(target.cover, null,
+            if (target.cover.isNotEmpty()) ContentImage(target.cover, null,
                 Modifier.size(112.dp, 70.dp).clip(RoundedCornerShape(6.dp)).background(colors.surfaceVariant),
                 contentScale = ContentScale.Crop)
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
@@ -526,7 +525,7 @@ internal fun DynamicTimeline(active: Active, type: String, refresh: Int, open: O
     ) { offset ->
         // Read per page so a 临时屏蔽 applies on the reload it triggers.
         val rules = DynamicFilterRules.read(app.prefs)
-        app.accounts.scoped(active) { dynamicTimeline(it, type, offset) { item -> rules.blocks(item) } }
+        app.socialRead(active) { dynamicTimeline(it, type, offset) { item -> rules.blocks(item) } }
     }
 }
 

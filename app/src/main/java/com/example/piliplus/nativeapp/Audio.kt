@@ -17,7 +17,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -179,14 +178,7 @@ fun AudioPage(route: String, open: Open, back: () -> Unit) {
     var playing by remember { mutableStateOf<AudioSong?>(null) }
     Column(Modifier.fillMaxSize()) {
         Heading("音频", back) {
-            val song = playing
-            if (song != null) IconButton({
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, "${song.title} UP主: ${song.author} - ${song.shareUrl}")
-                }
-                app.startActivity(Intent.createChooser(send, "分享音频").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }) { Icon(Icons.Default.Share, "分享音频") }
+            playing?.let { AudioShare(it, open) }
         }
         if (id == null) Text("无效的音频链接", Modifier.padding(16.dp))
         else Load(id, { app.api.guest { audioSong(id) } }) { song ->
@@ -378,7 +370,9 @@ private fun AudioScreen(start: AudioSong, open: Open, onCurrent: (AudioSong) -> 
             player.setPlaybackSpeed(it)
         }, previous = if (queue.index > 0) ({ queue.select(queue.index - 1) }) else null,
             next = audioNext(queue.index, queue.items.size, mode, manual = true)?.let { target -> { queue.select(target) } })
-        AudioTools(queue, current, sleepMinutes, { sleepDialog = true }, open)
+        AudioTools(queue, current, sleepMinutes, { sleepDialog = true }, open) {
+            AudioPlayerInfo(player, position, total, current)
+        }
     }
     if (sleepDialog) SleepTimerDialog(sleepMinutes, sleepWait, sleepAction, { startSleep(it) }, { sleepWait = it },
         { sleepAction = it }) { sleepDialog = false }
@@ -514,8 +508,9 @@ private fun AudioControls(
 
 /** 排序, 定时关闭 and 收藏 under the transport controls. */
 @Composable
-private fun AudioTools(queue: AudioQueue, song: AudioSong, sleepMinutes: Int, sleep: () -> Unit, open: Open) {
+private fun AudioTools(queue: AudioQueue, song: AudioSong, sleepMinutes: Int, sleep: () -> Unit, open: Open, info: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+        info()
         var orders by remember { mutableStateOf(false) }
         Box {
             TextButton({ orders = true }) { Text("排序 · ${queue.order.label}") }

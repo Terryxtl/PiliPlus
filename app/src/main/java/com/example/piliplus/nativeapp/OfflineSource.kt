@@ -12,21 +12,31 @@ import java.util.concurrent.TimeUnit
 import okio.ByteString.Companion.encodeUtf8
 
 internal class OfflineError(message: String) : IOException(message)
-internal data class OfflineSource(val url: HttpUrl, val size: Long, val audio: Boolean = false)
+internal data class OfflineSource(val url: HttpUrl, val size: Long, val audio: Boolean = false,
+    val duration: Long = 0, val mime: String? = null)
 
 // A successful playback request alone is never permission to save the media.
-internal fun JSONObject.clearForOffline(): Boolean {
-    try { requirePublic() } catch (_: IOException) { return false }
+internal fun JSONObject.clearForOffline(): Boolean = clearForOffline(false)
+
+internal fun JSONObject.clearForOffline(course: Boolean): Boolean {
+    if (!course && listOf("is_course", "is_pugv").any {
+            has(it) && opt(it) !in listOf(0, false, "0", "false")
+        }) return false
+    if (!canWatch() || has("can_watch") && opt("can_watch") !in listOf(1, true)) return false
+    if (listOf("rights", "user_status").any { has(it) && !isNull(it) &&
+            optJSONObject(it)?.clearForOffline(course) != true }) return false
     return listOf("drm_type", "drm_tech_type", "is_drm", "is_preview", "is_ugc_pay_preview",
         "pay", "ugc_pay", "is_upower_exclusive", "need_vip", "need_login", "is_pay", "only_vip",
         "no_download", "no_cache", "is_locked", "is_chargeable_season", "is_stein_gate",
         "bp", "movie", "pay_free_watch", "area_limit", "ugc_pay_preview", "is_paid",
-        "is_course", "is_vip", "need_pay", "forbid_download", "drm_tech", "is_pugv").all {
+        "is_vip", "need_pay", "forbid_download", "drm_tech", "is_trial", "trial", "is_hidden",
+        "is_preview_only", "is_login_required", "is_area_limit", "vip_only", "is_vip_only", "ban_area_show",
+        "is_payed", "is_paid_content", "is_chargeable", "is_drm_video", "is_encrypted_video").all {
         !has(it) || opt(it) in listOf(0, false, "0", "false")
-    } && listOf("allow_download", "download", "allow_cache").all {
+    } && listOf("allow_download", "new_allow_download", "download", "allow_cache").all {
         !has(it) || opt(it) in listOf(1, true)
     } && listOf("drm", "drm_info", "drmInfo", "contentProtection", "content_protection",
-        "ContentProtection", "pssh", "kid", "license_url").none { has(it) } &&
+        "ContentProtection", "pssh", "kid", "license_url", "widevine", "drmKey", "key_id", "encryption").none { has(it) } &&
         listOf("isDrm", "encrypted", "is_encrypted", "isEncrypted").all {
             !has(it) || opt(it) in listOf(0, false, "0", "false")
         }
@@ -63,7 +73,7 @@ internal fun ConnectivityManager.allowedNetwork(wifiOnly: Boolean): Network? {
 }
 
 // Each attempt owns its client. Bind metadata, DNS and media to the same network.
-// No account cookies, redirects, fallback CDN or saved playback URLs.
+// Media and subtitle requests never carry account cookies or follow redirects.
 internal fun offlineClient(network: Network) = OkHttpClient.Builder()
     .socketFactory(network.socketFactory)
     .dns(object : Dns {
@@ -75,6 +85,7 @@ internal fun offlineClient(network: Network) = OkHttpClient.Builder()
 internal class OfflineTransfer(
     private val client: OkHttpClient,
     private val free: () -> Long,
+    private val session: Session? = null,
     private val allowed: () -> Boolean
 ) {
     @Volatile private var stopped = false
@@ -103,7 +114,12 @@ internal class OfflineTransfer(
 
     private val api = Bili { url ->
         checkNetwork()
-        execute(request(url).build()).use {
+        val builder = request(url)
+        val target = builder.build().url
+        // Send the current account only to the first-party metadata endpoints.
+        if (session != null && target.isHttps && target.port == 443 && target.host == "api.bilibili.com" &&
+            target.encodedPath in metadataPaths) builder.header("Cookie", session.cookie())
+        execute(builder.build()).use {
             if (it.code != 200) throw OfflineError("服务返回 HTTP ${it.code}")
             val source = it.body?.source() ?: throw OfflineError("服务未返回信息")
             if (source.request(4_000_001)) throw OfflineError("服务返回信息过大")
@@ -128,29 +144,34 @@ internal class OfflineTransfer(
     }
 
     fun download(task: OfflineItem, dir: File, progress: (Long, Long) -> Unit): OfflineFiles {
-        val sources = api.offlineTracks(task).map(::measured)
+        val plan = api.offlinePlan(task)
+        val sources = plan.sources.map(::measured)
         val total = sources.sumOf { it.size }
         dir.resolve("total").writeText(total.toString())
         var completed = 0L
-        for (source in sources) {
-            val file = dir.resolve(if (source.audio) "audio.m4a" else "media.mp4")
-            val validator = dir.resolve(if (source.audio) "audio.etag" else "etag")
+        for ((index, source) in sources.withIndex()) {
+            val file = dir.resolve(if (source.audio) "audio.m4a" else mediaName(index))
+            val validator = dir.resolve(if (source.audio) "audio.etag" else if (index == 0) "etag" else "etag-$index")
             fetch(source, file, validator) { bytes -> progress(completed + bytes, total) }
             completed += source.size
             progress(completed, total)
         }
         val captions = if (task.options.subtitles) api.offlineCaptions(task) else ByteArray(0)
-        if (captions.isNotEmpty()) {
+        val dm = if (task.options.danmaku) api.offlineDanmaku(task.cid, plan.duration) else ByteArray(0)
+        for ((name, bytes) in listOf("captions.json" to captions, "danmaku.json" to dm)) {
+            if (bytes.isEmpty()) continue
             checkNetwork()
-            checkSpace(captions.size.toLong())
-            dir.resolve("captions.json").outputStream().use {
-                it.write(captions)
+            checkSpace(bytes.size.toLong())
+            dir.resolve(name).outputStream().use {
+                it.write(bytes)
                 it.fd.sync()
             }
         }
         checkNetwork()
         return OfflineFiles(sources.filterNot { it.audio }.sumOf { it.size },
-            sources.filter { it.audio }.sumOf { it.size }, captions.size.toLong())
+            sources.filter { it.audio }.sumOf { it.size }, captions.size.toLong(), dm.size.toLong(),
+            if (sources.size > 1 && sources.none { it.audio }) sources.map { OfflineSegment(it.size, it.duration) }
+            else emptyList())
     }
 
     private fun fetch(source: OfflineSource, file: File, validator: File, progress: (Long) -> Unit) {
@@ -167,7 +188,7 @@ internal class OfflineTransfer(
             execute(probe).use {
                 if (it.code != 200) throw OfflineError("服务返回 HTTP ${it.code}，无法复核媒体")
                 if (it.header("ETag") == tag && it.header("Content-Length")?.toLongOrNull() == total) {
-                    verify(file, source.audio)
+                    verify(file, source)
                     return
                 }
             }
@@ -225,12 +246,12 @@ internal class OfflineTransfer(
             }
             if (bytes != total || file.length() != total) throw OfflineError("媒体不完整，请重试")
         }
-        verify(file, source.audio)
+        verify(file, source)
     }
 
-    private fun verify(file: File, audio: Boolean) {
+    private fun verify(file: File, source: OfflineSource) {
         try {
-            verifyOfflineMedia(file, audio) { stopped }
+            verifyOfflineMedia(file, source.audio, source.mime) { stopped }
         } catch (e: OfflineError) {
             if (!stopped && !file.delete()) throw OfflineError("无法清理无效媒体，请删除任务")
             throw e
@@ -238,6 +259,8 @@ internal class OfflineTransfer(
     }
 
     companion object {
+        private val metadataPaths = OfflineKind.entries.flatMap { listOf(it.view, it.play) }.toSet() +
+            setOf("/x/web-interface/wbi/view", "/x/player/wbi/playurl", "/x/player/wbi/v2")
         private val STRONG_ETAG = Regex("\"[a-zA-Z0-9._:-]{1,128}\"")
     }
 }

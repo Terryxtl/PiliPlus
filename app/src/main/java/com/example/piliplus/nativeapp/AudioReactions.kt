@@ -1,6 +1,8 @@
 package com.example.piliplus.nativeapp
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -15,7 +17,11 @@ private fun AudioSong.playItem(): ByteArray {
     return ImProto().number(1, 3).number(3, id).packed(4, id).bytes()
 }
 
-internal data class AudioReaction(val liked: Boolean, val coins: Int, val favorite: Boolean, val maximum: Int)
+internal data class AudioReaction(val liked: Boolean, val coins: Int, val favorite: Boolean, val maximum: Int,
+                                  val meta: ListenerMetadata? = null)
+
+internal data class ListenerMetadata(val title: String, val author: String, val intro: String, val category: String,
+                                     val likes: Long, val coins: Long, val favorites: Long, val shares: Long)
 internal enum class AudioIntent(val title: String) {
     LIKE("点赞"), UNLIKE("取消点赞"), COIN("投币"), TRIPLE("一键三连")
 }
@@ -29,9 +35,15 @@ internal fun AccountApi.audioReaction(session: Session, song: AudioSong): AudioR
         val item = detail.all(1).singleOrNull()?.let(::ImFields) ?: continue
         if (item.number(1) != 3L || item.number(3) != song.id) continue
         val stat = detail.all(5).singleOrNull()?.let(::ImFields) ?: continue
-        val maximum = if (detail.all(2).singleOrNull()?.let(::ImFields)?.number(10) == 2L) 1 else 2
+        val arc = detail.all(2).singleOrNull()?.let(::ImFields)
+        val author = detail.all(4).singleOrNull()?.let(::ImFields)
+        if (arc != null && arc.number(1) !in listOf(0L, song.id)) continue
+        if (author != null && author.number(1) !in listOf(0L, song.uid)) continue
+        val maximum = if (arc?.number(10) == 2L) 1 else 2
+        val meta = arc?.let { ListenerMetadata(it.string(2), author?.string(2).orEmpty(), it.string(4),
+            it.string(7), stat.number(1), stat.number(2), stat.number(3), stat.number(5)) }
         return AudioReaction(stat.number(7) == 1L, if (stat.number(8) == 1L) maximum else 0,
-            stat.number(9) == 1L, maximum)
+            stat.number(9) == 1L, maximum, meta)
     }
     throw AccountFailure("未读取到当前音频的互动状态")
 }
@@ -95,6 +107,18 @@ internal fun AudioReactions(song: AudioSong, open: Open) {
             }
             TextButton({ dialog = AudioIntent.TRIPLE }, enabled = ready && !full) { Text("一键三连") }
             AudioFavButton(song, open, current?.favorite == true)
+        }
+        current?.meta?.let { info ->
+            var details by remember { mutableStateOf(false) }
+            TextButton({ details = true }) { Text("在线详情 · ${info.category.ifBlank { "音频" }}") }
+            if (details) AlertDialog({ details = false }, title = { Text(info.title.ifBlank { song.title }) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(info.author.ifBlank { song.author })
+                        Text("${info.likes} 赞 · ${info.coins} 硬币 · ${info.favorites} 收藏 · ${info.shares} 分享")
+                        Text(info.intro.ifBlank { song.intro })
+                    }
+                }, confirmButton = { TextButton({ details = false }) { Text("关闭") } })
         }
         error?.let { reason ->
             TextButton({ attempt++ }) { Text("$reason · 重试") }

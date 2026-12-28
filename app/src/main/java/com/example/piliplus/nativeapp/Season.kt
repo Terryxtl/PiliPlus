@@ -2,7 +2,6 @@ package com.example.piliplus.nativeapp
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
-import kotlinx.coroutines.async
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -11,7 +10,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 
 @Composable
 internal fun SeasonPage(route: String, open: Open, back: () -> Unit) {
@@ -37,19 +35,14 @@ internal fun SeasonPage(route: String, open: Open, back: () -> Unit) {
         Box(Modifier.padding(horizontal = if (immersive) 0.dp else 14.dp)) {
             Load(Triple(refresh, route, owner), {
                 val season = app.api.guest { season(route.substringBefore('?')) }
-                val ids = season.chapters.flatMap { it.episodes }.associateBy { "ep:${it.id}" }
-                val initial = if (route.startsWith("ep:")) ids[route.substringBefore('?')]?.id
-                else if (owner == null && app.prefs.getBoolean("resume", true) && !app.prefs.getBoolean("private", false))
-                    app.writes.async {
-                        app.library.list(Shelf.HISTORY).firstNotNullOfOrNull { ids[it.id]?.id }
-                    }.await()
-                else null
-                season to initial
+                season to app.seasonStart(route, season, owner)
             }) { (season, initial) ->
                 val episodes = remember {
                     movableContentOf { current: Season, expanded: Boolean, small: Boolean ->
                         if (current.chapters.isEmpty()) Failure("暂无分集") { refresh++ }
-                        else EpisodePanel(current, route, initial, owner, expanded, small) { full = !full }
+                        else key(owner?.profile?.mid ?: 0L) {
+                            EpisodePanel(current, route, initial, owner, expanded, small, open) { full = !full }
+                        }
                     }
                 }
                 val spacing = Arrangement.spacedBy(8.dp)
@@ -82,7 +75,7 @@ internal fun SeasonPage(route: String, open: Open, back: () -> Unit) {
 private fun SeasonOverview(season: Season, open: Open) {
     val entry = season.entry
     Row {
-        if (entry.image.isNotEmpty()) AsyncImage(entry.image, null,
+        if (entry.image.isNotEmpty()) ContentImage(entry.image, null,
             Modifier.size(92.dp, 126.dp).padding(end = 10.dp))
         Column {
             Text(entry.title, style = MaterialTheme.typography.titleLarge)
@@ -111,7 +104,7 @@ private fun SeasonSummary(season: Season) {
 
 @Composable
 private fun EpisodePanel(season: Season, route: String, restored: Long?, owner: Active?,
-                         full: Boolean, pip: Boolean, fullscreen: () -> Unit) {
+                         full: Boolean, pip: Boolean, open: Open, fullscreen: () -> Unit) {
     val app = LocalApp.current
     val groups = season.chapters
     val initial = restored ?: groups.first().episodes.first().id
@@ -132,6 +125,7 @@ private fun EpisodePanel(season: Season, route: String, restored: Long?, owner: 
         if (groups.size > 1) Choices(groups.map { it.title }, index) { select(groups[it].episodes.first()) }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("选集 · 共 ${episodes.size} 集", Modifier.align(androidx.compose.ui.Alignment.CenterVertically))
+            EpisodeCacheButton(OfflineKind.SEASON, season.entry.id.substringAfter(':').toLong(), current.id, open)
             TextButton({ reversed = !reversed }) { Text(if (reversed) "正序" else "倒序") }
         }
         key(group.title, reversed) {
@@ -147,11 +141,8 @@ private fun EpisodePanel(season: Season, route: String, restored: Long?, owner: 
             val item = season.entry.copy(id = "ep:${current.id}", title = "${season.entry.title} · ${current.title}")
             var attempt by remember { mutableIntStateOf(0) }
             Load(attempt, {
-                val media = app.api.guest {
-                    episodeMedia(current, app.prefs.getInt("quality", 32), app.prefs.getBoolean("separateTracks", false))
-                }
                 val explicit = route.option("seek")?.takeIf { current.id == initial && attempt == 0 }
-                media to (explicit ?: if (owner == null) app.resumePosition(Shelf.HISTORY, item.id) else 0L)
+                app.episodeStart(owner, season, current, explicit)
             }) { (media, position) ->
                 // The navigation order follows the visible list. Never jump over a locked episode.
                 fun adjacent(delta: Int): (() -> Unit)? {

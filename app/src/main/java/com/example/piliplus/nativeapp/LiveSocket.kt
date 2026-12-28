@@ -19,6 +19,12 @@ private val defaultSockets by lazy {
 private class LiveDenied : IOException()
 private class LiveDisconnected : IOException()
 
+internal fun Throwable.liveTransportLoss(): Boolean = when (this) {
+    is java.net.SocketException, is java.net.SocketTimeoutException,
+    is java.net.UnknownHostException, is java.io.EOFException -> true
+    else -> false
+}
+
 /** Only retry transport loss. A refused ticket or policy close is terminal until the user refreshes. */
 internal suspend fun streamLive(
     room: Long, ticket: suspend () -> LiveTicket, sockets: WebSocket.Factory = defaultSockets,
@@ -32,6 +38,7 @@ internal suspend fun streamLive(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (e.liveTransportLoss()) throw LiveDisconnected()
                 status(e.readable())
                 return
             }
@@ -69,15 +76,21 @@ private suspend fun openLive(
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            if (bytes.size > MAX_LIVE_FRAME || frames.trySend(bytes).isFailure) frames.close(IOException())
+            if (bytes.size > MAX_LIVE_FRAME) frames.close(IOException())
+            else if (frames.trySend(bytes).isFailure) frames.close(LiveDisconnected())
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             frames.close(if (code == 1008 || code >= 4000) LiveDenied() else LiveDisconnected())
         }
 
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            onClosing(webSocket, code, reason)
+        }
+
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            frames.close(if (response != null && response.code < 500) LiveDenied() else LiveDisconnected())
+            frames.close(if ((response != null && response.code < 500) || t is javax.net.ssl.SSLException)
+                LiveDenied() else LiveDisconnected())
         }
     })
     try {

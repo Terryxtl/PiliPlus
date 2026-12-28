@@ -90,7 +90,10 @@ class AudioTestApp : TestApp() {
         prefs.edit().putBoolean("auto", false).apply()
     }
     override fun createPlayer() = TestExoPlayerBuilder(this).setClock(androidx.media3.common.util.Clock.DEFAULT).build().also { active = it }
-    override fun sourceFor(stream: Stream, item: Entry?) = mapMedia(stream).source(this, item).also { last = stream }
+    override fun sourceFor(stream: Stream, item: Entry?) = mapMedia(stream).source(this, item).also {
+        assertSame("Media source delivered off the player thread", active!!.applicationLooper, Looper.myLooper())
+        last = stream
+    }
 }
 
 /** Signed-in app for 点赞 (wish). */
@@ -280,7 +283,9 @@ class AudioParseTest {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = AudioTestApp::class, qualifiers = "w411dp-h850dp")
 class AudioEntryTest {
-    @get:Rule val rule = createComposeRule()
+    // A suspended fetch must deliver its result on the Compose scheduler, not inline on the IO worker.
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule val rule = createComposeRule(effectContext = kotlinx.coroutines.test.StandardTestDispatcher())
     private val app get() = RuntimeEnvironment.getApplication() as AudioTestApp
     private val opened = CopyOnWriteArrayList<String>()
 
@@ -299,7 +304,13 @@ class AudioEntryTest {
 
     private fun waitCalls(what: String, done: () -> Boolean) {
         // Media3 and the stream request hand results back through the main looper, as the first-load wait does.
-        try { rule.waitUntil(UI_WAIT) { shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.MILLISECONDS); done() } }
+        try {
+            rule.waitUntil(UI_WAIT) {
+                shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.MILLISECONDS)
+                rule.waitForIdle()
+                done()
+            }
+        }
         catch (e: ComposeTimeoutException) {
             throw AssertionError("No $what. Calls: ${app.calls.toList()} " + rule.onRoot().printToString(), e)
         }
@@ -308,7 +319,8 @@ class AudioEntryTest {
     private fun streamsFor(id: Long) = app.calls.count { "/web/url?" in it && "sid=$id&" in "$it&" }
 
     @Test fun playerQueueAndModes() {
-        show { AudioPage("audio:7", { opened += it }, {}) }
+        val attached = androidx.compose.runtime.mutableStateOf(true)
+        show { if (attached.value) AudioPage("audio:7", { opened += it }, {}) }
         shown("测试音频")
         shown("下一首歌")
         shown("上一首歌")
@@ -326,7 +338,7 @@ class AudioEntryTest {
         val player = app.active!!
         rule.runOnIdle { assertFalse(player.playWhenReady) }
         click("播放")
-        rule.waitUntil(UI_WAIT) { player.playWhenReady }
+        rule.waitForMainCallback { player.playWhenReady }
         rule.runOnIdle { player.pause() }
 
         click("下一首")
@@ -343,7 +355,7 @@ class AudioEntryTest {
 
         click("顺序播放")
         click("列表循环")
-        rule.waitUntil(UI_WAIT) { app.prefs.getInt("audioPlayMode", -1) == AudioMode.CYCLE.ordinal }
+        rule.waitForMainCallback { app.prefs.getInt("audioPlayMode", -1) == AudioMode.CYCLE.ordinal }
         shown("列表循环")
 
         click("简介")
@@ -353,6 +365,11 @@ class AudioEntryTest {
         click("音频作者  ›")
         assertEquals("user:42", opened.last())
         rule.onNodeWithContentDescription("分享音频").assertExists()
+        rule.runOnIdle { attached.value = false }
+        rule.runOnIdle {
+            assertTrue(player.isReleased)
+            assertNull(AudioHub.session)
+        }
     }
 
     @Test fun invalidAudioRoute() {

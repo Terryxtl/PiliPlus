@@ -10,7 +10,7 @@ import java.io.RandomAccessFile
 // Parse the local container and samples before publishing it to LocalPlayer.
 // This is not a hardware decoder test.
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal fun verifyOfflineMedia(file: File, audio: Boolean, cancelled: () -> Boolean) {
+internal fun verifyOfflineMedia(file: File, audio: Boolean, mime: String? = null, cancelled: () -> Boolean) {
     var sample = false
     val required = if (audio) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_VIDEO
     val parser = androidx.media3.extractor.text.DefaultSubtitleParserFactory()
@@ -20,6 +20,8 @@ internal fun verifyOfflineMedia(file: File, audio: Boolean, cancelled: () -> Boo
         val output = object : ExtractorOutput {
             override fun track(id: Int, type: Int) = object : TrackOutput by DiscardingTrackOutput() {
                 override fun format(format: Format) {
+                    if (type == required && mime != null)
+                        check(format.sampleMimeType == mime || mime == "audio/eac3" && format.sampleMimeType == "audio/eac3-joc")
                     check(format.drmInitData == null && format.cryptoType == C.CRYPTO_TYPE_NONE)
                 }
                 override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int,

@@ -3,10 +3,11 @@ package com.example.piliplus.nativeapp
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -19,7 +20,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import kotlinx.coroutines.*
 
 // One finite response per category. Only positions and selection go in the Bundle.
@@ -47,7 +47,7 @@ internal class RankSession {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun Rankings(open: Open, session: RankSession) {
     val app = LocalApp.current
@@ -55,7 +55,7 @@ internal fun Rankings(open: Open, session: RankSession) {
     val holder = rememberSaveableStateHolder()
     var selected by rememberSaveable { mutableStateOf(Rank.ALL) }
     val rank = selected
-    val owner = signedIn()
+    val owner = signedIn()?.forUse(Purpose.RECOMMEND)
     val page = remember(rank, session, owner) { session.page(rank, RcmdRules.read(app.prefs, app.feedbackPrefs(owner))) }
     val actions = remember(app, owner) {
         listOf(CoverAction({ "移除" }) { entry -> { it.id == entry.id } }, blockUploaderAction(app, owner))
@@ -73,6 +73,12 @@ internal fun Rankings(open: Open, session: RankSession) {
         }
     }
     val rail = rememberScrollState()
+    // The restored pixel offset can put the selected category behind the re-expanded home bars.
+    // Reconcile it once per selection or re-entry. Don't follow later user scrolls.
+    val selectedTab = remember(rank) { BringIntoViewRequester() }
+    LaunchedEffect(selectedTab, rail.viewportSize > 0) {
+        if (rail.viewportSize > 0) selectedTab.bringIntoView()
+    }
     holder.SaveableStateProvider(rank.name) {
         val grid = rememberLazyGridState()
         fun refresh() {
@@ -94,7 +100,7 @@ internal fun Rankings(open: Open, session: RankSession) {
                     val active = rank == item
                     val colors = MaterialTheme.colorScheme
                     Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .then(if (active) Modifier.background(colors.secondaryContainer) else Modifier)
+                        .then(if (active) Modifier.background(colors.secondaryContainer).bringIntoViewRequester(selectedTab) else Modifier)
                         .testTag("rank-" + item.name)
                         .selectable(active, role = Role.Tab) {
                             if (active) topOrRefresh() else selected = item
@@ -103,7 +109,7 @@ internal fun Rankings(open: Open, session: RankSession) {
                     }
                 }
             }
-            PullToRefreshBox(page.loading && revision > 0, ::refresh, Modifier.weight(1f).fillMaxHeight()) {
+            Refreshable(page.loading && revision > 0, ::refresh, Modifier.weight(1f).fillMaxHeight()) {
                 val rows = page.rows
                 when {
                     page.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -139,7 +145,7 @@ private fun RankCard(row: RankRow, series: Boolean, open: Open, actions: List<Co
             val width = maxWidth.coerceAtMost(if (series) 78.dp else 160.dp)
             Box(Modifier.width(width).aspectRatio(if (series) .75f else 1.6f)
                 .clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                AsyncImage(entry.image, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                ContentImage(entry.image, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
                 if (row.badge.isNotBlank()) {
                     val colors = MaterialTheme.colorScheme
                     Surface(Modifier.align(Alignment.TopEnd).padding(4.dp),
@@ -210,7 +216,7 @@ private fun RankPreview(entry: Entry, close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text(entry.title, maxLines = 2) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                AsyncImage(entry.image, entry.title, Modifier.fillMaxWidth().heightIn(max = 420.dp))
+                ContentImage(entry.image, entry.title, Modifier.fillMaxWidth().heightIn(max = 420.dp), preview = true)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 status?.let { Text(it) }
                 Row {

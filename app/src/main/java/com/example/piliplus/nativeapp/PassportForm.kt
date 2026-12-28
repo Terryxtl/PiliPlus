@@ -74,6 +74,25 @@ internal fun PassportForm(method: LoginMethod) {
             else -> Field("登录密码", 128, true)
         }
     }
+    val boundCode = remember { Field("绑定手机验证码", 8, true, true) }
+    var bound by remember { mutableStateOf<BoundPhone?>(null) }
+    var boundSms by remember { mutableStateOf<BoundSms?>(null) }
+    var prompt by remember { mutableStateOf<CaptchaPrompt?>(null) }
+    suspend fun solve(registration: Registration): CaptchaProof {
+        val request = CaptchaPrompt(registration)
+        prompt = request
+        return try { request.answer.await() } finally { prompt = null }
+    }
+    suspend fun <T> withChallenge(operation: suspend (CaptchaProof?) -> T): T =
+        try {
+            operation(null)
+        } catch (challenge: Registration) {
+            operation(solve(challenge))
+        } catch (missing: MissingRegistration) {
+            if (method != LoginMethod.SMS) throw missing
+            val fresh = cancellableCalls { accounts.api.observing(it).registration() }
+            operation(solve(fresh))
+        }
     var sms by remember { mutableStateOf<SmsTicket?>(null) }
     var seconds by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("") }
@@ -81,10 +100,10 @@ internal fun PassportForm(method: LoginMethod) {
     var busy by remember { mutableStateOf(false) }
     var token by remember { mutableLongStateOf(0L) }
     DisposableEffect(accounts) { onDispose { accounts.cancel(token) } }
-    LaunchedEffect(sms) {
-        val ticket = sms ?: return@LaunchedEffect
+    LaunchedEffect(sms, boundSms) {
+        val sent = boundSms?.sent ?: sms?.sent ?: return@LaunchedEffect
         while (true) {
-            seconds = ticket.remaining(SystemClock.elapsedRealtime())
+            seconds = ((60000L - (SystemClock.elapsedRealtime() - sent) + 999) / 1000).coerceIn(0, 60).toInt()
             if (seconds == 0) break
             delay(1000)
         }
@@ -95,9 +114,12 @@ internal fun PassportForm(method: LoginMethod) {
         val name = username.value()
         val cid = prefix.value()
         val tel = phone.value()
-        val value = if (send) "" else secret.value()
+        val phoneCheck = bound
+        val challengeSms = boundSms
+        val value = if (send) "" else if (phoneCheck == null) secret.value() else boundCode.value()
         val ticket = sms
         secret.clear()
+        boundCode.clear()
         busy = true
         status = if (send) "正在发送验证码" else "正在核对账号"
         error = false
@@ -106,20 +128,38 @@ internal fun PassportForm(method: LoginMethod) {
         scope.launch {
             try {
                 if (send) {
-                    sms = cancellableCalls { accounts.api.observing(it).requestSms(cid, tel) }
+                    if (phoneCheck != null) {
+                        val registration = cancellableCalls { accounts.api.observing(it).registration() }
+                        val proof = solve(registration)
+                        boundSms = cancellableCalls { accounts.api.observing(it).sendBoundSms(phoneCheck, proof) }
+                    } else {
+                        sms = withChallenge { proof ->
+                            cancellableCalls { accounts.api.observing(it).requestSms(cid, tel, proof) }
+                        }
+                    }
                     seconds = 60
                     status = "验证码已发送，5 分钟内有效"
                 } else {
-                    val ok = cancellableCalls { started ->
-                        val api = accounts.api.observing(started)
-                        val session = when (method) {
-                            LoginMethod.PASSWORD -> api.passwordLogin(name, value)
-                            LoginMethod.SMS -> api.smsLogin(ticket, cid, tel, value)
+                    val session = try {
+                        if (phoneCheck != null) {
+                            if (challengeSms == null || challengeSms.phone !== phoneCheck)
+                                throw AccountFailure("请先获取绑定手机验证码")
+                            cancellableCalls { accounts.api.observing(it).confirmBoundSms(challengeSms, value) }
+                        } else when (method) {
+                            LoginMethod.PASSWORD -> withChallenge { proof ->
+                                cancellableCalls { accounts.api.observing(it).passwordLogin(name, value, proof) }
+                            }
+                            LoginMethod.SMS -> cancellableCalls { accounts.api.observing(it).smsLogin(ticket, cid, tel, value) }
                             LoginMethod.COOKIE -> importedSession(value)
                             LoginMethod.QR -> error("Unexpected login method")
                         }
-                        accounts.verify(attempt, session, started = started)
+                    } catch (risk: PhoneCheck) {
+                        if (phoneCheck != null || method != LoginMethod.PASSWORD) throw risk
+                        bound = cancellableCalls { accounts.api.observing(it).boundPhone(risk) }
+                        status = "请使用账号已绑定的手机号验证身份"
+                        return@launch
                     }
+                    val ok = cancellableCalls { accounts.verify(attempt, session, started = it) }
                     status = if (ok) "登录成功" else "登录已取消"
                 }
             } catch (cancel: CancellationException) {
@@ -133,7 +173,23 @@ internal fun PassportForm(method: LoginMethod) {
         }
     }
     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        when (method) {
+        prompt?.let {
+            key(it) { CaptchaWidget(it) }
+        }
+        val phoneCheck = bound
+        if (phoneCheck != null) {
+            Text("绑定手机验证 · ${phoneCheck.masked}")
+            OutlinedButton({ submit(true) }, enabled = !busy && seconds == 0) {
+                Text(if (seconds > 0) "$seconds 秒后重发" else "获取绑定手机验证码")
+            }
+            boundCode.Render(!busy)
+            TextButton({
+                bound = null
+                boundSms = null
+                seconds = 0
+                status = ""
+            }, enabled = !busy) { Text("取消手机验证") }
+        } else when (method) {
             LoginMethod.PASSWORD -> username.Render(!busy)
             LoginMethod.SMS -> {
                 prefix.Render(!busy, "86")
@@ -145,15 +201,15 @@ internal fun PassportForm(method: LoginMethod) {
             LoginMethod.COOKIE -> Text("仅导入本人账号。请手动粘贴完整 Cookie，包含 SESSDATA、bili_jct 和 DedeUserID。请勿分享。")
             LoginMethod.QR -> return@Column
         }
-        secret.Render(!busy)
+        if (phoneCheck == null) secret.Render(!busy)
         if (status.isNotBlank()) Text(status, color = if (error) MaterialTheme.colorScheme.error else LocalContentColor.current)
         Button({ submit() }, Modifier.fillMaxWidth(), enabled = !busy) {
             Text(if (method == LoginMethod.COOKIE) "验证并导入" else "确认登录")
         }
-        if (method == LoginMethod.PASSWORD) TextButton({
+        if (!busy && method == LoginMethod.PASSWORD && phoneCheck == null) TextButton({
             app.external("https://passport.bilibili.com/h5-app/passport/login/findPassword")
         }) { Text("忘记密码？") }
-        Text("核验成功后将切换至此账号。仅加密保存登录会话，密码和验证码不保存。请在官方客户端完成额外验证。",
+        Text("核验成功后将切换至此账号。仅加密保存登录会话，密码和验证码不保存。请本人完成安全验证。",
             style = MaterialTheme.typography.bodySmall)
     }
 }

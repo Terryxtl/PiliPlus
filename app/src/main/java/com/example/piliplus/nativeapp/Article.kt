@@ -26,7 +26,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -229,7 +228,7 @@ private fun ArticleHeader(article: Article, open: Open) {
         if (article.author.isNotBlank()) Row(Modifier.clip(CircleShape)
             .clickable(enabled = article.mid > 0) { open("user:${article.mid}") }.padding(end = 10.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            if (article.face.isNotEmpty()) AsyncImage(article.face, null, Modifier.size(32.dp).clip(CircleShape))
+            if (article.face.isNotEmpty()) ContentImage(article.face, null, Modifier.size(32.dp).clip(CircleShape))
             Text(article.author, Modifier.padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
                 color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall)
         }
@@ -294,7 +293,7 @@ private fun ArticleBlock(block: Block, open: Open) {
         is Block.Card -> Surface(onClick = { if (block.target.isNotEmpty()) open(block.target) }, modifier = Modifier.fillMaxWidth(),
             enabled = block.target.isNotEmpty(), shape = RoundedCornerShape(10.dp), color = colors.surfaceContainer) {
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (block.image.isNotEmpty()) AsyncImage(block.image, null,
+                if (block.image.isNotEmpty()) ContentImage(block.image, null,
                     Modifier.size(96.dp, 60.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
                 Text(block.title, Modifier.weight(1f).padding(start = 10.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -309,11 +308,11 @@ private fun ArticleImage(block: Block.Image) {
         val description = block.caption.ifBlank { null }
         if (block.width > 0 && block.height > 0) {
             // Source pixels cap the width so small pictures are not blown up; large ones fill the column.
-            AsyncImage(block.url, description, Modifier.widthIn(max = block.width.dp).fillMaxWidth()
+            ContentImage(block.url, description, Modifier.widthIn(max = block.width.dp).fillMaxWidth()
                 .aspectRatio((block.width.toFloat() / block.height).coerceIn(.05f, 20f))
                 .clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
                 contentScale = ContentScale.Fit)
-        } else AsyncImage(block.url, description, Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
+        } else ContentImage(block.url, description, Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
             contentScale = ContentScale.FillWidth)
         if (description != null) Text(description, Modifier.padding(top = 4.dp),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

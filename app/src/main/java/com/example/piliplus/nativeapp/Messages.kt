@@ -165,10 +165,12 @@ private fun InboxPage(owner: Active, open: Open, back: () -> Unit) {
 @Composable
 private fun InboxTabs(owner: Active, box: Inbox, choose: (Inbox) -> Unit) {
     val counts = owner.unread
-    Choices(Inbox.entries.map { category ->
+    val hideLikes = AppSettings.hideLikes.read(LocalAppearance.current)
+    val categories = Inbox.entries.filterNot { hideLikes && it == Inbox.LIKES }
+    Choices(categories.map { category ->
         val number = counts.counts[category] ?: 0
         category.title + if (number > 0) " · $number" else ""
-    }, box.ordinal) { choose(Inbox.entries[it]) }
+    }, categories.indexOf(box)) { choose(categories[it]) }
     Text("UID ${owner.profile.mid} · 未读数以服务端为准，每分钟刷新",
         Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
     if (counts.failed) Text("部分未读数获取失败，可刷新重试", Modifier.padding(horizontal = 16.dp),
@@ -258,7 +260,7 @@ private fun MailPane(
         }
         LazyColumn(state = page.scroll) {
             if (selected != null) item {
-                MessageRow(selected, false, false, null, open = open)
+                MessageRow(selected, false, false, null, open = open, system = box == Inbox.SYSTEM)
                 val route = feedRoute(selected.link)
                 if (route != null && open != null) TextButton({ open(route) }, Modifier.padding(horizontal = 8.dp)) {
                     Text("查看原文")
@@ -287,7 +289,7 @@ private fun MailPane(
                             null -> null
                         })
                     MessageRow(row, selected == null, read, click, current = current?.id == row.id,
-                        open = if (selected == null) open else null, actions = actions) { asking = row to it }
+                        open = if (selected == null) open else null, system = box == Inbox.SYSTEM, actions = actions) { asking = row to it }
                     HorizontalDivider()
                 }
                 item {
@@ -347,12 +349,18 @@ internal class MailList {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageRow(
     row: Notice, preview: Boolean, read: Boolean, click: (() -> Unit)?, current: Boolean = false,
-    open: Open? = null, actions: List<FeedAction> = emptyList(), act: (FeedAction) -> Unit = {},
+    open: Open? = null, system: Boolean = false, actions: List<FeedAction> = emptyList(), act: (FeedAction) -> Unit = {},
 ) {
-    val modifier = if (click == null) Modifier else Modifier.clickable(onClick = click)
+    val modifier = when {
+        click == null -> Modifier
+        system && FeedAction.DELETE in actions -> Modifier.combinedClickable(onClick = click,
+            onLongClickLabel = "删除通知", onLongClick = { act(FeedAction.DELETE) })
+        else -> Modifier.clickable(onClick = click)
+    }
     val shade = if (current) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier
     Row(modifier.fillMaxWidth().then(shade).padding(start = 16.dp, top = 16.dp, bottom = 16.dp,
         end = if (actions.isEmpty()) 16.dp else 0.dp)) {
@@ -368,7 +376,8 @@ private fun MessageRow(
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(row.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-            Text(row.body, maxLines = if (preview) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+            if (system && open != null) SystemNoticeBody(row.body, open)
+            else Text(row.body, maxLines = if (preview) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
             val status = listOfNotNull(row.time.takeIf { it.isNotBlank() },
                 if (row.unread > 0) "未读 ${row.unread}" else null, if (read) "本次已查看" else null,
                 if (row.muted == true) "不再通知" else null)

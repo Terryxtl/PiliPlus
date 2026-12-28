@@ -48,6 +48,7 @@ class InboxActionsApp : TestApp(), coil.ImageLoaderFactory {
     val releaseList = java.util.concurrent.CountDownLatch(1)
     @Volatile var malformed = false
     @Volatile var audioCard = false
+    @Volatile var rich = false
     val vault = MemoryVault().apply {
         stored = Session(42, "mock", "synthetic-csrf", accessKey = "synthetic-app", expires = Long.MAX_VALUE)
     }
@@ -65,7 +66,14 @@ class InboxActionsApp : TestApp(), coil.ImageLoaderFactory {
                 "KeywordBlockingList" -> byteArrayOf(10, 5, 10, 3, 97, 100, 115, 16, 2, 24, 3)
                 "KeywordBlockingAdd", "KeywordBlockingDelete", "ThumbUp", "CoinAdd" -> byteArrayOf()
                 "TripleLike" -> byteArrayOf(16, 1, 24, 0, 32, 1)
-                "Playlist" -> byteArrayOf(34, 8, 10, 4, 8, 3, 24, 7, 42, 0)
+                "PinSession", "UnpinSession", "ClearUnread", "DeleteSessionList" -> byteArrayOf()
+                "Playlist" -> if (rich) {
+                    val detail = ImProto().data(1, ImProto().number(1, 3).number(3, 7).bytes())
+                        .data(2, ImProto().number(1, 7).string(2, "远端标题").string(4, "远端简介").string(7, "音乐").bytes())
+                        .data(4, ImProto().number(1, 55).string(2, "音频创作者").bytes())
+                        .data(5, ImProto().number(1, 23).number(2, 11).number(3, 3).number(5, 2).bytes())
+                    ImProto().data(4, detail.bytes()).bytes()
+                } else byteArrayOf(34, 8, 10, 4, 8, 3, 24, 7, 42, 0)
                 else -> error("unmapped RPC")
             }
             val frame = Buffer().writeByte(0).writeInt(bytes.size + if (malformed) 1 else 0).write(bytes)
@@ -76,7 +84,9 @@ class InboxActionsApp : TestApp(), coil.ImageLoaderFactory {
                 "unread" -> """{"code":0,"data":{"reply":0,"at":0,"like":0,"sys_msg":2}}"""
                 "single_unread" -> """{"code":0,"data":{"follow_unread":1}}"""
                 "reply" -> """{"code":0,"data":{"items":[]}}"""
-                "query_notify_list" -> """{"code":0,"data":[{"id":8,"title":"模拟通知","cursor":"501"},
+                "dyn" -> """{"code":0,"data":{"dyn_id_str":"1001"}}"""
+                "query_notify_list" -> if (rich) """{"code":0,"data":[{"id":8,"title":"合成通知","cursor":501,
+                    "content":{"web":"#{播放合成音频}{https://www.bilibili.com/audio/au7}"}}]}""" else """{"code":0,"data":[{"id":8,"title":"模拟通知","cursor":"501"},
                     {"id":7,"title":"较早通知","cursor":"490"}]}"""
                 "update_cursor", "update_ack" -> if (deny) """{"code":-403}""" else """{"code":0}"""
                 "v2", "get", "del_notify_list", "send_msg" -> """{"code":0,"data":{"show_unfollowed_msg":1}}"""
@@ -273,6 +283,108 @@ class InboxActionsEntryTest {
         tap("取消")
         assertTrue(app.callsTo("CoinAdd").isEmpty())
         assertEquals(1, app.callsTo("Playlist").size)
+    }
+
+    @Test fun groupMenuEncodesGroupIdsAndLeavesPrivateSessionAlone() {
+        inbox()
+        rule.onNodeWithContentDescription("消息设置").performClick()
+        tap("应援团消息")
+        shown("模拟群组")
+        fun menu() = rule.onNodeWithContentDescription("管理群聊 模拟群组").performClick()
+        menu()
+        tap("置顶群聊")
+        tap("取消")
+        assertTrue(app.callsTo("PinSession").isEmpty())
+        menu()
+        tap("置顶群聊")
+        tap("确定")
+        shown("置顶 · 未读 3 · 应援团")
+        val id = ImFields(app.callsTo("PinSession").single().rpcBody().all(1).single())
+        assertTrue(id.all(1).isEmpty())
+        assertEquals(77L, ImFields(id.all(2).single()).number(1))
+        menu()
+        tap("取消群聊置顶")
+        tap("确定")
+        shown("未读 3 · 应援团")
+        assertEquals(1, app.callsTo("UnpinSession").size)
+        menu()
+        tap("标记群聊已读")
+        tap("确定")
+        shown("应援团")
+        val clear = app.callsTo("ClearUnread").single().rpcBody()
+        assertEquals(5L, clear.number(1))
+        assertEquals(77L, ImFields(ImFields(clear.all(2).single()).all(2).single()).number(1))
+        fun manageList() = rule.onNodeWithContentDescription("管理群聊列表").performClick()
+        manageList()
+        tap("清空群聊列表")
+        tap("取消")
+        assertTrue(app.callsTo("DeleteSessionList").isEmpty())
+        manageList()
+        tap("清空群聊列表")
+        tap("确定")
+        rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText("模拟群组").fetchSemanticsNodes().isEmpty() }
+        shown("同号个人会话")
+        assertEquals(5L, app.callsTo("DeleteSessionList").single().rpcBody().number(1))
+        assertTrue(app.callsTo("remove_session").isEmpty())
+    }
+
+    @Test fun deniedBulkReadKeepsGroupUnreadAndPrivateNames() {
+        inbox()
+        rule.onNodeWithContentDescription("消息设置").performClick()
+        tap("应援团消息")
+        shown("模拟群组")
+        app.deny = true
+        rule.onNodeWithContentDescription("管理群聊列表").performClick()
+        tap("全部群聊标为已读")
+        tap("确定")
+        shown("服务拒绝了此操作，请检查账号权限，请刷新确认结果")
+        shown("确定").assertIsNotEnabled()
+        tap("取消")
+        shown("未读 3 · 应援团")
+        shown("同号个人会话")
+        val clear = app.callsTo("ClearUnread").single().rpcBody()
+        assertEquals(5L, clear.number(1))
+        assertTrue(clear.all(2).isEmpty())
+        assertTrue(app.callsTo("DeleteSessionList").isEmpty())
+    }
+
+    @Test fun richSystemLinkOpensAudioAndShareRequiresConfirmation() {
+        app.rich = true
+        inbox()
+        tap("系统通知 · 2")
+        shown("播放合成音频")
+        shown("系统通知")
+        rule.onNodeWithText("播放合成音频", useUnmergedTree = true).performTouchInput { click(center) }
+        shown("合成音频")
+        tap("在线详情 · 音乐")
+        shown("远端标题")
+        shown("音频创作者")
+        shown("远端简介")
+        shown("23 赞 · 11 硬币 · 3 收藏 · 2 分享")
+        tap("关闭")
+        rule.onNodeWithContentDescription("播放信息").performClick()
+        shown("播放器音量 100%")
+        rule.onNode(hasProgressBarRangeInfo(androidx.compose.ui.semantics.ProgressBarRangeInfo(1f, 0f..1f)))
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(0.4f) }
+        shown("播放器音量 40%")
+        tap("关闭")
+        rule.onNodeWithContentDescription("分享音频").performClick()
+        tap("分享至动态")
+        rule.onNode(hasSetTextAction()).performTextInput("试听附言")
+        tap("转发")
+        tap("取消")
+        assertTrue(app.callsTo("dyn").isEmpty())
+        tap("转发")
+        tap("确认转发")
+        rule.waitUntil(UI_WAIT) { app.callsTo("dyn").isNotEmpty() }
+        val post = app.callsTo("dyn").single()
+        assertEquals("synthetic-csrf", post.url.queryParameter("csrf"))
+        val payload = JSONObject(Buffer().also { post.body!!.writeTo(it) }.readUtf8())
+        assertEquals(5, payload.getJSONObject("dyn_req").getInt("scene"))
+        assertEquals("试听附言", payload.obj("dyn_req").obj("content").getJSONArray("contents").getJSONObject(0).str("raw_text"))
+        val src = payload.obj("web_repost_src").obj("revs_id")
+        assertEquals(7L, src.getLong("rid"))
+        assertEquals(256, src.getInt("dyn_type"))
     }
 
     @Test fun groupInboxSeparatesEqualIdsAndUsesGroupAckAndSend() {

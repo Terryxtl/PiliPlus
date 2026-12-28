@@ -1,8 +1,5 @@
 package com.example.piliplus.nativeapp
 
-import android.content.Context
-import android.content.SharedPreferences
-
 internal class BackupError(message: String) : java.io.IOException(message)
 
 internal fun requireBackup(valid: Boolean, message: String = "备份数据损坏或不完整") {
@@ -11,14 +8,26 @@ internal fun requireBackup(valid: Boolean, message: String = "备份数据损坏
 
 internal data class BackupSelection(
     val settings: Boolean = true,
-    val shelves: Set<Shelf> = BACKUP_SHELVES.toSet()
+    val shelves: Set<Shelf> = BACKUP_SHELVES.toSet(),
+    val extras: Set<Extra> = emptySet()
 ) {
     fun filter(data: Backup) = data.copy(
         prefs = if (settings) data.prefs else emptyMap(),
-        library = data.library.filterKeys { it in shelves && it in BACKUP_SHELVES }
+        library = data.library.filterKeys { it in shelves && it in BACKUP_SHELVES },
+        extras = data.extras.only(extras),
+        localPaths = null
     )
 
+    fun toggle(extra: Extra) = copy(extras = if (extra in extras) extras - extra else extras + extra)
     fun toggle(shelf: Shelf) = copy(shelves = if (shelf in shelves) shelves - shelf else shelves + shelf)
+}
+
+internal data class LocalPaths(val owner: Long, val paths: Map<String, String>)
+
+internal fun PiliApp.restorePreview(owner: Long, incoming: Backup): Backup = synchronized(library) {
+    val snapshot = collectTransfer(owner, incoming.extras.kinds())
+    if (Shelf.HISTORY !in incoming.library) snapshot
+    else snapshot.copy(localPaths = LocalPaths(owner, library.interactivePaths(owner)))
 }
 
 internal enum class RestoreMode { MERGE, REPLACE }
@@ -33,7 +42,15 @@ internal data class Migration(
 /** Merge updates matching keys and IDs. Imported rows are newest first, just like Library.list. */
 internal fun Migration.plan(before: Backup, selection: BackupSelection, mode: RestoreMode): Backup {
     val incoming = selection.filter(data)
+    val histories = incoming.library[Shelf.HISTORY]
+    val local = if (histories == null) null else before.localPaths?.let { snapshot ->
+        // An imported row cannot identify an interactive branch. Keep untouched local branches only.
+        val replaced = histories.mapTo(HashSet()) { it.entry.id }
+        snapshot.copy(paths = if (mode == RestoreMode.REPLACE) emptyMap() else snapshot.paths - replaced)
+    }
     return incoming.copy(
+        localPaths = local,
+        extras = if (mode == RestoreMode.MERGE) incoming.extras.mergedWith(before.extras) else incoming.extras,
         prefs = incoming.prefs.mapValues { (file, values) ->
             val previous = before.prefs[file].orEmpty()
             val old = if (file == "settings" && "autoNext" in values && "videoPlayOrder" !in values)
@@ -52,64 +69,57 @@ internal fun Migration.plan(before: Backup, selection: BackupSelection, mode: Re
     )
 }
 
-@Suppress("UNCHECKED_CAST")
-private fun SharedPreferences.replaceBackupValues(values: Map<String, Any>) {
-    val editor = edit()
-    all.keys.filter(::backupKeyAllowed).forEach { editor.remove(it) }
-    for ((key, value) in values) {
-        if (!backupKeyAllowed(key)) continue
-        when (value) {
-            is Boolean -> editor.putBoolean(key, value)
-            is Int -> editor.putInt(key, value)
-            is Long -> editor.putLong(key, value)
-            is Float -> editor.putFloat(key, value)
-            is String -> editor.putString(key, value)
-            is Set<*> -> editor.putStringSet(key, value as Set<String>)
-            else -> throw BackupError("设置类型不受支持")
-        }
-    }
-    requireBackup(editor.commit(), "保存设置失败，请检查剩余空间")
-}
+internal fun Backup.hasContent() = prefs.isNotEmpty() || library.isNotEmpty() || extras.kinds().isNotEmpty()
 
-/** Hold the Library monitor across preview validation, SQLite changes and compensating commits.
- * SharedPreferences can change its in-memory map even when commit() returns false.
- */
+internal fun Backup.scopeOf(target: Backup) = copy(
+    prefs = prefs.filterKeys { it in target.prefs },
+    library = library.filterKeys { it in target.library },
+    extras = extras.only(target.extras.kinds()),
+    localPaths = localPaths.takeIf { Shelf.HISTORY in target.library }
+)
+
 internal fun PiliApp.applyBackup(
     backup: Backup,
     expected: Backup?,
     owner: Long = 0,
     afterSettings: () -> Unit = {}
 ) = synchronized(library) {
-    requireBackup(backup.prefs.keys.all { it in BACKUP_PREFS } && backup.library.keys.all { it in BACKUP_SHELVES })
-    val before = collectBackup(owner = owner)
-    if (expected != null) {
-        requireBackup(backup.prefs.keys.all { before.prefs[it] == expected.prefs[it] } &&
-            backup.library.keys.all { before.library[it] == expected.library[it] },
-            "预览后本机数据已变化，请重新导入")
-    }
-    val touched = mutableListOf<String>()
-    try {
-        library.backupTransaction {
-            for ((shelf, items) in backup.library) {
-                library.remove(shelf, owner = owner)
-                for (item in items.asReversed()) library.put(shelf, item.entry, item.progress, owner)
-            }
-            for ((file, values) in backup.prefs) {
-                touched += file
-                getSharedPreferences(file, Context.MODE_PRIVATE).replaceBackupValues(values)
-            }
-            afterSettings()
+    synchronized(MyReplies) {
+        requireBackup(owner >= 0 && backup.prefs.keys.all { it in BACKUP_PREFS } &&
+            backup.library.keys.all { it in BACKUP_SHELVES })
+        recoverRestore()
+        val before = collectTransfer(owner, backup.extras.kinds())
+        if (backup.localPaths != null) {
+            requireBackup(Shelf.HISTORY in backup.library && backup.localPaths.owner == owner)
+            requireBackup(expected?.localPaths == LocalPaths(owner, library.interactivePaths(owner)),
+                "预览后互动视频进度已变化，请重新导入")
         }
-    } catch (failure: Throwable) {
-        var incomplete = failure.suppressed.isNotEmpty()
-        for (file in touched.asReversed()) {
-            try {
-                getSharedPreferences(file, Context.MODE_PRIVATE).replaceBackupValues(before.prefs.getValue(file))
-            } catch (_: Exception) {
-                incomplete = true
-            }
+        if (expected != null) {
+            requireBackup(backup.prefs.keys.all { before.prefs[it] == expected.prefs[it] } &&
+                backup.library.keys.all { before.library[it] == expected.library[it] } &&
+                before.extras == expected.extras.only(backup.extras.kinds()),
+                "预览后本机数据已变化，请重新导入")
         }
-        throw BackupError(if (incomplete) "恢复失败，部分数据未能回滚，请检查存储空间和本机数据"
-            else "恢复失败，已回滚本次更改")
+        val font = backup.extras.font?.bytes?.let { loadBackupFont(it) }
+        val changes = preferencePatch(backup, before, owner)
+        prepareRestore(changes)
+        try {
+            library.backupTransaction {
+                for ((shelf, items) in backup.library) {
+                    library.remove(shelf, owner = owner)
+                    for (item in items.asReversed()) library.put(shelf, item.entry, item.progress, owner)
+                }
+                backup.localPaths?.paths?.forEach { (id, path) -> library.saveInteractive(owner, id, path) }
+                backup.extras.font?.let { library.writeSlot(BackupSlot.FONT, it.bytes) }
+                writePreferences(changes)
+                afterSettings()
+                library.writeSlot(BackupSlot.UNDO, null)
+            }
+        } catch (failure: Throwable) {
+            val rolledBack = runCatching { recoverRestore() }.getOrDefault(false)
+            throw BackupError(if (rolledBack) "恢复失败，已回滚本次更改"
+                else "未能确认恢复结果，请检查存储空间并重启应用以重试回滚")
+        }
+        if (backup.extras.font != null) backupTypeface.value = font
     }
 }

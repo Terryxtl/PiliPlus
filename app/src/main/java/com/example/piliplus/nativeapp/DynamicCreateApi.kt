@@ -262,7 +262,7 @@ internal const val DYN_VOTE_MAX_OPTIONS = 20
  */
 internal data class DynVoteDraft(
     val title: String, val desc: String, val options: List<String>, val choices: Int, val endAt: Long, val id: Long? = null,
-    val images: List<String> = emptyList(),
+    val images: List<String> = emptyList(), val onlyFansLevel: Int = 0,
 ) {
     val imageVote get() = images.isNotEmpty()
     val valid get() = title.isNotBlank() && title.length <= DYN_VOTE_TITLE_LIMIT && desc.length <= DYN_VOTE_DESC_LIMIT &&
@@ -277,7 +277,7 @@ internal fun dynVoteBody(draft: DynVoteDraft, mid: Long, nowMillis: Long): JSONO
         .put("options", JSONArray(draft.options.mapIndexed { index, option ->
             JSONObject().put("opt_desc", option.trim()).put("img_url", draft.images.getOrNull(index).orEmpty())
         }))
-        .put("only_fans_level", 0).put("vote_publisher", mid)
+        .put("only_fans_level", draft.onlyFansLevel).put("vote_publisher", mid)
     draft.id?.let { info.put("vote_id", it) }
     return JSONObject().put("vote_info", info)
 }
@@ -309,7 +309,7 @@ internal fun AccountApi.saveReserve(session: Session, draft: DynReserveDraft): L
     draft.id?.let { form["id"] = it }
     val data = signed(if (draft.id == null) "/x/new-reserve/up/reserve/create" else "/x/new-reserve/up/reserve/update",
         session, form = form)
-    return data.optLong("sid").takeIf { it > 0 } ?: draft.id ?: throw IOException("服务未返回预约编号")
+    return data.socialId("sid").takeIf { it > 0 } ?: draft.id ?: throw IOException("服务未返回预约编号")
 }
 
 // ---- 转发 (lib/pages/dynamics_repost) ----
@@ -409,4 +409,28 @@ internal fun dynDeadlineProblem(at: Long, now: Long): String? = when {
     at < now + 5 * 60_000L -> "至少选择5分钟之后"
     at >= dynAddDays(dynDayStart(now), 91) -> "最多选择90天之内"
     else -> null
+}
+
+// Resolve an attached card only on explicit edit. Keeping it on the post requires no separate write.
+internal fun AccountApi.attachedVote(session: Session, id: Long): DynVoteDraft {
+    val data = signed(POLL_INFO, session, mapOf("vote_id" to id))
+    val info = data.obj("vote_info")
+    val poll = parsePoll(data, id)
+    if (info.socialId("vote_publisher") != session.mid) throw AccountFailure("无法确认投票归属，不能修改")
+    val images = poll.options.map { it.image }.takeIf { info.optInt("type") == 1 || it.any(String::isNotEmpty) }.orEmpty()
+    val draft = DynVoteDraft(poll.title, poll.description, poll.options.map { it.text }, poll.limit,
+        poll.deadline * 1000, id, images, info.optInt("only_fans_level"))
+    if (!draft.valid || info.optInt("type") !in 0..1) throw AccountFailure("暂不支持编辑此投票")
+    return draft
+}
+
+internal fun AccountApi.attachedReserve(session: Session, id: Long): DynReserveDraft {
+    val info = signed("/x/new-reserve/up/reserve/info", session, mapOf("from" to 1, "id" to id, "web_location" to "333.1365"))
+    val owner = info.socialId("up_mid").takeIf { it > 0 } ?: info.socialId("mid")
+    val title = info.str("title")
+    val start = info.optLong("live_plan_start_time")
+    if (info.socialId("id") != id || (owner > 0 && owner != session.mid) || info.optInt("type", 2) != 2 ||
+        info.optInt("sub_type") !in 0..1 || start <= 0 || title.isBlank() || title.length > DYN_RESERVE_TITLE_LIMIT)
+        throw AccountFailure("无法编辑此直播预约")
+    return DynReserveDraft(title, start, info.optInt("sub_type") == 1, id)
 }

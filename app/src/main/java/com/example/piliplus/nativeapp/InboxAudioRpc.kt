@@ -12,9 +12,14 @@ import java.util.zip.GZIPInputStream
 // Unary messages only. Fixed service names and field numbers from grpc/url.dart and
 // grpc/bilibili/app/{im,listener}/v1.pb.dart at cc14046. Never use web cookies here.
 internal enum class InboxAudioRpc(val path: String) {
+    DM_SEGMENT("/bilibili.community.service.dm.v1.DM/DmSegMobile"),
     LIST("/bilibili.app.im.v1.im/KeywordBlockingList"),
     ADD("/bilibili.app.im.v1.im/KeywordBlockingAdd"),
     DELETE("/bilibili.app.im.v1.im/KeywordBlockingDelete"),
+    PIN("/bilibili.app.im.v1.im/PinSession"),
+    UNPIN("/bilibili.app.im.v1.im/UnpinSession"),
+    CLEAR("/bilibili.app.im.v1.im/ClearUnread"),
+    DELETE_LIST("/bilibili.app.im.v1.im/DeleteSessionList"),
     PLAYLIST("/bilibili.app.listener.v1.Listener/Playlist"),
     THUMB("/bilibili.app.listener.v1.Listener/ThumbUp"),
     COIN("/bilibili.app.listener.v1.Listener/CoinAdd"),

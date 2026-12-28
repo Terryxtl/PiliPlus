@@ -49,6 +49,16 @@ class AccountApi private constructor(private val client: OkHttpClient, private v
         return call.imReply().also { validate() }
     }
 
+    internal fun mobileSegment(session: Session, cid: Long, index: Long): ByteArray {
+        require(cid > 0 && index > 0)
+        validate()
+        val payload = ImProto().number(2, cid).number(3, 1).number(4, index).bytes()
+        val call = client.newCall(InboxAudioRpc.DM_SEGMENT.request(session, payload))
+        onCall(call)
+        validate()
+        return call.dmSegmentReply().also { validate() }
+    }
+
     private fun send(
         path: String,
         session: Session? = null,
@@ -90,15 +100,60 @@ class AccountApi private constructor(private val client: OkHttpClient, private v
         return exchange(route.path, null, emptyMap(), fields, null, PASSPORT, login = true).getJSONObject("data")
     }
 
+    internal fun passportStep(step: VerificationStep, params: Map<String, Any>, referer: String = REFERER): JSONObject {
+        val isGet = step == VerificationStep.INFO
+        return exchange(step.path, null, if (isGet) params else emptyMap(), if (isGet) null else params,
+            null, PASSPORT, login = true, referer = referer).getJSONObject("data")
+    }
+
+    internal fun hdRequest(code: String? = null): JSONObject {
+        val path = "/x/passport-tv-login/qrcode/" + if (code == null) "auth_code" else "poll"
+        val params = if (code == null) mapOf("local_id" to "0", "platform" to "android", "mobi_app" to "android_hd")
+            else mapOf("local_id" to "0", "auth_code" to code)
+        val query = shopSignedQuery(params, System.currentTimeMillis() / 1000)
+        return exchange(path, null, query, emptyMap(), null, PASSPORT, passportResult = true)
+    }
+
+    internal fun refreshGrant(session: Session): Session {
+        val form = shopSignedQuery(mapOf("access_key" to session.accessKey, "access_token" to session.accessKey,
+            "refresh_token" to session.refresh, "platform" to "android", "mobi_app" to "android_hd",
+            "build" to 2001100), System.currentTimeMillis() / 1000)
+        val root = exchange("/x/passport-login/oauth2/refresh_token", null, emptyMap(), form, null,
+            PASSPORT, passportResult = true)
+        when (val code = root.getInt("code")) {
+            0 -> Unit
+            -101, -111, -904, -905, -906 -> throw GrantRejected()
+            else -> throw AccountFailure("暂时无法刷新授权（$code）")
+        }
+        checkPassportResponse(root)
+        val updated = passportSession(root.getJSONObject("data"))
+        if (updated.mid != session.mid || updated.refresh.isEmpty()) throw AccountFailure("刷新授权不完整或账号不匹配")
+        return updated
+    }
+
     internal fun appFeed(route: AppFeedRoute, session: Session, params: Map<String, Any>): JSONObject {
         if (!session.canUseApp()) throw AccountFailure("App 授权无效，请重新登录")
         val query = shopSignedQuery(params + ("access_key" to session.accessKey), System.currentTimeMillis() / 1000)
         return exchange(route.path, null, query, null, null, "https://app.bilibili.com")
     }
 
+    // The app signs its complete form. The web avatar endpoint expects CSRF in the URL.
+    internal fun memberWrite(session: Session, field: String, body: okhttp3.RequestBody) {
+        val face = field == "face"
+        if (face) require(body is okhttp3.MultipartBody)
+        else {
+            require(field in setOf("uname", "sex", "birthday") && body is FormBody)
+            if (!session.canUseApp()) throw AccountFailure("App 授权无效，请重新登录")
+        }
+        val path = if (face) "/x/member/web/face/update" else "/x/member/app/$field/update"
+        exchange(path, if (face) session else null, if (face) mapOf("csrf" to session.csrf) else emptyMap(),
+            null, null, memberBody = body)
+    }
+
     private fun exchange(
         path: String, session: Session?, query: Map<String, Any>, form: Map<String, Any>?,
-        onCookies: ((List<Cookie>) -> Unit)?, hostOverride: String? = null, json: JSONObject? = null, login: Boolean = false
+        onCookies: ((List<Cookie>) -> Unit)?, hostOverride: String? = null, json: JSONObject? = null, login: Boolean = false,
+        passportResult: Boolean = false, referer: String = REFERER, memberBody: okhttp3.RequestBody? = null
     ): JSONObject {
         val host = hostOverride ?: when {
             path.startsWith("/session_svr/") || path.startsWith("/svr_sync/") -> "https://api.vc.bilibili.com"
@@ -109,16 +164,21 @@ class AccountApi private constructor(private val client: OkHttpClient, private v
         val url = (host + path).toHttpUrl().newBuilder().apply {
             query.forEach { (name, value) -> addQueryParameter(name, value.toString()) }
         }.build()
-        val builder = Request.Builder().url(url).header("Referer", REFERER)
+        // Keep credentials on known HTTPS origins even if a future feature passes a bad host or path.
+        require(url.isHttps && url.port == 443 && url.username.isEmpty() && url.password.isEmpty() &&
+            url.host in setOf("passport.bilibili.com", "api.bilibili.com", "app.bilibili.com",
+                "api.vc.bilibili.com", "message.bilibili.com", "api.live.bilibili.com", "mall.bilibili.com"))
+        val builder = Request.Builder().url(url).header("Referer", referer)
             .header("User-Agent", AGENT).header("Cache-Control", "no-store")
         if (session != null) builder.header("Cookie", session.cookie())
         if (form != null) {
-            check(session != null || login)
+            check(session != null || login || passportResult)
             builder.post(FormBody.Builder().apply {
                 form.forEach { (name, value) -> add(name, value.toString()) }
                 if (session != null) add(if (host == PASSPORT) "biliCSRF" else "csrf", session.csrf)
             }.build())
         }
+        if (memberBody != null) builder.post(memberBody)
         if (json != null) {
             requireNotNull(session)
             builder.post(json.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -127,11 +187,20 @@ class AccountApi private constructor(private val client: OkHttpClient, private v
         client.newCall(builder.build()).also(onCall).execute().use { response ->
             if (!response.isSuccessful) throw AccountFailure("服务返回 HTTP ${response.code}")
             val root = JSONObject(response.body?.string() ?: throw AccountFailure("服务响应为空"))
+            if (passportResult) {
+                check(host == PASSPORT && session == null)
+                return root
+            }
             if (login) checkPassportResponse(root)
             when (val code = root.getInt("code")) {
                 0 -> Unit
-                -101, -111 -> if (host == "https://app.bilibili.com")
-                    throw AccountFailure("App 授权已失效，请重新登录") else throw Expired()
+                -101, -111 -> when {
+                    memberBody is FormBody -> throw GrantRejected()
+                    session == null && host == "https://app.bilibili.com" -> throw GrantRejected()
+                    path == "/x/tv/playurl" && "access_key" in query -> throw GrantRejected()
+                    host == "https://app.bilibili.com" -> throw AccountFailure("请重新验证客户端授权")
+                    else -> throw Expired()
+                }
                 -352, -412, -403 -> throw AccountFailure("服务要求额外验证，请在官方客户端处理后重试")
                 else -> throw AccountFailure("请求未完成（$code）")
             }

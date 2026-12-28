@@ -37,6 +37,7 @@ data class Reply(
     val count: Int,
     val preview: List<Reply>, val pictures: List<String>,
     val pinned: Boolean = false,
+    val mentions: Set<String>? = null, val hasEmotes: Boolean = false, val goods: Boolean = false,
 )
 
 /** [next] is null at the end of the list. [total] is -1 when the service did not say. */
@@ -131,7 +132,21 @@ internal fun JSONObject.reply(pinned: Boolean = false, nested: Boolean = false):
         preview = if (nested) emptyList() else list("replies").map { it.reply(nested = true) },
         pictures = content.list("pictures").map { it.str("img_src").https() }.filter { it.isNotEmpty() },
         pinned = pinned,
+        mentions = content.optJSONObject("at_name_to_mid")?.let { names ->
+            names.keys().asSequence().filter { names.socialId(it) > 0 }.toSet()
+        },
+        hasEmotes = content.obj("emote").length() > 0,
+        goods = content.hasGoodsLink(),
     )
+}
+
+private fun JSONObject.hasGoodsLink(): Boolean {
+    if ("https://gaoneng.bilibili.com/tetris" in str("message")) return true
+    val links = obj("jump_url")
+    return links.keys().asSequence().any { key ->
+        val extra = links.obj(key).obj("extra")
+        extra.optInt("goods_cm_control") == 1 || extra.has("goods_item_id") || extra.has("goods_prefetched_cache")
+    }
 }
 
 private val tags = Regex("""</?[a-zA-Z][^<>]*>""")

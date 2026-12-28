@@ -78,7 +78,8 @@ internal fun translatedReply(frame: Buffer, rpid: Long): String {
     throw AccountFailure("没有可用的翻译")
 }
 
-internal fun translateReply(client: OkHttpClient, oid: Long, type: Int, rpid: Long): String {
+internal fun translateReply(client: OkHttpClient, oid: Long, type: Int, rpid: Long,
+                            started: (okhttp3.Call) -> Unit = {}): String {
     require(type > 0 && oid > 0 && rpid > 0)
     val proto = Buffer().apply {
         writeByte(8).putNumber(type.toLong())
@@ -90,7 +91,7 @@ internal fun translateReply(client: OkHttpClient, oid: Long, type: Int, rpid: Lo
         .header("grpc-accept-encoding", "gzip").header("Cache-Control", "no-store")
         .post(frame.readByteArray().toRequestBody("application/grpc".toMediaType())).build()
     client.newBuilder().cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)
-        .retryOnConnectionFailure(false).build().newCall(request).execute().use { response ->
+        .retryOnConnectionFailure(false).build().newCall(request).also(started).execute().use { response ->
             if (!response.isSuccessful) throw AccountFailure("翻译服务返回 HTTP ${response.code}")
             val source = response.body?.source() ?: throw AccountFailure("没有可用的翻译")
             if (source.request(MESSAGE_LIMIT + 6)) throw AccountFailure("翻译数据过大")

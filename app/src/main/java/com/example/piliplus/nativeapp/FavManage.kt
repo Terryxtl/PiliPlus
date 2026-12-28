@@ -230,6 +230,7 @@ internal fun FavFolderContent(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { query = input.trim() }))
                 TextButton({ query = input.trim() }) { Text("搜索") }
+                if (!selecting) CloudPlaylistButton(active, CloudSource.Folder(folderId, FAV_ORDERS[order].first, query, searchScope), open)
             }
             if (query.isNotEmpty() && owner) Choices(listOf("本收藏夹", "全部收藏夹"), scope) { scope = it }
             Choices(FAV_ORDERS.map { it.second }, order) { order = it }

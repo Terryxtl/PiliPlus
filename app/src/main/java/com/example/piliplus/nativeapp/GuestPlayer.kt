@@ -1,6 +1,9 @@
 package com.example.piliplus.nativeapp
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -42,10 +45,24 @@ private fun PiliApp.guestSource(url: String, format: String) = run {
     else ProgressiveMediaSource.Factory(factory).setLoadErrorHandlingPolicy(policy).createMediaSource(item)
 }
 
+internal class LiveControls {
+    var muted by mutableStateOf(false)
+    var crop by mutableStateOf(false)
+    var full by mutableStateOf(false)
+}
+
+internal fun retryLiveMedia(http: Int?, error: PlaybackException): Boolean {
+    if (http != null) return http in listOf(500, 502, 503, 504, 408)
+    if (generateSequence<Throwable>(error) { it.cause }.any { it is javax.net.ssl.SSLException }) return false
+    return error.errorCode in listOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT, PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)
+}
+
 @Composable
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlaying: (Boolean) -> Unit,
-                         retry: () -> Unit, startMs: Long = 0, onBlocked: () -> Unit = {}) {
+                         retry: () -> Unit, startMs: Long = 0, controls: LiveControls? = null,
+                         onNetworkFailure: () -> Unit = {}, onBlocked: () -> Unit = {}) {
     val app = LocalApp.current
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -54,6 +71,17 @@ internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlayi
     var failure by remember { mutableStateOf<String?>(null) }
     val player = remember { app.createPlayer() }
     val view = remember { PlayerView(context).apply { useController = !live; this.player = player } }
+    val networkFailure by rememberUpdatedState(onNetworkFailure)
+    // Read snapshot state during composition. Reads confined to SideEffect do not
+    // invalidate this scope when only the button label recomposes.
+    if (controls != null) {
+        val volume = if (controls.muted) 0f else 1f
+        val resize = if (controls.crop) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        SideEffect {
+            if (player.volume != volume) player.volume = volume
+            if (view.resizeMode != resize) view.resizeMode = resize
+        }
+    }
     DisposableEffect(player, lifecycle) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) { state = playbackState }
@@ -63,7 +91,8 @@ internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlayi
             override fun onPlayerError(error: PlaybackException) {
                 val code = generateSequence<Throwable>(error) { it.cause }
                     .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
-                if (code == 403 || code == 401 || code == 451) onBlocked()
+                if (code == 403 || code == 401 || code == 451 || code == 412 || code == 429) onBlocked()
+                else if (live && retryLiveMedia(code, error)) networkFailure()
                 failure = if (code != null) "媒体服务返回 HTTP $code" else "播放失败，请检查网络或刷新"
             }
         }
@@ -106,13 +135,21 @@ internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlayi
                 live -> "直播中"
                 else -> "播放中"
             }, Modifier.align(androidx.compose.ui.Alignment.CenterVertically))
-            TextButton({
-                if (playing) player.pause() else {
-                    if (player.playbackState == Player.STATE_IDLE) player.prepare()
-                    if (live && player.isCurrentMediaItemLive) player.seekToDefaultPosition()
-                    player.play()
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.End) {
+                TextButton({
+                    if (playing) player.pause() else {
+                        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                        if (live && player.isCurrentMediaItemLive) player.seekToDefaultPosition()
+                        player.play()
+                    }
+                }) { Text(if (playing) "暂停" else "播放") }
+                if (controls != null) {
+                    TextButton({ controls.muted = !controls.muted }) { Text(if (controls.muted) "取消静音" else "静音") }
+                    TextButton({ controls.crop = !controls.crop }) { Text(if (controls.crop) "适应" else "铺满") }
+                    TextButton({ controls.full = !controls.full }) { Text(if (controls.full) "退出全屏" else "全屏") }
+                    if (player.isCurrentMediaItemLive) TextButton({ player.seekToDefaultPosition() }) { Text("回到直播") }
                 }
-            }) { Text(if (playing) "暂停" else "播放") }
+            }
         }
     }
 }

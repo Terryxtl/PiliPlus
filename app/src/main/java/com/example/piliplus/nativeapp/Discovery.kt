@@ -12,7 +12,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -25,7 +24,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import kotlinx.coroutines.*
 
 /**
@@ -39,7 +37,7 @@ fun Cover(entry: Entry, open: Open, actions: List<CoverAction> = emptyList(), hi
     Column(Modifier.clickable { open(entry.id) }.padding(5.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1.65f).clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)) {
-            AsyncImage(entry.image, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            ContentImage(entry.image, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
             if (entry.id.startsWith("live:") && entry.info.isNotBlank()) {
                 Surface(Modifier.align(Alignment.BottomStart).padding(5.dp), shape = RoundedCornerShape(6.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = .88f)) {
@@ -163,7 +161,7 @@ internal fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.
         val error = state.error
         val refreshError = error != null && page == 1 && visibleEntries.isNotEmpty()
         fun retry() { state.error = null; state.loading = true }
-        PullToRefreshBox(state.loading && page == 1 && revision > 0, { state.reload() }, Modifier.fillMaxSize()) {
+        Refreshable(state.loading && page == 1 && revision > 0, { state.reload() }, Modifier.fillMaxSize()) {
             LazyVerticalGrid(GridCells.Adaptive(cell), Modifier.fillMaxSize().testTag("feed-grid"), state = grid,
                 contentPadding = PaddingValues(7.dp)) {
                 if (refreshError) item(span = { GridItemSpan(maxLineSpan) }) {
@@ -204,6 +202,9 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
                     session: SearchSession = remember { SearchSession() }) {
     val app = LocalApp.current
     val owner = signedIn()?.profile?.mid ?: 0L
+    val preferences = rememberSettings(app.prefs)
+    val private = AppSettings.incognito.read(preferences)
+    val searchHint = if (private) "" else hint
     val keyboard = LocalSoftwareKeyboardController.current
     val layout = rememberWindowLayout()
     var input by rememberSaveable { mutableStateOf(keyword) }
@@ -221,7 +222,7 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
     val types = mapOf("综合" to "all", "视频" to "video", "番剧" to "media_bangumi", "影视" to "media_ft",
         "直播间" to "live_room", "用户" to "bili_user", "专栏" to "article")
     fun submit(value: String) {
-        val text = value.trim().ifEmpty { hint.trim() }
+        val text = value.trim().ifEmpty { searchHint.trim() }
         if (text.isEmpty()) return
         keyboard?.hide()
         input = text
@@ -267,7 +268,7 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
             IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
             OutlinedTextField(input, { input = it.take(200); if (input.isEmpty()) term = "" },
                 Modifier.weight(1f), placeholder = {
-                    Text(hint.ifBlank { "关键词或 BV 号" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(searchHint.ifBlank { "关键词或 BV 号" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }, singleLine = true,
                 shape = RoundedCornerShape(28.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submit(input) }),
@@ -277,7 +278,7 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
             TextButton({ submit(input) }) { Text("搜索") }
         }
         var hints by remember { mutableStateOf(emptyList<String>()) }
-        LaunchedEffect(input, term) {
+        LaunchedEffect(input, term, private, AppSettings.suggest.read(preferences)) {
             hints = emptyList()
             if (input.isBlank() || input == term || input.contains("://") || videoId(input) != null ||
                 AppSettings.incognito.read(app.prefs) || !AppSettings.suggest.read(app.prefs)) return@LaunchedEffect
@@ -292,10 +293,12 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
                 }
             }
         }
-        val showTrending = AppSettings.hot.read(app.prefs)
+        val showTrending = AppSettings.hot.read(preferences)
+        val showDiscovery = AppSettings.discovery.read(preferences) && !private
         val discover: @Composable (Modifier) -> Unit = { modifier ->
             LazyColumn(modifier.padding(horizontal = 16.dp)) {
-                item {
+                if (private) item { Text("无痕模式 · 已隐藏搜索历史", Modifier.padding(vertical = 12.dp)) }
+                else item {
                     Heading("搜索历史") {
                         TextButton({ app.writes.launch {
                             app.library.remove(Shelf.QUERY, owner = owner)
@@ -308,6 +311,7 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
                         }
                     }
                 }
+                if (showDiscovery) item { DiscoveryWords(::submit) }
                 if (showTrending) item {
                     Heading("热搜")
                     Load(Unit, { app.api.trending() }) { list ->

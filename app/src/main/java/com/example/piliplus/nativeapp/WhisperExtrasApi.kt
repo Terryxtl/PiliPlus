@@ -14,8 +14,7 @@ import java.util.Date
 import java.util.concurrent.TimeUnit
 
 // Private-message extras (H4): upstream lib/pages whisper_settings, whisper_link_setting and
-// whisper_secondary. Upstream reads most of these through the app gRPC gateway, which needs an app
-// access key; this rewrite only holds a web session, so every call here is a web endpoint on
+// whisper_secondary. The calls here use the web endpoints on
 // api.vc.bilibili.com (or api.bilibili.com for relations) through the shared signed gateway.
 
 private const val WHISPER_VC = "https://api.vc.bilibili.com"
@@ -97,7 +96,7 @@ private fun whisperPreview(last: JSONObject?): String {
     return when (last.optInt("msg_type")) {
         1 -> runCatching { JSONObject(last.str("content")).str("content") }.getOrDefault("")
             .ifBlank { "［消息］" }
-        2 -> "［图片］"
+        2, 6 -> "［图片］"
         5 -> "［撤回消息］"
         7, 10, 11, 12, 13, 14, 16 -> last.whisperContent()?.whisperCard(last.optInt("msg_type"))?.text ?: "［分享］"
         else -> "［暂不支持的消息类型］"
@@ -306,7 +305,7 @@ internal fun parseWhisperChat(data: JSONObject, me: Long, peer: Long, group: Boo
         var image: WhisperImage? = null
         val text = when (type) {
             PM_TEXT -> content?.str("content").orEmpty().ifEmpty { "［消息］" }
-            PM_IMAGE -> {
+            PM_IMAGE, 6 -> {
                 val url = content?.str("url").orEmpty().whisperCdn().orEmpty()
                 if (url.isNotEmpty()) image = WhisperImage(url, content!!.optInt("width"), content.optInt("height"))
                 "［图片］"

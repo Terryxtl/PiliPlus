@@ -13,10 +13,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-/**
- * Route page "editProfile": the signed-in account's 账号资料, as upstream member_profile. The signature is
- * edited here (behind a confirmation); nickname, sex, birthday, avatar, 挂件 and 认证 open the official pages.
- */
 @Composable
 fun EditProfilePage(open: Open, back: () -> Unit) {
     val app = LocalApp.current
@@ -35,14 +31,18 @@ fun EditProfilePage(open: Open, back: () -> Unit) {
             var account by remember(loaded) { mutableStateOf(loaded) }
             var editing by remember { mutableStateOf(false) }
             if (fieldToEdit != null) {
-                ContentWidth { SpaceProfileDraft(fieldToEdit, account, open, leave) }
+                ContentWidth { SpaceProfileDraft(fieldToEdit, account, active, open, leave) {
+                    account = it
+                    draft = null
+                    app.note("修改成功")
+                } }
                 return@Load
             }
             ContentWidth { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                ProfileRow("头像", "在网页修改") { open("https://account.bilibili.com/account/face/upload") }
+                SpaceAvatarRow(active, account.face, open) { refresh++ }
                 HorizontalDivider()
                 SpaceField.entries.forEach { field ->
-                    ProfileRow(field.title, field.value(account).ifEmpty { "未设置" }, "预览修改") { draft = field }
+                    ProfileRow(field.title, field.value(account).ifEmpty { "未设置" }, if (active.session.canUseApp()) "修改" else "预览修改") { draft = field }
                 }
                 ProfileRow("个性签名", account.sign.ifEmpty { "这个人很神秘，什么都没有写" }, "修改") { editing = true }
                 HorizontalDivider()
@@ -55,7 +55,7 @@ fun EditProfilePage(open: Open, back: () -> Unit) {
                 }
                 HorizontalDivider()
                 ProfileRow("哔哩哔哩认证", "前往") { open("https://account.bilibili.com/official/mobile/home") }
-                Text("昵称、性别、出生年月和头像只能在官方客户端或网页中修改。", Modifier.padding(16.dp),
+                if (!active.session.canUseApp()) Text("昵称、性别和出生年月需客户端登录，也可前往官方页面修改。", Modifier.padding(16.dp),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } }
             if (editing) SignEditor(active, account.sign, { editing = false }) { sign ->

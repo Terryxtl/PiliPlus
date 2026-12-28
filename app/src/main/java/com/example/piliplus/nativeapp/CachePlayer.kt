@@ -29,7 +29,7 @@ internal fun CachePlayer(uri: String, open: Open, back: () -> Unit) {
     val mode = rememberVideoOrder(local = true, playAll = playAll)
     val ready = snapshot.items.filter { it.state == OfflineState.READY }
     val selected = ready.firstOrNull { it.key == current }
-    val group = if (playAll) ready else ready.filter { it.bvid == selected?.bvid }.sortedBy { it.page }
+    val group = if (playAll) ready else ready.filter { it.group == selected?.group }.sortedBy { it.page }
     val items = if (reverse) group.asReversed() else group
     val index = items.indexOfFirst { it.key == current }
     fun step(direction: Int): (() -> Unit)? = items.adjacent(index, direction, mode.value)?.let { target ->
@@ -49,8 +49,8 @@ internal fun CachePlayer(uri: String, open: Open, back: () -> Unit) {
                     val seek = uri.option("seek")?.takeIf { current == first && it in 0..MAX_POSITION }
                     Playback(media.stream, null, seek ?: offset, null, full, { full = !full },
                         previous = step(-1), next = step(1), cacheKey = current, wide = wide,
-                        order = mode, cached = media.subtitles, switchSource = if (selected == null) null else { ms ->
-                            open("${selected.bvid}?cid=${selected.cid}&seek=$ms")
+                        order = mode, cached = media.subtitles, cachedDm = media.danmaku, switchSource = if (selected == null) null else { ms ->
+                            open(selected.online(ms))
                         })
                 }
             }
@@ -97,7 +97,34 @@ internal fun SwitchPlaybackSource(player: Player, local: Boolean, switch: (Long)
 internal fun offlineSwitch(id: String, cid: Long, open: Open): ((Long) -> Unit)? {
     val app = LocalApp.current
     val snapshot by app.offline.snapshot.collectAsState()
-    val item = snapshot.items.firstOrNull { it.bvid == id && it.cid == cid && it.state == OfflineState.READY }
+    val item = snapshot.items.firstOrNull { it.episode == null && it.bvid == id && it.cid == cid && it.state == OfflineState.READY }
         ?: return null
     return { ms -> open("cache:${item.key}?seek=$ms") }
+}
+
+@Composable
+internal fun OfflineBullets(comments: List<Bullet>, player: Player) {
+    val app = LocalApp.current
+    val block by app.danmakuBlock.state.collectAsState()
+    val cloud = signedIn()?.cloudRules?.collectAsState()?.value
+    val values = rememberSettings(app.prefs)
+    val options = block.options.copy(merge = block.options.merge || AppSettings.mergeDm.read(values))
+    val filtered by produceState(emptyList<Bullet>(), comments, block.filter, cloud?.filter, options) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            options.applyTo(comments, block.filter, cloud?.filter)
+        }
+    }
+    var clock by remember(player) { mutableLongStateOf(player.currentPosition) }
+    LaunchedEffect(player) {
+        while (true) {
+            clock = player.currentPosition
+            kotlinx.coroutines.delay(if (player.isPlaying) 32 else 200)
+        }
+    }
+    var selected by remember(player) { mutableStateOf<Bullet?>(null) }
+    BulletLayer(filtered, { clock }, if (AppSettings.tapDm.read(values)) ({ selected = it }) else null)
+    selected?.let { bullet ->
+        AlertDialog({ selected = null }, title = { Text("离线弹幕") }, text = { Text(bullet.message) },
+            confirmButton = { TextButton({ selected = null }) { Text("关闭") } })
+    }
 }

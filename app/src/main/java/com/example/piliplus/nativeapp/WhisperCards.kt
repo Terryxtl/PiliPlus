@@ -16,8 +16,8 @@ import kotlinx.coroutines.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 
-internal data class WhisperLinkTarget(val label: String, val route: String)
-internal data class WhisperCard(val text: String, val links: List<WhisperLinkTarget>, val cover: String?)
+internal data class WhisperLinkTarget(val label: String, val route: String, val cover: String? = null, val detail: String = "")
+internal data class WhisperCard(val text: String, val links: List<WhisperLinkTarget>, val cover: String?, val subtitle: String = "")
 
 // Remote IM images use only the Bilibili image CDN. Never let stranger-controlled cards
 // request arbitrary hosts on receipt. Text remains readable when an emote is unknown.
@@ -53,12 +53,12 @@ internal fun JSONObject.whisperCard(type: Int): WhisperCard? {
             "［分享］" + str("headline").ifBlank { title }
         }
         10 -> {
-            for (suffix in listOf("", "1", "2", "3")) {
+            for (suffix in listOf("", "_2", "_3", "1", "2", "3")) {
                 feedRoute(str("jump_uri$suffix"))?.let {
                     links += WhisperLinkTarget(str("jump_text$suffix").ifBlank { "查看详情" }, it)
                 }
             }
-            (listOf(title, str("text")) + list("modules").map { it.str("title") + it.str("detail") })
+            (listOf(title, str("text")) + list("modules").map { listOf(it.str("title"), it.str("detail")).filter(String::isNotBlank).joinToString("  ") })
                 .filter(String::isNotBlank).joinToString("\n")
         }
         11 -> {
@@ -83,7 +83,9 @@ internal fun JSONObject.whisperCard(type: Int): WhisperCard? {
         16 -> {
             list("sub_cards").take(20).forEach { sub ->
                 feedRoute(sub.str("jump_url"))?.let {
-                    links += WhisperLinkTarget(sub.str("field1").ifBlank { "查看详情" }, it)
+                    links += WhisperLinkTarget(sub.str("field1").ifBlank { "查看详情" }, it,
+                        sub.str("cover_url").whisperCdn(),
+                        listOf(sub.str("field2"), sub.str("field3")).filter(String::isNotBlank).joinToString("\n"))
                 }
             }
             str("main_title")
@@ -92,7 +94,16 @@ internal fun JSONObject.whisperCard(type: Int): WhisperCard? {
     }
     val cover = listOf(str("thumb"), str("cover"), str("pic_url"), optJSONArray("image_urls")?.optString(0).orEmpty())
         .firstNotNullOfOrNull { it.whisperCdn() }
-    return WhisperCard(text.ifBlank { "［消息卡片］" }, links.distinct(), cover)
+    val subtitle = when (type) {
+        7, 14 -> {
+            val kind = if (type == 14) str("source") else mapOf(2 to "相簿", 5 to "视频", 6 to "专栏",
+                11 to "动态", 16 to "番剧")[optInt("source")].orEmpty()
+            listOf(str("author"), kind).filter(String::isNotBlank).joinToString(" · ")
+        }
+        11 -> optLong("times").takeIf { it > 0 }?.let(::audioClock).orEmpty()
+        else -> ""
+    }
+    return WhisperCard(text.ifBlank { "［消息卡片］" }, links.distinct(), cover, subtitle)
 }
 
 @Composable
@@ -100,7 +111,8 @@ internal fun WhisperCardLinks(card: WhisperCard, active: Active, open: Open) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
-    card.cover?.let { AsyncImage(it, "卡片封面", Modifier.width(192.dp).heightIn(max = 116.dp)) }
+    if (card.subtitle.isNotBlank()) Text(card.subtitle, style = MaterialTheme.typography.bodySmall)
+    card.cover?.let { AsyncImage(whisperMedia(it), "卡片封面", Modifier.width(192.dp).heightIn(max = 116.dp)) }
     card.links.forEach { target ->
         TextButton({
             if (!target.route.startsWith("album:")) open(target.route)
@@ -126,7 +138,13 @@ internal fun WhisperCardLinks(card: WhisperCard, active: Active, open: Open) {
                     }
                 }
             }
-        }, enabled = !loading) { Text(target.label) }
+        }, enabled = !loading) {
+            target.cover?.let { AsyncImage(whisperMedia(it), "子卡片封面", Modifier.width(112.dp).height(63.dp)) }
+            Column(Modifier.padding(start = 6.dp)) {
+                Text(target.label, maxLines = 2)
+                if (target.detail.isNotBlank()) Text(target.detail, style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }
 
@@ -146,7 +164,7 @@ internal fun WhisperText(row: WhisperMessage, modifier: Modifier, color: Color, 
             when {
                 image != null -> {
                     images[token] = InlineTextContent(Placeholder(1.4.em, 1.4.em, PlaceholderVerticalAlign.TextCenter)) {
-                        AsyncImage(image, token, Modifier.fillMaxSize())
+                        AsyncImage(whisperMedia(image), token, Modifier.fillMaxSize())
                     }
                     appendInlineContent(token, token)
                 }

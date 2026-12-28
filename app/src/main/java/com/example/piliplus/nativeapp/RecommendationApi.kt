@@ -46,10 +46,19 @@ internal fun Bili.recommendVideos(page: Int, source: RecommendSource = Recommend
     return feedRows(source, api(path, *feedParams(page, source).toList().toTypedArray()))
 }
 
+// Check the identity before consent. Switching accounts also turns off the old instance's
+// opt-in, but queued work still belongs to an expired identity, not to the new user.
+private fun Accounts.checkRecommendationOwner(owner: Active) {
+    if ((state.value as? Identity.Signed)?.account?.forUse(Purpose.RECOMMEND) !== owner) throw Expired()
+    if (!owner.recommendations.value) throw AccountFailure("个性化推荐已关闭")
+}
+
 internal suspend fun Accounts.personalFeed(owner: Active, page: Int, source: RecommendSource): List<RcmdVideo> =
     cancellableCalls { started ->
-        scoped(owner) { session ->
-            if (!owner.recommendations.value) throw AccountFailure("个性化推荐已关闭")
+        checkRecommendationOwner(owner)
+        if (source == RecommendSource.APP) ensureGrant(owner, Purpose.RECOMMEND, started)
+        scopedFor(owner, Purpose.RECOMMEND) { session ->
+            checkRecommendationOwner(owner)
             val params = feedParams(page, source)
             val api = observing(started)
             val response = if (source == RecommendSource.APP) {
@@ -66,8 +75,10 @@ internal suspend fun Accounts.personalFeed(owner: Active, page: Int, source: Rec
 internal suspend fun Accounts.feedback(owner: Active, reason: FeedReason, undo: Boolean) {
     require(reason.supported && reason.id > 0)
     cancellableCalls { started ->
-        scoped(owner) { session ->
-            if (!owner.recommendations.value) throw AccountFailure("个性化推荐已关闭")
+        checkRecommendationOwner(owner)
+        ensureGrant(owner, Purpose.RECOMMEND, started)
+        scopedFor(owner, Purpose.RECOMMEND) { session ->
+            checkRecommendationOwner(owner)
             val route = if (undo) AppFeedRoute.CANCEL else AppFeedRoute.DISLIKE
             observing(started).appFeed(route, session, mapOf("goto" to reason.goto, "id" to reason.param,
                 (if (reason.feedback) "feedback_id" else "reason_id") to reason.id,

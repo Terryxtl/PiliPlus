@@ -68,9 +68,11 @@ internal class VideoExtrasState {
 @Composable
 internal fun VideoExtrasPanel(bvid: String, cid: Long, upMid: String, extras: VideoExtrasState) {
     val app = LocalApp.current
-    LaunchedEffect(bvid, cid) { extras.load(app.api, bvid, cid) }
-    val chapters = extras.points(cid).orEmpty()
-    var shown by remember(cid) { mutableIntStateOf(-1) }
+    val showChapters = AppSettings.chapters.read(LocalAppearance.current)
+    LaunchedEffect(bvid, cid, showChapters) { if (showChapters) extras.load(app.api, bvid, cid) }
+    val chapters = extras.points(cid).takeIf { showChapters }.orEmpty()
+    val ai = AppSettings.ai.read(LocalAppearance.current)
+    var shown by remember(cid, ai, showChapters) { mutableIntStateOf(-1) }
     val seek: (Long) -> Unit = { seconds ->
         if (!extras.seek(seconds * 1000)) app.note("播放器尚未就绪")
     }
@@ -79,7 +81,7 @@ internal fun VideoExtrasPanel(bvid: String, cid: Long, upMid: String, extras: Vi
             if (chapters.isNotEmpty()) {
                 FilterChip(shown == 0, { shown = if (shown == 0) -1 else 0 }, { Text("章节 · ${chapters.size}") })
             }
-            FilterChip(shown == 1, { shown = if (shown == 1) -1 else 1 }, { Text("AI 摘要") })
+            if (ai) FilterChip(shown == 1, { shown = if (shown == 1) -1 else 1 }, { Text("AI 摘要") })
         }
         when (shown) {
             0 -> Column(Modifier.testTag("viewPoints")) {
@@ -142,8 +144,9 @@ internal fun BoxScope.PlaybackExtras(player: Player, view: PlayerView, extras: V
         extras.attach(seek)
         onDispose { extras.detach(seek) }
     }
-    LaunchedEffect(bvid, cid) { extras.load(app.api, bvid, cid) }
-    val chapters = extras.points(cid)
+    val showChapters = AppSettings.chapters.read(LocalAppearance.current)
+    LaunchedEffect(bvid, cid, showChapters) { if (showChapters) extras.load(app.api, bvid, cid) }
+    val chapters = extras.points(cid).takeIf { showChapters }
     LaunchedEffect(view, chapters) {
         val marks = chapters.orEmpty().map { it.from * 1000 }.filter { it > 0 }.distinct()
         runCatching { view.setExtraAdGroupMarkers(marks.toLongArray(), BooleanArray(marks.size)) }

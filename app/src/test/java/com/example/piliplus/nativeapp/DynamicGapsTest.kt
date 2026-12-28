@@ -183,7 +183,9 @@ class DynamicGapsApiTest {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = L5GapsApp::class)
 class DynamicGapsEntryTest {
-    @get:Rule val rule = createComposeRule()
+    // A suspended fetch must deliver its result on the Compose scheduler, not inline on the IO worker.
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule val rule = createComposeRule(effectContext = kotlinx.coroutines.test.StandardTestDispatcher())
     private val app get() = RuntimeEnvironment.getApplication() as L5GapsApp
     private val posts get() = app.portal.calls.filter { it.method == "POST" }
 

@@ -16,7 +16,7 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.crypto.KeyGenerator
 
-class MemoryVault : Vault {
+open class MemoryVault : Vault {
     private val entries = mutableMapOf<Long, Session>()
     var stored: Session? = null
         set(value) {
@@ -35,9 +35,8 @@ class MemoryVault : Vault {
 }
 
 // The interceptor never calls proceed. All requests and responses remain inside the test process.
-class FakePortal {
+class FakePortal(val vault: MemoryVault = MemoryVault()) {
     val calls = CopyOnWriteArrayList<Request>()
-    val vault = MemoryVault()
     var onCall: (Request) -> String = { error("unconfigured route") }
     var code = 200
     var cookies = true

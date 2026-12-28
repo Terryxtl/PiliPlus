@@ -56,7 +56,7 @@ internal object SearchDefaultWord {
 @Composable
 internal fun SearchDefaultWordEffect() {
     val app = LocalApp.current
-    val enabled = app.prefs.getBoolean(PREF_SEARCH_DEFAULT_WORD, false)
+    val enabled = !AppSettings.incognito.read(app.prefs) && app.prefs.getBoolean(PREF_SEARCH_DEFAULT_WORD, false)
     LaunchedEffect(enabled) {
         if (enabled) SearchDefaultWord.refresh(app.api) else SearchDefaultWord.clear()
     }
@@ -72,7 +72,8 @@ internal fun HomeMailButton(open: Open) {
     val app = LocalApp.current
     val owner = signedIn()
     LaunchedEffect(owner) { owner?.unread?.refresh(app.accounts, owner) }
-    val counts = owner?.unread?.counts ?: emptyMap()
+    val allCounts = owner?.unread?.counts ?: emptyMap()
+    val counts = if (AppSettings.hideLikes.read(LocalAppearance.current)) allCounts - Inbox.LIKES else allCounts
     var seen by remember(owner) { mutableStateOf<Map<Inbox, Int>?>(null) }
     val badge = if (seen == counts) null else unreadBadge(counts, unreadTypes(app.prefs), badgeMode(app.prefs))
     IconButton({
@@ -124,8 +125,12 @@ internal fun DynamicAuthorMenu(mid: String, name: String, hidden: () -> Unit) {
     }
 }
 
-internal fun PiliApp.feedbackPrefs(owner: Active?) = if (owner == null) prefs else
-    getSharedPreferences("feedback_" + owner.profile.mid, android.content.Context.MODE_PRIVATE)
+internal fun PiliApp.feedbackPrefs(owner: Active?) = feedbackPrefs(owner?.profile?.mid ?: 0L)
+
+internal fun feedbackFile(owner: Long) = if (owner == 0L) "settings" else "feedback_$owner"
+
+internal fun PiliApp.feedbackPrefs(owner: Long) =
+    getSharedPreferences(feedbackFile(owner), android.content.Context.MODE_PRIVATE)
 
 internal fun blockUploaderAction(app: PiliApp, owner: Active?) =
     CoverAction({ entry ->
@@ -169,7 +174,7 @@ internal suspend fun filteredRecommend(app: PiliApp, page: Int, source: Recommen
 internal fun FeedSettingsPage(open: Open, back: () -> Unit) {
     val app = LocalApp.current
     val prefs = app.prefs
-    val local = app.feedbackPrefs(signedIn())
+    val local = app.feedbackPrefs(signedIn()?.forUse(Purpose.RECOMMEND))
     var revision by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         Heading("推荐与动态过滤", back)

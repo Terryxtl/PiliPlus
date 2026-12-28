@@ -109,6 +109,24 @@ class IncomingVideoTest {
         rule.waitUntil(UI_WAIT) { rule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
         return rule.onNodeWithText(text)
     }
+    private fun assertReplyLocated() {
+        // LazyColumn may precompose the anchor before its automatic scroll is laid out.
+        // Observe the viewport without scrolling it on behalf of the app.
+        val previous = rule.mainClock.autoAdvance
+        rule.mainClock.autoAdvance = false
+        try {
+            rule.waitUntil(UI_WAIT) {
+                rule.mainClock.advanceTimeByFrame()
+                rule.onAllNodesWithText("定位的回复").fetchSemanticsNodes().isNotEmpty() &&
+                    rule.onNodeWithText("定位的回复").isDisplayed()
+            }
+            rule.onNodeWithText("定位的回复").assertIsDisplayed()
+        } catch (e: ComposeTimeoutException) {
+            throw AssertionError("Reply never became visible.\n" + rule.onRoot().printToString(), e)
+        } finally {
+            rule.mainClock.autoAdvance = previous
+        }
+    }
     private fun click(text: String) {
         val item = shown(text)
         if (!item.isDisplayed()) item.performScrollTo()
@@ -194,12 +212,12 @@ class IncomingVideoTest {
         send("https://space.bilibili.com/42")
         shown("合成空间")
         send("bilibili://following/detail/81?comment_root_id=7&comment_secondary_id=9")
-        shown("定位的回复").assertIsDisplayed()
+        assertReplyLocated()
         back()
         click("正文")
         shown("合成动态正文")
         send("https://www.bilibili.com/read/cv42?comment_root_id=7&comment_secondary_id=9")
-        shown("定位的回复").assertIsDisplayed()
+        assertReplyLocated()
         val requests = app.portal.calls.filter { it.url.encodedPath.endsWith("/reply/reply") }
         assertEquals(listOf("81", "81", "42", "42"), requests.map { it.url.queryParameter("oid") })
         assertEquals(listOf("17", "17", "12", "12"), requests.map { it.url.queryParameter("type") })
@@ -266,7 +284,7 @@ class IncomingVideoTest {
         send("http://m.bilibili.com/read/cv42")
         shown("专栏详情")
         send("$LINK?comment_root_id=7&comment_secondary_id=9")
-        shown("定位的回复").assertIsDisplayed()
+        assertReplyLocated()
         shown("评论").assertIsSelected()
         val requests = app.portal.calls.filter { it.url.encodedPath.endsWith("/reply/reply") }
         assertEquals(listOf("1", "2"), requests.map { it.url.queryParameter("pn") })

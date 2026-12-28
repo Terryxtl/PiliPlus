@@ -21,7 +21,10 @@ class PlayerApp : TestApp() {
         prefs.edit().putBoolean("auto", false).putBoolean("dm", false).apply()
     }
     override fun createPlayer() = TestExoPlayerBuilder(this).setClock(androidx.media3.common.util.Clock.DEFAULT).build().also { active = it }
-    override fun sourceFor(stream: Stream, item: Entry?) = mapMedia(stream).source(this, item).also { last = stream }
+    override fun sourceFor(stream: Stream, item: Entry?) = mapMedia(stream).source(this, item).also {
+        assertSame("Media source delivered off the player thread", active!!.applicationLooper, android.os.Looper.myLooper())
+        last = stream
+    }
     override val api = Bili { url ->
         when {
             "/nav" in url -> """{"code":-101,"data":{"wbi_img":{"img_url":"0123456789abcdef0123456789abcdef.png","sub_url":"0123456789abcdef0123456789abcdef.png"}}}"""
@@ -49,10 +52,12 @@ class PlayerEntryTest {
         rule.onNodeWithText(text).performClick()
     }
     private fun ready() {
+        // Wait for both the composed surface and the Media3 callback on Robolectric's paused looper.
+        val surface = rule.onNodeWithTag("videoSurface")
         rule.waitUntil(UI_WAIT) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(30, java.util.concurrent.TimeUnit.MILLISECONDS)
             app.active?.playerError?.let { throw it }
-            app.active?.playbackState == Player.STATE_READY
+            surface.isDisplayed() && app.active?.playbackState == Player.STATE_READY
         }
     }
 
@@ -70,7 +75,9 @@ class PlayerEntryTest {
         ready()
         press("480P")
         press("360P")
-        rule.waitUntil(UI_WAIT) { app.last?.quality == 16 }
+        rule.waitUntil(UI_WAIT) {
+            rule.onAllNodesWithText("360P").fetchSemanticsNodes().isNotEmpty() && app.last?.quality == 16
+        }
         rule.waitForIdle()
         assertSame(player, app.active)
         ready()
@@ -83,7 +90,10 @@ class PlayerEntryTest {
         }
         rule.onNodeWithText("音轨 · 192K").performScrollTo().performClick()
         press("64K")
-        rule.waitUntil(UI_WAIT) { app.last?.audio?.endsWith("30216.m4a") == true }
+        rule.waitUntil(UI_WAIT) {
+            rule.onAllNodesWithText("音轨 · 64K").fetchSemanticsNodes().isNotEmpty() &&
+                app.last?.audio?.endsWith("30216.m4a") == true
+        }
         ready()
         assertTrue(app.last!!.audio!!.endsWith("30216.m4a"))
         rule.onNodeWithText("字幕").performScrollTo().performClick()
@@ -93,6 +103,7 @@ class PlayerEntryTest {
         press("退出全屏")
         rule.onNodeWithContentDescription("返回").performClick()
         see("测试投稿")
+        rule.runOnIdle { assertTrue(player.isReleased) }
         assertEquals(2300L, runBlocking { app.resumePosition(Shelf.HISTORY, "BV17x411w7KC#0") })
         press("测试投稿")
         see("480P")

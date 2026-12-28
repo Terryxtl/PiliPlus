@@ -300,11 +300,12 @@ private fun WhisperFolded(active: Active, kind: WhisperFoldedKind, open: Open, b
     val read: () -> Unit = {
         page.rows = page.rows.map { if (it.talker == current?.talker && it.group == current.group) it.copy(unread = 0) else it }
     }
+    val clearSelection: () -> Unit = { if (chosen?.group == true) chosen = null }
     if (!split) {
-        if (current == null) ContentWidth { WhisperThreadList(kind, page, ::fetch, pick, null, back) }
+        if (current == null) ContentWidth { WhisperThreadList(active, open, clearSelection, kind, page, ::fetch, pick, null, back) }
         else key(current.talker, current.group) { WhisperConversation(active, current.talker, current.name, open, leave, group = current.group, read = read) }
     } else TwoPane(layout, primaryWeight = .42f, primary = { pane ->
-        WhisperThreadList(kind, page, ::fetch, pick, current, back, pane)
+        WhisperThreadList(active, open, clearSelection, kind, page, ::fetch, pick, current, back, pane)
     }, secondary = { pane ->
         if (current == null) Box(pane, contentAlignment = Alignment.Center) {
             Text("选择一个会话查看", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -314,11 +315,13 @@ private fun WhisperFolded(active: Active, kind: WhisperFoldedKind, open: Open, b
 
 @Composable
 private fun WhisperThreadList(
+    active: Active, open: Open, clearSelection: () -> Unit,
     kind: WhisperFoldedKind, page: WhisperPage<WhisperThread, Long>, fetch: (Boolean) -> Unit,
     pick: (WhisperThread) -> Unit, current: WhisperThread?, back: () -> Unit, modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth()) {
         Heading(kind.title, back) {
+            if (kind == WhisperFoldedKind.GROUP) GroupActions(active, page, null, open, clearSelection)
             TextButton({ fetch(true) }, enabled = !page.busy) { Text("刷新") }
         }
         val threads = page.rows
@@ -329,7 +332,8 @@ private fun WhisperThreadList(
                 else ListItemDefaults.colors()
                 ListItem({ Text(row.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     Modifier.clickable { pick(row) },
-                    leadingContent = { WhisperAvatar(row.face) },
+                    leadingContent = { WhisperAvatar(row.face.whisperCdn().orEmpty()) },
+                    trailingContent = { if (row.group) GroupActions(active, page, row, open, clearSelection) },
                     supportingContent = {
                         Column {
                             Text(row.preview, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -351,7 +355,7 @@ private fun WhisperThreadList(
 
 /** Upstream's member report: 举报内容 (at least one) and an optional 举报理由, then a confirmation before sending. */
 @Composable
-private fun WhisperReportDialog(active: Active, mid: Long, name: String, dismiss: () -> Unit) {
+internal fun WhisperReportDialog(active: Active, mid: Long, name: String, dismiss: () -> Unit) {
     val app = LocalApp.current
     var reasons by remember { mutableStateOf(emptySet<Int>()) }
     var reasonV2 by remember { mutableStateOf<Int?>(null) }

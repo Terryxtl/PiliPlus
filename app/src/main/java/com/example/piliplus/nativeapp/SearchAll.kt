@@ -22,7 +22,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 
 // Port of upstream lib/pages/search_panel/all: the 综合 tab. The first page shows the
 // bangumi, film, user and live groups above the video results; later pages add videos only.
@@ -107,7 +106,7 @@ private fun SearchAllGroup(group: SearchGroup, cell: androidx.compose.ui.unit.Dp
 
 @Composable
 private fun SearchAllPoster(entry: Entry, modifier: Modifier) {
-    AsyncImage(entry.image, null, modifier.aspectRatio(.75f).clip(RoundedCornerShape(8.dp))
+    ContentImage(entry.image, null, modifier.aspectRatio(.75f).clip(RoundedCornerShape(8.dp))
         .background(MaterialTheme.colorScheme.surfaceVariant), contentScale = ContentScale.Crop)
 }
 
@@ -119,7 +118,7 @@ internal fun SearchAllUser(entry: Entry, open: Open) {
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
         },
         leadingContent = {
-            AsyncImage(entry.image, null, Modifier.size(48.dp).clip(CircleShape)
+            ContentImage(entry.image, null, Modifier.size(48.dp).clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant), contentScale = ContentScale.Crop)
         })
 }

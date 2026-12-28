@@ -1,8 +1,6 @@
 package com.example.piliplus.nativeapp
 
-import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.AtomicFile
 import kotlinx.coroutines.*
@@ -22,19 +20,32 @@ internal data class OfflineItem(
     val state: OfflineState = OfflineState.QUEUED, val error: String = "",
     val size: Long = 0, val position: Long = 0,
     val options: OfflineOptions = OfflineOptions(), val audioSize: Long = 0, val captionSize: Long = 0,
-    val downloaded: Long = 0, val expected: Long = 0
+    val downloaded: Long = 0, val expected: Long = 0,
+    val episode: OfflineEpisode? = null, val segments: List<OfflineSegment> = emptyList(),
+    val dmSize: Long = 0, val retries: Int = 0, val retryAt: Long = 0
 ) {
     init {
-        require(videoId(bvid) == bvid && cid > 0 && quality in listOf(16, 32, 64, 80))
+        require((videoId(bvid) == bvid || episode != null && bvid.isEmpty()) && cid > 0 && quality in offlineLevels)
+        require(segments.isEmpty() || segments.size in 2..256 && options.format == OfflineFormat.MP4 &&
+            segments.sumOf { it.size } == size - captionSize - dmSize - audioSize)
     }
 
-    val videoSize get() = size - audioSize - captionSize
+    val videoSize get() = size - audioSize - captionSize - dmSize
     val page get() = part.substringBefore(' ').removePrefix("P").toIntOrNull()?.coerceAtLeast(1) ?: 1
-    val link get() = "${REFERER}video/$bvid/?p=$page&cid=$cid"
-    val key get() = "$bvid-$cid"
+    val link get() = episode?.url ?: "${REFERER}video/$bvid/?p=$page&cid=$cid"
+    val group get() = episode?.group ?: bvid
+    val key get() = if (episode == null) "$bvid-$cid" else "$group-${episode.id}-$cid"
+    fun online(seek: Long = 0) = when (episode?.kind) {
+        OfflineKind.COURSE -> episode.url
+        OfflineKind.SEASON -> "ep:${episode.id}?seek=$seek"
+        null -> "$bvid?cid=$cid&seek=$seek"
+    }
     fun json() = JSONObject().put("bvid", bvid).put("cid", cid).put("title", title)
         .put("part", part).put("quality", quality).put("state", state.name)
         .put("format", options.format.name).put("audioId", options.audioId).put("subtitles", options.subtitles)
+        .put("codec", options.codec.name).put("danmaku", options.danmaku).put("dmSize", dmSize)
+        .put("episode", episode?.json()).put("segments", JSONArray(segments.map { it.json() }))
+        .put("retries", retries).put("retryAt", retryAt)
         .put("audioSize", audioSize).put("captionSize", captionSize)
         .put("error", error).put("size", size).put("position", position)
 
@@ -43,7 +54,11 @@ internal data class OfflineItem(
         OfflineState.valueOf(data.getString("state")), data.getString("error"),
         data.getLong("size"), data.getLong("position"),
         OfflineOptions(OfflineFormat.valueOf(data.optString("format", "MP4")), data.optInt("audioId"),
-            data.optBoolean("subtitles")), data.optLong("audioSize"), data.optLong("captionSize"))
+            data.optBoolean("subtitles"), VideoCodec.valueOf(data.optString("codec", "AVC")),
+            data.optBoolean("danmaku")), data.optLong("audioSize"), data.optLong("captionSize"),
+        episode = data.optJSONObject("episode")?.let(::OfflineEpisode),
+        segments = data.list("segments").map { OfflineSegment(it.getLong("size"), it.getLong("duration")) },
+        dmSize = data.optLong("dmSize"), retries = data.optInt("retries"), retryAt = data.optLong("retryAt"))
 }
 
 internal data class OfflineSnapshot(
@@ -58,7 +73,9 @@ internal class OfflineQueue(
     private val root: File,
     private val network: (Boolean) -> Network?,
     private val client: (Network) -> OkHttpClient = ::offlineClient,
-    private val free: () -> Long = { root.usableSpace }
+    private val free: () -> Long = { root.usableSpace },
+    private val account: () -> Active? = { null },
+    private val retryDelay: Long = 5_000
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val events = Channel<suspend () -> Unit>(Channel.UNLIMITED)
@@ -70,6 +87,8 @@ internal class OfflineQueue(
     @Volatile private var transfer: OfflineTransfer? = null
     private var worker: Job? = null
     private var bound: Network? = null
+    private var boundAccount: Active? = null
+    private var wake: Job? = null
     private val initialized = CompletableDeferred<Unit>()
 
     init {
@@ -104,12 +123,11 @@ internal class OfflineQueue(
         }
     }
 
-    fun watch(manager: ConnectivityManager) {
-        manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = changed()
-            override fun onLost(network: Network) = changed()
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = changed()
-        })
+    suspend fun ready() = initialized.await()
+
+    suspend fun flush() {
+        val saved = CompletableDeferred<Unit>()
+        if (events.trySend { saved.complete(Unit) }.isSuccess) saved.await()
     }
 
     private fun post(action: suspend () -> Unit) { events.trySend(action) }
@@ -128,14 +146,18 @@ internal class OfflineQueue(
         mutable.value = current.copy(items = items, wifiOnly = wifi, free = free(), warning = "")
     }
 
-    fun enqueue(detail: Detail, parts: Set<Long>, quality: Int, options: OfflineOptions = OfflineOptions()) = post {
+    fun enqueue(detail: Detail, parts: Set<Long>, quality: Int, options: OfflineOptions = OfflineOptions(),
+                catalog: CacheCatalog? = null) = post {
         if (!detail.offlineAllowed) {
             mutable.value = current.copy(warning = "服务未授权离线缓存")
             return@post
         }
         val additions = detail.parts.mapIndexedNotNull { i, part ->
-            if (part.cid !in parts) null else OfflineItem(detail.video.id, part.cid, detail.video.title,
-                "P${i + 1} ${part.name}", quality, options = options)
+            if (part.cid !in parts) return@mapIndexedNotNull null
+            val episode = catalog?.episodes?.singleOrNull { it.cid == part.cid }
+            if (catalog != null && episode == null) return@mapIndexedNotNull null
+            OfflineItem(episode?.bvid ?: detail.video.id, part.cid, detail.video.title,
+                "P${i + 1} ${part.name}", quality, options = options, episode = episode?.target)
         }
         save((current.items + additions).distinctBy { it.key })
     }
@@ -158,7 +180,7 @@ internal class OfflineQueue(
     fun resume(key: String) = resume(setOf(key))
     fun resume(keys: Set<String>) = post {
         save(current.items.map {
-            if (it.key in keys && it.state != OfflineState.READY) it.copy(state = OfflineState.QUEUED, error = "")
+            if (it.key in keys && it.state != OfflineState.READY) it.copy(state = OfflineState.QUEUED, retries = 0, retryAt = 0, error = "")
             else it
         })
     }
@@ -170,7 +192,7 @@ internal class OfflineQueue(
                 it.key !in keys || it.state == OfflineState.READY -> it
                 !root.resolve(it.key).deleteRecursively() ->
                     it.copy(state = OfflineState.FAILED, error = "无法清理断点，请检查存储")
-                else -> it.copy(state = OfflineState.QUEUED, error = "", downloaded = 0, expected = 0)
+                else -> it.copy(state = OfflineState.QUEUED, retries = 0, retryAt = 0, error = "", downloaded = 0, expected = 0)
             }
         })
     }
@@ -191,14 +213,19 @@ internal class OfflineQueue(
         if (state == OfflineState.READY) return this
         val dir = root.resolve(key)
         val total = runCatching { dir.resolve("total").readText().toLong() }.getOrDefault(0)
-        return copy(downloaded = dir.resolve("media.mp4").length() + dir.resolve("audio.m4a").length(),
+        return copy(downloaded = dir.listFiles().orEmpty().filter { it.name.endsWith(".mp4") || it.name == "audio.m4a" }
+            .sumOf { it.length() },
             expected = total)
     }
 
     private fun intact(item: OfflineItem): Boolean {
         val dir = root.resolve(item.key)
+        val videos = item.segments.map { it.size }.ifEmpty { listOf(item.videoSize) }
         return item.size > 0 &&
-            (item.options.format == OfflineFormat.AUDIO || item.videoSize > 0 && dir.resolve("media.mp4").length() == item.videoSize) &&
+            (item.options.format == OfflineFormat.AUDIO || videos.indices.all {
+                videos[it] > 0 && dir.resolve(mediaName(it)).length() == videos[it]
+            }) &&
+            (item.dmSize == 0L || dir.resolve("danmaku.json").length() == item.dmSize) &&
             (item.options.format == OfflineFormat.MP4 || item.audioSize > 0 && dir.resolve("audio.m4a").length() == item.audioSize) &&
             (item.captionSize == 0L || dir.resolve("captions.json").length() == item.captionSize)
     }
@@ -222,10 +249,15 @@ internal class OfflineQueue(
         val dir = root.resolve(item.key)
         fun local(name: String) = Uri.fromFile(dir.resolve(name)).toString()
         val audio = if (item.audioSize > 0) local("audio.m4a") else null
-        val video = if (item.videoSize > 0) local("media.mp4") else null
+        val videos = when {
+            item.segments.isNotEmpty() -> item.segments.indices.map { local(mediaName(it)) }
+            item.videoSize > 0 -> listOf(local("media.mp4"))
+            else -> emptyList()
+        }
         val subtitles = if (item.captionSize > 0) dir.resolve("captions.json").cachedCaptions() else emptyList()
-        return OfflinePlayback(Stream(listOf(video ?: checkNotNull(audio)), audio.takeIf { video != null },
-            item.quality, emptyList()), item.position, subtitles)
+        val dm = if (item.dmSize > 0) dir.resolve("danmaku.json").cachedDanmaku() else emptyList()
+        return OfflinePlayback(Stream(videos.ifEmpty { listOf(checkNotNull(audio)) }, audio.takeIf { videos.isNotEmpty() },
+            item.quality, emptyList(), lengths = item.segments.map { it.duration }), item.position, subtitles, dm)
     }
 
     fun position(key: String, offset: Long) = post {
@@ -242,6 +274,7 @@ internal class OfflineQueue(
         transfer = null
         worker = null
         bound = null
+        boundAccount = null
         mutable.value = current.copy(active = null, bytes = 0, total = 0, free = free(),
             items = current.items.map { if (it.key == current.active) it.withProgress() else it })
     }
@@ -249,10 +282,22 @@ internal class OfflineQueue(
     private suspend fun pump() {
         if (closing) return
         val available = network(current.wifiOnly)
-        if (transfer != null && available != bound) stop()
+        val active = account()
+        if (transfer != null && (available != bound || active !== boundAccount)) stop()
         if (transfer != null || available == null) return
-        val item = current.items.firstOrNull { it.state == OfflineState.QUEUED } ?: return
-        val attempt = OfflineTransfer(client(available), free) { network(current.wifiOnly) == available }
+        wake?.cancel()
+        val now = System.currentTimeMillis()
+        val pending = current.items.filter { it.state == OfflineState.QUEUED }
+        val item = pending.firstOrNull { it.retryAt <= now || it.retryAt > now + 60_000 }
+        if (item == null) {
+            val earliest = pending.minOfOrNull { it.retryAt } ?: return
+            wake = scope.launch { delay(earliest - now); changed() }
+            return
+        }
+        boundAccount = active
+        val attempt = OfflineTransfer(client(available), free, active?.session) {
+            network(current.wifiOnly) == available && account() === active
+        }
         transfer = attempt
         bound = available
         mutable.value = current.copy(active = item.key)
@@ -271,12 +316,16 @@ internal class OfflineQueue(
                 if (closing || transfer !== attempt) return@post
                 clearActive()
                 val error = result.exceptionOrNull()
-                if (error != null && available != network(current.wifiOnly)) return@post
+                if (active !== account() || available != network(current.wifiOnly)) return@post
                 update(item.key) {
                     if (error == null) {
                         val files = result.getOrThrow()
                         it.copy(state = OfflineState.READY, size = files.total, audioSize = files.audio,
-                            captionSize = files.captions, downloaded = 0, expected = 0)
+                            captionSize = files.captions, downloaded = 0, expected = 0, segments = files.segments,
+                            dmSize = files.dm, retries = 0, retryAt = 0, error = "")
+                    } else if (error.transientDownload() && it.retries < 3) {
+                        it.copy(retries = it.retries + 1,
+                            retryAt = System.currentTimeMillis() + retryDelay * (1L shl it.retries))
                     }
                     else it.copy(state = OfflineState.FAILED, error = when (error) {
                         is OfflineError -> error.message!!
@@ -291,6 +340,10 @@ internal class OfflineQueue(
             }
         }
     }
+
+    private fun Throwable.transientDownload() = this is java.net.SocketTimeoutException ||
+        this is java.net.ConnectException || this is java.net.UnknownHostException ||
+        this is OfflineError && listOf(500, 502, 503, 504).any { message?.startsWith("服务返回 HTTP $it") == true }
 
     internal suspend fun shutdown() {
         // A blocked read may return immediately after stop(). Its cancellation must

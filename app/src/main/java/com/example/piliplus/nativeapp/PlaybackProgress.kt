@@ -9,7 +9,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 // One instance per player. Only the report queue touches checkedConsent.
 internal class PlaybackReports(private val app: PiliApp, private val owner: Active,
-                               private val bvid: String, private val cid: Long) {
+                               private val bvid: String, private val cid: Long,
+                               private val episode: EpisodeMedia? = null) {
     private var checkedConsent: Any? = null
     private var queuedConsent: Any? = null
     private var lastSeconds = 0L
@@ -24,15 +25,18 @@ internal class PlaybackReports(private val app: PiliApp, private val owner: Acti
         app.reports.launch {
             if (!allowed()) return@launch
             try {
-                app.accounts.scoped(owner) { session ->
+                app.accounts.scopedFor(owner, Purpose.HISTORY) { session ->
                     if (checkedConsent !== consent) {
                         if (historyPaused(session)) {
                             if (owner.stopReporting(consent)) app.note("账号已暂停观看记录，未上传播放进度")
-                            return@scoped
+                            return@scopedFor
                         }
                         checkedConsent = consent
                     }
-                    if (allowed()) heartbeat(session, bvid, cid, seconds)
+                    if (allowed()) {
+                        if (episode == null) heartbeat(session, bvid, cid, seconds)
+                        else episodeHeartbeat(session, episode, seconds)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -49,7 +53,7 @@ internal suspend fun PiliApp.loadVideoStart(detail: Detail, route: String, accou
     if (account == null || '@' in route || route.option("seek") != null ||
         !prefs.getBoolean("resume", true) || prefs.getBoolean("private", false))
         return videoStart(detail, route, account)
-    if (account.reportHistory.value) reports.async { Unit }.await()
+    if (account.forUse(Purpose.HISTORY)?.reportHistory?.value == true) reports.async { Unit }.await()
     return suspendCancellableCoroutine { continuation ->
         val pending = AtomicReference<Call>()
         continuation.invokeOnCancellation { pending.get()?.cancel() }
@@ -85,12 +89,13 @@ internal fun PiliApp.videoStart(detail: Detail, route: String, account: Active?,
     if (account == null) return VideoStart(index, null)
     // A valid remote zero means restart. Only missing history can fall back to this UID's local part.
     val fallback = VideoStart(index, null)
-    val key = account.profile.webKey
+    val history = account.forUse(Purpose.HISTORY) ?: return fallback
+    val key = history.profile.webKey
     if (key.length < 59) return fallback
     return try {
         val params = mapOf("bvid" to detail.video.id, "cid" to detail.parts[index].cid)
         val query = signedQuery(params, key, System.currentTimeMillis() / 1000)
-        val info = accounts.scoped(account) { observing(started).signed("/x/player/wbi/v2?$query", it) }
+        val info = accounts.scopedFor(history, Purpose.HISTORY) { observing(started).signed("/x/player/wbi/v2?$query", it) }
         val last = info.str("last_play_cid").positiveId() ?: return fallback
         val match = detail.parts.indexOfFirst { it.cid == last }
         if (match < 0 || (requested != null && requested != match)) return fallback

@@ -2,6 +2,7 @@ package com.example.piliplus.nativeapp
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.util.Base64
 import android.util.JsonReader
 import android.util.JsonToken
 import org.json.JSONArray
@@ -90,8 +91,8 @@ private fun readArchive(bytes: ByteArray): Migration {
         while (true) {
             val name = zip.nextEntry?.name ?: break
             requireBackup(seen.add(name) && seen.size <= 32 && '/' !in name && '\\' !in name)
-            // Never deserialize accounts, replies, fonts or other unrelated archive entries.
-            val part = if (name in listOf("meta.json", "setting.json", "search.json")) ByteArrayOutputStream() else null
+            // Account data and unknown entries are counted, never retained or deserialized.
+            val part = if (name in listOf("meta.json", "setting.json", "search.json", "blacklist.json", "reply.json", FONT_ENTRY)) ByteArrayOutputStream() else null
             while (true) {
                 val count = zip.read(buffer)
                 if (count < 0) break
@@ -112,10 +113,13 @@ private fun readArchive(bytes: ByteArray): Migration {
     val notes = buildList {
         if (version != 65536) add("归档次版本较新，仅迁移已识别的数据")
         if (meta.opt("appName") != "PiliPlus") add("应用名称不一致，请核对来源")
-        if (parts.size != seen.size) add("仅读取设置和搜索历史，忽略账号、评论、字体等其他文件")
+        if (parts.size != seen.size) add("已忽略账号或其他不支持的文件")
     }
+    val messages = notes.toMutableList()
+    fun array(name: String) = parts[name]?.let { JSONArray(it.checkedJson()) }
+    val extras = readExtras(array("blacklist.json"), array("reply.json"), parts[FONT_ENTRY], messages)
     return migrateUpstream(parts["setting.json"]?.let { JSONObject(it.checkedJson()) },
-        parts["search.json"]?.let { JSONArray(it.checkedJson()) }, notes)
+        array("search.json"), messages, extras)
 }
 
 private fun checksum(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
@@ -221,7 +225,12 @@ private fun checkedNative(doc: JSONObject, legacy: Boolean): Migration {
             }
         }
     }
-    val data = decodeBackup(doc.toString())
-    requireBackup(data.prefs.isNotEmpty() || data.library.isNotEmpty(), "未选择可恢复的内容")
+    val extras = readExtras(
+        if (doc.has("blacklist")) doc.getJSONArray("blacklist") else null,
+        if (doc.has("replies")) doc.getJSONArray("replies") else null,
+        if (doc.has("font")) Base64.decode(doc.get("font") as String, Base64.NO_WRAP) else null, notes)
+    doc.remove("font")
+    val data = decodeBackup(doc.toString()).copy(extras = extras)
+    requireBackup(data.hasContent(), "未选择可恢复的内容")
     return Migration(data, if (legacy) "原生 v1" else "原生 v2 · 校验通过", notices = notes.distinct())
 }

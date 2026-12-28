@@ -118,6 +118,7 @@ internal fun LaterHome(active: Active, open: Open, back: () -> Unit) {
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { query = input.trim() }))
                     TextButton({ query = input.trim() }) { Text("搜索") }
+                    if (!selecting) CloudPlaylistButton(active, CloudSource.Later(current, asc, query), open)
                 }
                 val visibleItems = items
                 LazyColumn(Modifier.fillMaxWidth().weight(1f)) {

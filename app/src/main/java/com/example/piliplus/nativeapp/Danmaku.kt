@@ -1,6 +1,11 @@
 package com.example.piliplus.nativeapp
 
 import android.graphics.Paint
+import android.graphics.LinearGradient
+import android.graphics.Shader
+import android.graphics.Typeface
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
 import android.util.Xml
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -26,7 +31,8 @@ import java.util.zip.InflaterInputStream
 
 /** [user] is the sender hash from the XML `p` attribute (CRC32 of the UID in hex), empty when absent. */
 data class Bullet(val ms: Long, val mode: Int, val color: Int, val message: String, val user: String = "",
-                  val id: Long = 0, val likes: Long = 0, val weight: Int = 0, val fontSize: Int = 25)
+                  val id: Long = 0, val likes: Long = 0, val weight: Int = 0, val fontSize: Int = 25,
+                  val vip: Boolean = false, val motion: DmMotion? = null)
 
 internal fun parseDanmaku(bytes: ByteArray): List<Bullet> {
     val input = ByteArrayInputStream(bytes)
@@ -41,11 +47,12 @@ internal fun parseDanmaku(bytes: ByteArray): List<Bullet> {
             if (args.size < 4) continue
             val ms = args[0].toDoubleOrNull()?.times(1000)?.toLong() ?: continue
             val mode = args[1].toIntOrNull() ?: continue
-            if (mode !in 1..5 || ms < 0) continue
+            if (mode !in 1..7 || ms < 0) continue
             val color = args[3].toIntOrNull() ?: 0xffffff
             val user = args.getOrNull(6)?.trim()?.take(16).orEmpty()
-            bullets.add(Bullet(ms, mode, color or (0xff shl 24), parser.nextText().take(120), user,
-                args.getOrNull(7)?.toLongOrNull() ?: 0L))
+            Bullet(ms, mode, color or (0xff shl 24), parser.nextText().take(if (mode == 7) 4097 else 120), user,
+                args.getOrNull(7)?.toLongOrNull() ?: 0L, fontSize = args[2].toIntOrNull() ?: 25)
+                .decodeMotion()?.let(bullets::add)
         }
         bullets.sortedBy(Bullet::ms)
     }
@@ -53,7 +60,7 @@ internal fun parseDanmaku(bytes: ByteArray): List<Bullet> {
 
 @Composable
 fun Overlay(cid: Long, player: Player, sent: SentBullets? = null) {
-    key(cid, player) { VideoBullets(cid, player, sent) }
+    key(cid, player, signedIn()) { VideoBullets(cid, player, sent) }
 }
 
 @Composable
@@ -78,10 +85,14 @@ private fun VideoBullets(cid: Long, player: Player, sent: SentBullets?) {
         // Keep the previous segment's tail at the boundary. A seek cancels the in-flight HTTP call.
         val cache = linkedMapOf<Long, List<Bullet>>()
         snapshotFlow { segmentAt(clock) }.collectLatest { index ->
-            val tail = cache[index - 1].orEmpty().takeLastWhile { it.ms >= (index - 1) * DM_SEGMENT_MS - 6000 }
+            val tail = cache[index - 1].orEmpty().takeLastWhile { it.ms >= (index - 1) * DM_SEGMENT_MS - DM_WINDOW }
             comments = tail
             try {
-                val batch = cache[index] ?: app.api.guest { parseDmSegment(danmakuSegment(cid, index)) }
+                val batch = cache[index] ?: if (active != null && active.session.canUseApp()) {
+                    withContext(Dispatchers.IO) {
+                        parseDmSegment(app.accounts.inboxRequest(active) { mobileSegment(it, cid, index) })
+                    }
+                } else app.api.guest { parseDmSegment(danmakuSegment(cid, index)) }
                 cache.keys.removeAll { it !in index - 1..index + 1 }
                 cache[index] = batch
                 comments = tail + batch
@@ -116,33 +127,55 @@ internal fun BulletLayer(shown: List<Bullet>, clock: () -> Long, select: ((Bulle
         val fontScale = AppSettings.dmFont.read(values)
         val opacity = AppSettings.dmOpacity.read(values)
         val lane = (16f * fontScale * AppSettings.dmHeight.read(values)).dp
-        val rows = (maxHeight.value * .62f / lane.value).toInt().coerceAtLeast(1)
-        val paint = remember(constraints) {
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { setShadowLayer(4f, 1f, 1f, android.graphics.Color.BLACK) }
-        }
-        // Only recompose the set of on-screen items when a bullet enters or leaves.
-        val range by remember(shown, clock) {
+        val rows = (maxHeight.value * AppSettings.dmArea.read(values) / lane.value).toInt().coerceAtLeast(1)
+        val gradient = AppSettings.dmVip.read(values)
+        val showMotion = AppSettings.dmAdvanced.read(values)
+        val scroll = (AppSettings.dmScrollTime.read(values) * 1000).toLong()
+        val fixed = (AppSettings.dmFixedTime.read(values) * 1000).toLong()
+        val stroke = AppSettings.dmStroke.read(values)
+        val density = androidx.compose.ui.platform.LocalDensity.current.density
+        val height = constraints.maxHeight
+        val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+        val visible by remember(shown, clock, scroll, fixed, showMotion) {
             derivedStateOf {
                 val now = clock()
-                val match = shown.binarySearchBy(now - 6000) { it.ms }
-                var start = if (match < 0) match.inv() else match
-                while (start > 0 && shown[start - 1].ms >= now - 6000) start--
-                var end = start
-                while (end < minOf(shown.size, start + 80) && shown[end].ms <= now) end++
-                start until end
+                val match = shown.binarySearchBy(now) { it.ms }
+                var end = if (match < 0) match.inv() else match
+                while (end < shown.size && shown[end].ms <= now) end++
+                val items = ArrayList<Int>()
+                for (i in end - 1 downTo 0) {
+                    val item = shown[i]
+                    val age = now - item.ms
+                    if (age >= DM_WINDOW || items.size == 80) break
+                    val duration = item.motion?.lifetime ?: if (item.mode in 4..5) fixed else scroll
+                    if (age < duration && (item.motion == null || showMotion)) items.add(i)
+                }
+                items.asReversed()
             }
         }
-        val density = androidx.compose.ui.platform.LocalDensity.current.density
-        for (i in range) key(i, shown[i]) {
+        for (i in visible) key(i, shown[i]) {
             val bullet = shown[i]
-            val sizePx = (if (bullet.fontSize <= 18) 13f else 16f) * density * fontScale
-            val length = remember(bullet, sizePx) {
+            val motion = bullet.motion
+            val sizePx = if (motion == null) (if (bullet.fontSize <= 18) 13f else 16f) * density * fontScale
+                else bullet.fontSize.coerceIn(10, 80) * width / 672f * fontScale
+            val font = when (motion?.font) {
+                "SimSun", "宋体", "serif" -> Typeface.SERIF
+                "monospace" -> Typeface.MONOSPACE
+                else -> Typeface.DEFAULT
+            }
+            val lines = remember(bullet) { bullet.message.split('\n', limit = 6) }
+            val length = remember(lines, sizePx, font) {
+                paint.typeface = font
                 paint.textSize = sizePx
-                paint.measureText(bullet.message) + 2
+                (lines.maxOf { paint.measureText(it) } + 2f).coerceIn(2f, 16000f)
+            }
+            val shader = remember(bullet.vip, gradient, length) {
+                if (bullet.vip && gradient) LinearGradient(0f, 0f, length, 0f,
+                    intArrayOf(0xffff6699.toInt(), 0xffffda72.toInt(), 0xff72eeff.toInt()),
+                    null, Shader.TileMode.CLAMP) else null
             }
             val y = when (bullet.mode) {
-                4 -> maxHeight - lane * 2
-                5 -> 0.dp
+                4 -> maxHeight - lane * (1 + i % rows)
                 else -> lane * (i % rows)
             }
             val interaction = remember { MutableInteractionSource() }
@@ -152,16 +185,48 @@ internal fun BulletLayer(shown: List<Bullet>, clock: () -> Long, select: ((Bulle
                 .hoverable(interaction)
                 .semantics { contentDescription = "弹幕 · ${bullet.message}" }
                 .clickable(interaction, null) { select(bullet) }
+            val rotation = if (motion == null) Modifier else Modifier.graphicsLayer {
+                transformOrigin = TransformOrigin(0f, 0f)
+                rotationZ = -motion.rotateZ
+                rotationY = -motion.rotateY
+            }
+            val lineHeight = if (motion == null) lane else (sizePx * 1.25f / density).dp
             Canvas(Modifier.offset {
-                val x = if (bullet.mode in 4..5) (width - length) / 2 else
-                    width - ((frozen ?: clock()) - bullet.ms) / 6000f * (width + length)
-                IntOffset(x.toInt(), y.roundToPx())
-            }.requiredSize((length / density).dp, lane).then(target)) {
+                val elapsed = (frozen ?: clock()) - bullet.ms
+                if (motion != null) {
+                    val point = motion.point(elapsed)
+                    IntOffset((width * point.x).toInt(), (height * point.y).toInt())
+                } else {
+                    val distance = elapsed.toFloat() / scroll * (width + length)
+                    val x = when (bullet.mode) {
+                        4, 5 -> (width - length) / 2
+                        6 -> distance - length
+                        else -> width - distance
+                    }
+                    IntOffset(x.toInt(), y.roundToPx())
+                }
+            }.requiredSize((length / density).dp, lineHeight * lines.size).then(rotation).then(target)) {
+                val alpha = (255 * opacity * (motion?.alpha((frozen ?: clock()) - bullet.ms) ?: 1f)).toInt()
+                paint.typeface = font
                 paint.textSize = sizePx
-                paint.color = bullet.color
-                paint.alpha = (255 * opacity).toInt()
                 paint.isUnderlineText = hovered
-                drawContext.canvas.nativeCanvas.drawText(bullet.message, 0f, size.height * .8f, paint)
+                lines.forEachIndexed { n, text ->
+                    val baseline = (n + .8f) * lineHeight.toPx()
+                    if (stroke > 0 && motion?.outline != false) {
+                        paint.shader = null
+                        paint.style = Paint.Style.STROKE
+                        paint.strokeWidth = stroke * density
+                        paint.color = if (bullet.color == android.graphics.Color.BLACK)
+                            android.graphics.Color.WHITE else android.graphics.Color.BLACK
+                        paint.alpha = alpha
+                        drawContext.canvas.nativeCanvas.drawText(text, 0f, baseline, paint)
+                    }
+                    paint.shader = shader
+                    paint.style = Paint.Style.FILL
+                    paint.color = bullet.color
+                    paint.alpha = alpha
+                    drawContext.canvas.nativeCanvas.drawText(text, 0f, baseline, paint)
+                }
             }
         }
     }

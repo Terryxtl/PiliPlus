@@ -85,6 +85,7 @@ internal val SETTING_ENTRIES: List<SettingEntry> = listOf(
     SettingEntry("默认清晰度", SET_PLAYBACK, "settings", "quality",
         listOf("画质", "分辨率", "清晰度", "360P", "480P", "720P", "1080P")),
     SettingEntry("关于", SET_PLAYBACK, "settings", "about", listOf("版本", "PiliPlus", "许可", "GPL", "开源", "署名", "声明")),
+    SettingEntry("了解账号模式", SET_ACCOUNT, "settings:accountMode", keywords = listOf("API", "游客", "无痕模式")),
     SettingEntry("账号管理", SET_ACCOUNT, "accounts", null, listOf("切换账号", "多账号", "退出登录", "登出", "移除账号")),
     SettingEntry("扫码登录", SET_ACCOUNT, "login", null, listOf("登录", "二维码", "添加账号", "密码登录", "短信登录", "Cookie 导入")),
     SettingEntry("同步播放进度", SET_ACCOUNT, "profile", null, listOf("历史", "上传", "进度", "心跳", "观看记录"),
@@ -195,8 +196,12 @@ private fun SettingResult(entry: SettingEntry, open: Open) {
     if (field is Flag) {
         val checked = field.read(rememberSettings(app.prefs))
         val store = remember(app) { SettingsStore(app.prefs) }
+        val feedback = rememberFeedback()
         val change = { on: Boolean ->
-            app.writes.launch { if (!store.save(field, on)) app.note("保存失败，请重试") }
+            app.writes.launch {
+                if (!store.save(field, on)) app.note("保存失败，请重试")
+                else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { feedback() }
+            }
             Unit
         }
         ListItem({ Text(entry.title) }, Modifier.clickable { change(!checked) },

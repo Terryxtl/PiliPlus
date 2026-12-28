@@ -1,5 +1,7 @@
 package com.example.piliplus.nativeapp
 
+import android.util.JsonWriter
+import java.io.StringWriter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -39,10 +41,41 @@ private val mappings = listOf(
     Mapping("antiGoodsDyn", "dynAntiGoods"),
     Mapping("enableSearchWord", "searchDefaultWord"),
     Mapping("msgBadgeMode", type = "i"),
-    Mapping("saveReply")
+    Mapping("saveReply"),
+    Mapping("recordSearchHistory"),
+    Mapping("isPureBlackTheme"),
+    Mapping("textScale", "defaultTextScale", "f"),
+    Mapping("uiScale", type = "f"),
+    Mapping("hideSideBarLabel"),
+    Mapping("horizontalScreen"),
+    Mapping("directExitOnBack"),
+    Mapping("searchSuggestion"),
+    Mapping("enableHotKey"),
+    Mapping("showVideoReply"),
+    Mapping("replyLengthLimit", type = "i"),
+    Mapping("blockReplyAtCount", type = "i"),
+    Mapping("blockAtOnlyReply"),
+    Mapping("banWordForReply", type = "s"),
+    Mapping("playSpeedDefault", type = "f", box = "video"),
+    Mapping("longPressSpeedDefault", type = "f", box = "video"),
+    Mapping("enableQuickDouble"),
+    Mapping("enableSlideVolumeBrightness"),
+    Mapping("showRelatedVideo"),
+    Mapping("defaultShowComment"),
+    Mapping("subtitleFontScale", type = "f"),
+    Mapping("subtitleFontScaleFS", type = "f"),
+    Mapping("subtitleBgOpaticy", "subtitleBgOpacity", "f"),
+    Mapping("enableTapDm"),
+    Mapping("danmakuLineHeight", type = "f"),
+    Mapping("mergeDanmaku"),
+    Mapping("danmakuOpacity", type = "f"),
+    Mapping("danmakuFontScale", type = "f")
 )
 
-internal fun migratedKeys(file: String) = mappings.filter { it.file == file }.map { it.native }.toSet()
+private val repeatOrders = listOf(VideoOrder.PAUSE, VideoOrder.ORDER, VideoOrder.SINGLE, VideoOrder.CYCLE, VideoOrder.RELATED)
+
+internal fun migratedKeys(file: String) = mappings.filter { it.file == file }.map { it.native }.toSet() +
+    if (file == "settings") setOf("videoPlayOrder", "videoListCycle") else emptySet()
 
 internal fun nativePreferenceType(file: String, key: String): String? {
     if (file == "settings") AppSettings.byKey[key]?.let { field ->
@@ -87,7 +120,10 @@ internal fun validateNumber(key: String, value: Int) {
     })
 }
 
-internal fun migrateUpstream(root: JSONObject?, search: JSONArray? = null, warnings: List<String> = emptyList()): Migration {
+internal fun migrateUpstream(root: JSONObject?, search: JSONArray? = null, warnings: List<String> = emptyList()) =
+    migrateUpstream(root, search, warnings, ArchiveExtras())
+
+internal fun migrateUpstream(root: JSONObject?, search: JSONArray?, warnings: List<String>, extras: ArchiveExtras): Migration {
     val notes = warnings.toMutableList()
     val prefs = linkedMapOf<String, MutableMap<String, Any>>()
     if (root != null) {
@@ -109,20 +145,22 @@ internal fun migrateUpstream(root: JSONObject?, search: JSONArray? = null, warni
                     if (quality != raw) notes += "默认画质已调整到本机支持的 $quality 档"
                     quality
                 }
-                "playRepeat" -> when (raw) {
-                    0 -> false
-                    1 -> true
-                    2, 3, 4 -> continue
-                    else -> throw BackupError("连播模式无效")
+                "playRepeat" -> {
+                    val order = (raw as? Int)?.let(repeatOrders::getOrNull) ?: throw BackupError("连播模式无效")
+                    prefs.getOrPut("settings") { linkedMapOf() }["videoPlayOrder"] = order.name
+                    order == VideoOrder.ORDER || order == VideoOrder.RELATED
                 }
                 "audioPlayMode" -> if (raw == 4) continue else raw
-                else -> raw
+                else -> if (field.type == "f" && raw is Number) raw.toFloat() else raw
             }
             requireBackup(when (field.type) {
+                "f" -> value is Float && value.isFinite()
                 "i" -> value is Int
                 "s" -> value is String
                 else -> value is Boolean
             }, "设置值类型错误")
+            if (field.file == "settings") requireBackup(AppSettings.byKey[field.native]?.valid(value) != false,
+                "设置 ${field.key} 超出本机支持范围")
             if (value is Int) validateNumber(field.native, value)
             prefs.getOrPut(field.file) { linkedMapOf() }[field.native] = value
             skipped--
@@ -138,33 +176,65 @@ internal fun migrateUpstream(root: JSONObject?, search: JSONArray? = null, warni
         if (entries.size > 30) notes += "搜索历史仅保留最近 30 条"
         mapOf(Shelf.QUERY to entries.take(30))
     }
-    requireBackup(prefs.isNotEmpty() || library.isNotEmpty(), "没有可迁移的设置或搜索历史")
-    return Migration(Backup(0, "", prefs, library), "PiliPlus 上游格式", true, notes)
+    val data = Backup(0, "", prefs, library, extras)
+    requireBackup(data.hasContent(), "没有可迁移的内容")
+    return Migration(data, "PiliPlus 上游格式", true, notes)
 }
 
-internal fun upstreamSettings(data: Backup): ByteArray {
-    val root = JSONObject().put("setting", JSONObject()).put("video", JSONObject())
-    for (field in mappings) {
-        val value = data.prefs[field.file]?.get(field.native) ?: continue
-        val converted = when (field.key) {
-            "themeMode" -> listOf(2, 0, 1)[value as Int]
-            "playRepeat" -> if (value == true) 1 else 0
-            else -> value
+internal fun upstreamSettings(data: Backup) = upstreamSettings(data, withFont = false)
+
+private fun upstreamSettings(data: Backup, withFont: Boolean): ByteArray {
+    // Keep integral Dart doubles as 1.0. JSONObject.toString() would emit an int,
+    // which the upstream Hive box returns without converting to double.
+    val writer = StringWriter()
+    JsonWriter(writer).use { json ->
+        json.beginObject()
+        for (box in listOf("setting", "video")) {
+            json.name(box).beginObject()
+            for (field in mappings.filter { it.box == box }) {
+                val group = data.prefs[field.file].orEmpty()
+                val value = group[field.native]
+                if (field.key == "playRepeat") {
+                    val order = repeatOrders.indexOfFirst { it.name == group["videoPlayOrder"] }
+                    val repeat = when {
+                        order >= 0 -> order
+                        group["videoListCycle"] == true -> 3
+                        value is Boolean -> if (value) 1 else 0
+                        else -> continue
+                    }
+                    json.name(field.key).value(repeat.toLong())
+                } else if (value != null) {
+                    json.name(field.key)
+                    when (value) {
+                        is Boolean -> json.value(value)
+                        is Int -> json.value((if (field.key == "themeMode") listOf(2, 0, 1)[value] else value).toLong())
+                        is Float -> json.value(value as Number)
+                        is String -> json.value(value)
+                        else -> throw BackupError("设置类型不受支持")
+                    }
+                }
+            }
+            if (withFont && box == "setting") json.name("appFont").value("native/customFont")
+            json.endObject()
         }
-        root.getJSONObject(field.box).put(field.key, converted)
+        json.endObject()
     }
-    return root.toString().toByteArray()
+    return writer.toString().toByteArray()
 }
 
 internal fun upstreamArchive(data: Backup): ByteArray {
     val files = linkedMapOf<String, ByteArray>()
-    if (data.settingCount > 0) {
-        if (data.prefs.any { (file, values) -> values.keys.any { it in migratedKeys(file) } }) {
-            files["setting.json"] = upstreamSettings(data)
-        }
+    val withFont = data.extras.font?.bytes != null
+    if (withFont || data.prefs.any { (file, values) -> values.keys.any { it in migratedKeys(file) } }) {
+        files["setting.json"] = upstreamSettings(data, withFont)
     }
     data.library[Shelf.QUERY]?.let { items ->
         files["search.json"] = JSONArray(items.map { it.entry.id }).toString().toByteArray()
+    }
+    data.extras.blocks?.let { files["blacklist.json"] = JSONArray(it.map { up -> up.mid }).toString().toByteArray() }
+    data.extras.replies?.let { files["reply.json"] = replyArray(it).toString().toByteArray() }
+    data.extras.font?.bytes?.let { bytes ->
+        files[FONT_ENTRY] = bytes
     }
     requireBackup(files.isNotEmpty(), "没有可导出的兼容数据")
     val meta = JSONObject().put("type", "data_archive").put("formatVersion", 65536)

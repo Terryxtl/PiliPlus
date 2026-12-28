@@ -24,7 +24,8 @@ fun signedIn(): Active? {
 
 @Composable
 fun OnlineLibrary(open: Open, active: Active) {
-    val enabled by active.reportHistory.collectAsState()
+    val recorder = active.forUse(Purpose.HISTORY)
+    val enabled = recorder?.reportHistory?.collectAsState()?.value == true
     val app = LocalApp.current
     val private = app.prefs.getBoolean("private", false)
     Text("哔哩哔哩账号", Modifier.padding(start = 16.dp, top = 8.dp), color = MaterialTheme.colorScheme.primary)
@@ -41,8 +42,13 @@ fun OnlineLibrary(open: Open, active: Active) {
     Action("登录设备", Icons.Default.Lock) { open("loginDevices") }
     Action("空间隐私", Icons.Default.Settings) { open("spaceSettings") }
     ListItem({ Text("同步播放进度") }, supportingContent = {
-        Text(if (private) "无痕模式下不上传" else "仅本次登录有效，只上传开始播放后产生的新进度")
-    }, trailingContent = { Switch(enabled && !private, active::setReporting, Modifier.testTag("reportHistory"), enabled = !private) })
+        Text(when {
+            private -> "无痕模式下不上传"
+            recorder == null -> "记录观看已设为游客"
+            recorder !== active -> "仅本次登录上传新进度至 UID ${recorder.profile.mid}"
+            else -> "仅本次登录有效，只上传开始播放后产生的新进度"
+        })
+    }, trailingContent = { Switch(enabled && !private, { recorder?.setReporting(it) }, Modifier.testTag("reportHistory"), enabled = !private && recorder != null) })
     HorizontalDivider(Modifier.padding(12.dp))
     Text("本机资料", Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.primary)
 }
