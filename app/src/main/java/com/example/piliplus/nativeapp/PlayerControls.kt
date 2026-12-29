@@ -44,6 +44,7 @@ class CaptionState {
         secondary = null
         secondTimeline = null
     }
+    var margin by mutableStateOf<Int?>(null)
     var offset by mutableIntStateOf(0)
     var font by mutableIntStateOf(16)
 }
@@ -150,12 +151,33 @@ fun CaptionMenu(id: String, cid: Long, state: CaptionState, muted: Boolean = fal
 }
 
 @Composable
-fun BoxScope.Captions(player: Player, state: CaptionState, controls: Boolean, full: Boolean = false) {
+fun BoxScope.Captions(player: Player, state: CaptionState, controls: Boolean, full: Boolean = false, draggable: Boolean = true) {
     val timeline = state.timeline ?: return
     val values = rememberSettings(LocalApp.current.prefs)
     val scale = (if (full) AppSettings.fullSubFont else AppSettings.subFont).read(values)
     val sides = AppSettings.subSides.read(values)
-    val bottom = AppSettings.subBottom.read(values).coerceAtLeast(if (controls) 64 else 0)
+    val prefs = LocalApp.current.prefs
+    val normal = AppSettings.subBottom.read(values)
+    val bottom = (state.margin ?: normal).coerceAtLeast(if (controls) 64 else 0)
+    val drag = if (!draggable || !AppSettings.dragSub.read(values)) Modifier else Modifier.pointerInput(state, normal) {
+        var original: Int? = null
+        var position = 0f
+        detectDragGestures(
+            onDragStart = {
+                original = state.margin
+                position = (original ?: normal).toFloat()
+            },
+            onDragEnd = {
+                if (!prefs.getBoolean("private", false))
+                    state.margin?.let { prefs.edit().putInt(AppSettings.subBottom.key, it).apply() }
+            },
+            onDragCancel = { state.margin = original },
+        ) { change, delta ->
+            change.consume()
+            position = (position - delta.y / density).coerceIn(0f, 180f)
+            state.margin = position.roundToInt()
+        }
+    }
     val other = state.secondTimeline
     var text by remember(timeline, other) { mutableStateOf("") }
     LaunchedEffect(player, timeline, other, state.offset) {
@@ -173,19 +195,23 @@ fun BoxScope.Captions(player: Player, state: CaptionState, controls: Boolean, fu
     }
     if (text.isNotBlank()) Text(text, Modifier.align(Alignment.BottomCenter)
         .padding(start = sides.dp, end = sides.dp, bottom = bottom.dp)
-        .background(Color.Black.copy(alpha = AppSettings.subOpacity.read(values)))
+        .then(drag).background(Color.Black.copy(alpha = AppSettings.subOpacity.read(values)))
         .padding(horizontal = 6.dp, vertical = 2.dp), color = Color.White, fontSize = (state.font * scale).sp,
         lineHeight = ((state.font + 4) * scale).sp, textAlign = TextAlign.Center, maxLines = if (other == null) 3 else 6)
 }
 
 @Composable
-fun GestureControls(player: Player, modifier: Modifier, showController: () -> Unit) {
+fun GestureControls(player: Player, modifier: Modifier, full: Boolean, fullscreen: () -> Unit, showController: () -> Unit) {
     val values = rememberSettings(LocalApp.current.prefs)
     val doubleSeek = AppSettings.doubleSeek.read(values)
     val step = AppSettings.doubleSeconds.read(values) * 1000L
     val longPress = AppSettings.boost.read(values)
     val slide = AppSettings.volumeSwipe.read(values)
-    val seekLimit = AppSettings.seekSeconds.read(values) * 1000L
+    val seekAmount = AppSettings.seekSeconds.read(values)
+    val relative = AppSettings.relativeSeek.read(values)
+    val slideFull = AppSettings.slideFullscreen.read(values)
+    val reverse = AppSettings.reverseFullscreen.read(values)
+    val toggleFull by rememberUpdatedState(fullscreen)
     val activity = LocalActivity.current
     val window = activity?.window
     var hint by remember { mutableStateOf("") }
@@ -238,12 +264,13 @@ fun GestureControls(player: Player, modifier: Modifier, showController: () -> Un
                 }
             }
         )
-    }.pointerInput(player, slide, seekLimit) {
+    }.pointerInput(player, slide, seekAmount, relative, slideFull, reverse, full) {
         var x = 0f
         var y = 0f
         var start = 0L
         var level = 0f
         var left = false
+        var center = false
         var horizontal: Boolean? = null
         var target: Long? = null
         detectDragGestures(
@@ -253,7 +280,8 @@ fun GestureControls(player: Player, modifier: Modifier, showController: () -> Un
                 horizontal = null
                 target = null
                 start = player.currentPosition
-                left = it.x < size.width / 2
+                left = it.x < size.width / 3f
+                center = !left && it.x < size.width * 2f / 3f
                 level = if (!left || window == null) player.volume else
                     window.attributes.screenBrightness.takeIf { b -> b >= 0 } ?:
                     (Settings.System.getInt(window.context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f)
@@ -261,6 +289,8 @@ fun GestureControls(player: Player, modifier: Modifier, showController: () -> Un
             onDragCancel = { hint = "" },
             onDragEnd = {
                 target?.let { player.seekTo(it) }
+                if (horizontal == false && center && slideFull && abs(y) > 2.5f * density &&
+                    ((y < 0) xor reverse) != full) toggleFull()
                 hint = ""
             }
         ) { change, delta ->
@@ -270,10 +300,20 @@ fun GestureControls(player: Player, modifier: Modifier, showController: () -> Un
             if (horizontal == null) horizontal = abs(x) > abs(y)
             if (horizontal == true) {
                 if (player.duration > 0 && player.isCurrentMediaItemSeekable) {
-                    val to = (start + (x / size.width * minOf(seekLimit, player.duration)).toLong()).coerceIn(0, player.duration)
+                    if (change.position.y <= size.height / 8f &&
+                        (change.position.x <= size.width / 8f || change.position.x >= size.width * 7f / 8f)) {
+                        target = null
+                        hint = "松开手指，取消进退"
+                        return@detectDragGestures
+                    }
+                    val limit = if (relative) player.duration * seekAmount / 100 else minOf(seekAmount * 1000L, player.duration)
+                    val to = (start + (x / size.width * limit).toLong()).coerceIn(0, player.duration)
                     target = to
                     hint = "进度 " + timeLabel(to)
                 }
+            } else if (center) {
+                if (slideFull && ((y < 0) xor reverse) != full) hint = if (full) "退出全屏" else "进入全屏"
+                else hint = ""
             } else if (slide) {
                 val fraction = (level - y / size.height).coerceIn(0f, 1f)
                 if (left && window != null) {

@@ -34,10 +34,34 @@ internal fun ContentResolver.readBackup(uri: Uri): Migration {
         ?: throw BackupError("无法打开文件，请重新选择"))
 }
 
-internal fun ContentResolver.writeBackup(uri: Uri, bytes: ByteArray) {
+internal enum class DocumentResult { VERIFIED, UNVERIFIED }
+
+internal fun ContentResolver.writeBackup(uri: Uri, bytes: ByteArray): DocumentResult {
     requireBackup(uri.scheme == "content", "请通过系统文件选择器创建文件")
     openOutputStream(uri, "wt")?.use { it.write(bytes) }
         ?: throw BackupError("无法写入，请重新选择保存位置")
+
+    // A provider can accept close() and still truncate, append or defer the write.
+    // Reopen only this document under the transient grant. Never remove a failed destination.
+    val same = try {
+        openInputStream(uri)?.use { it.matchesBackup(bytes) }
+    } catch (_: Exception) {
+        null
+    }
+    if (same == null) return DocumentResult.UNVERIFIED
+    requireBackup(same, "导出校验失败，文件内容不一致。请保留原备份并改用新文件")
+    return DocumentResult.VERIFIED
+}
+
+private fun InputStream.matchesBackup(expected: ByteArray): Boolean {
+    val buffer = ByteArray(8192)
+    var offset = 0
+    while (offset < expected.size) {
+        val count = read(buffer, 0, minOf(buffer.size, expected.size - offset))
+        if (count <= 0) return false
+        for (i in 0 until count) if (buffer[i] != expected[offset++]) return false
+    }
+    return read() == -1
 }
 
 // Android JSONObject accepts comments, trailing junk and duplicate keys. Check the document
@@ -127,10 +151,12 @@ private fun checksum(text: String) = MessageDigest.getInstance("SHA-256").digest
 
 internal enum class BackupFormat { NATIVE, SETTINGS, ARCHIVE }
 
+internal fun Backup.portableSettings() = copy(prefs = prefs.mapValues { (file, values) ->
+    values.filterKeys { backupKeyAllowed(it) && nativePreferenceType(file, it) != null }
+})
+
 internal fun exportBackup(backup: Backup, format: BackupFormat): ByteArray {
-    val data = backup.copy(prefs = backup.prefs.mapValues { (file, values) ->
-        values.filterKeys { nativePreferenceType(file, it) != null }
-    })
+    val data = backup.portableSettings()
     val bytes = when (format) {
         BackupFormat.NATIVE -> {
             val payload = encodeBackup(data)
@@ -196,6 +222,9 @@ private fun checkedNative(doc: JSONObject, legacy: Boolean): Migration {
             }
             if (file == "settings" && (key == "videoPlayOrder" || key == "cachePlayOrder")) {
                 requireBackup(VideoOrder.entries.any { it.name == value && (key != "cachePlayOrder" || it != VideoOrder.RELATED) })
+            }
+            if (file == "sponsor_block" && knownSponsorAction(key)) {
+                requireBackup(SkipAction.entries.any { it.name == value }, "空降助手操作无效")
             }
             when (type) {
                 "b" -> requireBackup(value is Boolean)

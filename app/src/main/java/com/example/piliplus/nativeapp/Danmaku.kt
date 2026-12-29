@@ -124,59 +124,64 @@ internal fun BulletLayer(shown: List<Bullet>, clock: () -> Long, select: ((Bulle
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
         val width = constraints.maxWidth
         val values = rememberSettings(LocalApp.current.prefs)
-        val fontScale = AppSettings.dmFont.read(values)
+        val fontScale = (if (LocalDmFull.current) DmLayoutPrefs.fullscreen else AppSettings.dmFont).read(values)
+        val dense = DmLayoutPrefs.dense.read(values)
+        val constant = DmLayoutPrefs.fixedSpeed.read(values)
+        val convert = DmLayoutPrefs.scrollPinned.read(values)
+        val weight = DmLayoutPrefs.weight.read(values)
+        val density = androidx.compose.ui.platform.LocalDensity.current.density
+        val stroke = AppSettings.dmStroke.read(values)
         val opacity = AppSettings.dmOpacity.read(values)
-        val lane = (16f * fontScale * AppSettings.dmHeight.read(values)).dp
+        val lane = maxOf(16f * fontScale * AppSettings.dmHeight.read(values) * (if (dense) .8f else 1f),
+            18f * fontScale + stroke).dp
         val rows = (maxHeight.value * AppSettings.dmArea.read(values) / lane.value).toInt().coerceAtLeast(1)
         val gradient = AppSettings.dmVip.read(values)
         val showMotion = AppSettings.dmAdvanced.read(values)
         val scroll = (AppSettings.dmScrollTime.read(values) * 1000).toLong()
         val fixed = (AppSettings.dmFixedTime.read(values) * 1000).toLong()
-        val stroke = AppSettings.dmStroke.read(values)
-        val density = androidx.compose.ui.platform.LocalDensity.current.density
         val height = constraints.maxHeight
+        if (width <= 0 || height <= 0) return@BoxWithConstraints
+        val (aspect, resize) = LocalDmViewport.current
+        val frame = dmFrame(width, height, aspect, resize)
         val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
-        val visible by remember(shown, clock, scroll, fixed, showMotion) {
-            derivedStateOf {
-                val now = clock()
-                val match = shown.binarySearchBy(now) { it.ms }
-                var end = if (match < 0) match.inv() else match
-                while (end < shown.size && shown[end].ms <= now) end++
-                val items = ArrayList<Int>()
-                for (i in end - 1 downTo 0) {
-                    val item = shown[i]
-                    val age = now - item.ms
-                    if (age >= DM_WINDOW || items.size == 80) break
-                    val duration = item.motion?.lifetime ?: if (item.mode in 4..5) fixed else scroll
-                    if (age < duration && (item.motion == null || showMotion)) items.add(i)
-                }
-                items.asReversed()
+        val normal = remember(weight) { dmTypeface(Typeface.DEFAULT, weight) }
+        val lanePx = with(androidx.compose.ui.platform.LocalDensity.current) { lane.roundToPx().coerceAtLeast(1) }
+        val tracks = remember(width, height, lanePx, rows, scroll, fixed, constant, convert,
+            dense, weight, fontScale, stroke, density, showMotion) {
+            DmTracks(width, height, lanePx, rows, scroll, fixed, (if (dense) 2f else 8f) * density, constant, convert)
+        }
+        fun size(b: Bullet) = (if (b.fontSize <= 18) 13f else 16f) * density * fontScale
+        fun measure(lines: List<String>, font: Typeface, px: Float): Float {
+            paint.typeface = font
+            paint.textSize = px
+            return (lines.maxOf { paint.measureText(it) } + stroke * density + 2f).coerceIn(2f, 16000f)
+        }
+        val currentClock by rememberUpdatedState(clock)
+        val visible by produceState(emptyList<DmTrack>(), tracks, shown) {
+            snapshotFlow { currentClock() }.collect { now ->
+                value = tracks.layout(shown, now, showMotion) { measure(it.message.split('\n', limit = 6), normal, size(it)) }
             }
         }
-        for (i in visible) key(i, shown[i]) {
-            val bullet = shown[i]
+        for ((i, track) in visible.withIndex()) key(i, track.bullet) {
+            val bullet = track.bullet
             val motion = bullet.motion
-            val sizePx = if (motion == null) (if (bullet.fontSize <= 18) 13f else 16f) * density * fontScale
-                else bullet.fontSize.coerceIn(10, 80) * width / 672f * fontScale
-            val font = when (motion?.font) {
-                "SimSun", "宋体", "serif" -> Typeface.SERIF
-                "monospace" -> Typeface.MONOSPACE
-                else -> Typeface.DEFAULT
+            val sizePx = if (motion == null) size(bullet)
+                else bullet.fontSize.coerceIn(10, 80) * frame.x / 672f * fontScale
+            val font = remember(motion?.font, weight) {
+                when (motion?.font) {
+                    "SimSun", "宋体", "serif" -> dmTypeface(Typeface.SERIF, weight)
+                    "monospace" -> dmTypeface(Typeface.MONOSPACE, weight)
+                    else -> normal
+                }
             }
             val lines = remember(bullet) { bullet.message.split('\n', limit = 6) }
-            val length = remember(lines, sizePx, font) {
-                paint.typeface = font
-                paint.textSize = sizePx
-                (lines.maxOf { paint.measureText(it) } + 2f).coerceIn(2f, 16000f)
+            val length = if (motion == null) track.width else remember(lines, sizePx, font, stroke, density) {
+                measure(lines, font, sizePx)
             }
             val shader = remember(bullet.vip, gradient, length) {
                 if (bullet.vip && gradient) LinearGradient(0f, 0f, length, 0f,
                     intArrayOf(0xffff6699.toInt(), 0xffffda72.toInt(), 0xff72eeff.toInt()),
                     null, Shader.TileMode.CLAMP) else null
-            }
-            val y = when (bullet.mode) {
-                4 -> maxHeight - lane * (1 + i % rows)
-                else -> lane * (i % rows)
             }
             val interaction = remember { MutableInteractionSource() }
             val hovered by interaction.collectIsHoveredAsState()
@@ -195,17 +200,12 @@ internal fun BulletLayer(shown: List<Bullet>, clock: () -> Long, select: ((Bulle
                 val elapsed = (frozen ?: clock()) - bullet.ms
                 if (motion != null) {
                     val point = motion.point(elapsed)
-                    IntOffset((width * point.x).toInt(), (height * point.y).toInt())
+                    IntOffset(((width - frame.x) / 2f + frame.x * point.x).toInt(),
+                        ((height - frame.y) / 2f + frame.y * point.y).toInt())
                 } else {
-                    val distance = elapsed.toFloat() / scroll * (width + length)
-                    val x = when (bullet.mode) {
-                        4, 5 -> (width - length) / 2
-                        6 -> distance - length
-                        else -> width - distance
-                    }
-                    IntOffset(x.toInt(), y.roundToPx())
+                    IntOffset(track.x(bullet.ms + elapsed, width).toInt(), track.top)
                 }
-            }.requiredSize((length / density).dp, lineHeight * lines.size).then(rotation).then(target)) {
+            }.wrapContentSize(androidx.compose.ui.Alignment.TopStart, unbounded = true).requiredSize((length / density).dp, lineHeight * lines.size).then(rotation).then(target)) {
                 val alpha = (255 * opacity * (motion?.alpha((frozen ?: clock()) - bullet.ms) ?: 1f)).toInt()
                 paint.typeface = font
                 paint.textSize = sizePx
@@ -231,3 +231,7 @@ internal fun BulletLayer(shown: List<Bullet>, clock: () -> Long, select: ((Bulle
         }
     }
 }
+
+private fun dmTypeface(base: Typeface, weight: Int) =
+    if (android.os.Build.VERSION.SDK_INT >= 28) Typeface.create(base, (weight + 1) * 100, false)
+    else Typeface.create(base, if (weight >= 5) Typeface.BOLD else Typeface.NORMAL)

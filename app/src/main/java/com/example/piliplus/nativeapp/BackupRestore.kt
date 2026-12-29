@@ -36,7 +36,8 @@ internal data class Migration(
     val data: Backup,
     val source: String,
     val upstream: Boolean = false,
-    val notices: List<String> = emptyList()
+    val notices: List<String> = emptyList(),
+    val preservedSettings: Set<String> = emptySet()
 )
 
 /** Merge updates matching keys and IDs. Imported rows are newest first, just like Library.list. */
@@ -52,12 +53,17 @@ internal fun Migration.plan(before: Backup, selection: BackupSelection, mode: Re
         localPaths = local,
         extras = if (mode == RestoreMode.MERGE) incoming.extras.mergedWith(before.extras) else incoming.extras,
         prefs = incoming.prefs.mapValues { (file, values) ->
-            val previous = before.prefs[file].orEmpty()
-            val old = if (file == "settings" && "autoNext" in values && "videoPlayOrder" !in values)
-                previous - "videoPlayOrder" - "videoListCycle" else previous
+            var old = before.prefs[file].orEmpty()
+            if (file == "settings") {
+                // Old exports lack the newer keys which take priority in the readers.
+                if ("appRcmd" in values && SOURCE_PREF !in values) old = old - SOURCE_PREF
+                if ("videoPlayOrder" !in values && ("autoNext" in values || values["videoListCycle"] == true))
+                    old = old - "videoPlayOrder" - "videoListCycle"
+            }
             when {
                 mode == RestoreMode.MERGE -> old + values
-                upstream -> old.filterKeys { it !in migratedKeys(file) } + values
+                upstream -> old.filterKeys { it !in migratedKeys(file) ||
+                    file == "settings" && it in preservedSettings } + values
                 else -> old.filterKeys { nativePreferenceType(file, it) == null } + values
             }
         },
@@ -120,6 +126,7 @@ internal fun PiliApp.applyBackup(
             throw BackupError(if (rolledBack) "恢复失败，已回滚本次更改"
                 else "未能确认恢复结果，请检查存储空间并重启应用以重试回滚")
         }
+        if ("danmaku_block" in changes) danmakuBlock.reloadAfterRestore()
         if (backup.extras.font != null) backupTypeface.value = font
     }
 }

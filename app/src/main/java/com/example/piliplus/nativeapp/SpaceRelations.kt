@@ -15,13 +15,13 @@ private enum class Change(val title: String) {
 
 @Composable
 internal fun SpaceRelationActions(active: Active, uid: Long, name: String, chat: () -> Unit) {
-    if (active.profile.mid == uid) return
+    if (uid <= 0 || active.profile.mid == uid) return
     val accounts = LocalApp.current.accounts
     var revision by remember { mutableIntStateOf(0) }
-    Load(uid to revision, {
+    Load(Triple(active, uid, revision), {
         accounts.scoped(active) {
             val data = signed("/x/relation", it, mapOf("fid" to uid))
-            if (data.optInt("attribute", -1) !in listOf(0, 1, 2, 6, 128) || data.optLong("mid", uid) != uid)
+            if (data.optInt("attribute", -1) !in listOf(0, 1, 2, 6, 128) || data.str("mid").toLongOrNull() != uid)
                 throw AccountFailure("当前关系不支持在此修改")
             Triple(parseRelationState(data), data.optLong("mtime"), data.optInt("is_followed") == 1)
         }

@@ -135,13 +135,21 @@ private fun rememberSpaceName(mid: Long): String? {
 /** 音频: rows that open the native audio page. */
 @Composable
 internal fun SpaceAudioTab(mid: Long, open: Open) {
+    val online = signedIn()?.session?.canUseApp() == true && !LocalApp.current.prefs.getBoolean("private", false)
     val api = LocalApp.current.api
     ExtrasPaged<Entry>("audio:$mid", "暂无公开音频", { page -> api.guest { spaceAudio(mid, page) } }, { it.id }) { list ->
+        list.firstOrNull()?.id?.let(::audioId)?.let { first ->
+            item {
+                TextButton({
+                    open(if (online) ListenTo(1, mid, first, first).route else "audio:$first")
+                }, Modifier.fillMaxWidth()) { Text("播放全部") }
+            }
+        }
         items(list, key = { it.id }) { EntryLine(it, open) }
     }
 }
 
-/** 课程: rows that open the course in the browser. */
+/** 课程: canonical links open the native course panel. */
 @Composable
 internal fun SpaceCoursesTab(mid: Long, open: Open) {
     val api = LocalApp.current.api
@@ -329,7 +337,7 @@ private fun ShopRow(item: ShopItem, open: Open) {
 /** 网页投稿: order, type filters (slist and 课程) and numbered pages, as upstream member_video_web. */
 @Composable
 internal fun SpaceWebVideosTab(mid: Long, open: Open, includeZones: Boolean = false) {
-    val api = LocalApp.current.api
+    val reader = purposeReader()
     var order by rememberSaveable(mid) { mutableIntStateOf(0) }
     // Save the selected filter by its API identity. A reordered tlist must not change the query.
     var tid by rememberSaveable(mid) { mutableIntStateOf(0) }
@@ -353,8 +361,8 @@ internal fun SpaceWebVideosTab(mid: Long, open: Open, includeZones: Boolean = fa
             }
         }
         val sort = ARCHIVE_ORDERS[order].first
-        PagedGrid(listOf("webVideos", mid, sort, tid, special), open, "暂无公开投稿") { page ->
-            val result = api.guest { spaceArchive(mid, page, sort, tag, includeZones) }
+        PagedGrid(listOf("webVideos", reader, mid, sort, tid, special), open, "暂无公开投稿") { page ->
+            val result = reader.read { spaceArchive(mid, page, sort, tag, includeZones) }
             if (tag == null) {
                 if (result.tags.isNotEmpty() || page == 1) tags = result.tags
                 if (result.total >= 0) allCount = result.total

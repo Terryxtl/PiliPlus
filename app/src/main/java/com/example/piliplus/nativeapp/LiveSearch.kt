@@ -34,7 +34,7 @@ import kotlinx.coroutines.CancellationException
 /** 直播搜索: rooms as a cover grid, anchors as a list. Digits alone open that room, as upstream. */
 @Composable
 internal fun LiveSearchPage(open: Open, back: () -> Unit) {
-    val app = LocalApp.current
+    val reader = purposeReader()
     val keyboard = LocalSoftwareKeyboardController.current
     val layout = rememberWindowLayout()
     var input by rememberSaveable { mutableStateOf("") }
@@ -68,8 +68,8 @@ internal fun LiveSearchPage(open: Open, back: () -> Unit) {
         }, category) { category = it }
         val current = term
         when (types[category]) {
-            LiveSearchType.ROOM -> Feed(listOf("liveSearch", current), open, cell = feedCell(layout)) { page ->
-                val hits = app.api.guest { liveSearch(current, LiveSearchType.ROOM, page) }
+            LiveSearchType.ROOM -> Feed(listOf("liveSearch", current, reader), open, cell = feedCell(layout)) { page ->
+                val hits = reader.read { liveSearch(current, LiveSearchType.ROOM, page) }
                 counts[0] = hits.total
                 // Past the last page the service repeats results; an empty batch ends the feed.
                 if (hits.pages in 1 until page) emptyList() else hits.rooms
@@ -83,9 +83,9 @@ internal fun LiveSearchPage(open: Open, back: () -> Unit) {
 internal fun AnchorResults(term: String, open: Open,
                            pager: SearchPager<LiveAnchor> = remember(term) { SearchPager() },
                            found: (Int) -> Unit) {
-    val app = LocalApp.current
+    val reader = purposeReader()
     SearchGrid(pager, 300.dp, LiveAnchor::route, fetch = { page ->
-        val hits = app.api.guest { liveSearch(term, LiveSearchType.USER, page) }
+        val hits = reader.read { liveSearch(term, LiveSearchType.USER, page) }
         found(hits.total)
         SearchBatch(hits.anchors, hits.pages)
     }) { AnchorRow(it, open) }
@@ -139,7 +139,7 @@ internal fun LiveContributionSheet(roomId: Long, ruid: Long, open: Open, dismiss
 
 @Composable
 private fun RankList(roomId: Long, ruid: Long, type: LiveRankType, pick: (Long) -> Unit) {
-    val app = LocalApp.current
+    val reader = purposeReader(null)
     var refresh by remember { mutableIntStateOf(0) }
     key(refresh) {
         var people by remember { mutableStateOf(emptyList<LiveContributor>()) }
@@ -152,7 +152,7 @@ private fun RankList(roomId: Long, ruid: Long, type: LiveRankType, pick: (Long) 
             loading = true
             error = null
             try {
-                val batch = app.api.guest { liveContribution(roomId, ruid, type, page) }
+                val batch = reader.read { liveContribution(roomId, ruid, type, page) }
                 val merged = (people + batch).distinctBy { it.uid to it.name }
                 end = batch.size < LIVE_RANK_PAGE_SIZE || merged.size == people.size
                 people = merged
@@ -208,7 +208,13 @@ internal fun LiveFollowList(active: Active, open: Open) {
         val known = live
         // Upstream stops once the loaded rooms cover everyone who is live.
         if (page > 1 && known >= 0 && (page - 1) * LIVE_FOLLOW_PAGE_SIZE >= known) return@Feed emptyList()
-        val result = app.accounts.scoped(active) { session -> liveFollowing(session, page) }
+        val result = cancellableCalls { started ->
+            app.accounts.scoped(active) { session ->
+                parseLiveFollow(observing(started).signed("/xlive/web-ucenter/user/following", session,
+                    mapOf("page" to page, "page_size" to LIVE_FOLLOW_PAGE_SIZE, "ignoreRecord" to 1, "hit_ab" to "true"),
+                    host = LIVE_CHAT_HOST))
+            }
+        }
         live = result.liveCount
         if (result.pages in 1 until page) emptyList() else result.rooms
     }

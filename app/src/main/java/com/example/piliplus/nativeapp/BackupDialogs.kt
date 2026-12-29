@@ -56,6 +56,7 @@ internal fun RestorePreview(
     val data = migration.data
     var selection by remember { mutableStateOf(BackupSelection(data.prefs.isNotEmpty(), data.library.keys, data.extras.kinds())) }
     var mode by remember { mutableStateOf(RestoreMode.MERGE) }
+    var details by remember { mutableStateOf(false) }
     val planned = remember(selection, mode) { migration.plan(before, selection, mode) }
     AlertDialog({ if (!busy) dismiss() }, title = { Text(title) }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -72,9 +73,34 @@ internal fun RestorePreview(
                 else -> "覆盖所选分类，未在备份中的旧内容将被删除。"
             })
             if (data.prefs.isNotEmpty()) {
-                val old = data.prefs.keys.sumOf { before.prefs[it].orEmpty().size }
-                BackupCheck("设置 ${data.settingCount} 项 · 本机 $old → ${if (selection.settings) planned.settingCount else old}",
+                val previous = remember(before) { before.portableSettings().prefs }
+                val old = data.prefs.keys.sumOf { previous[it].orEmpty().size }
+                val next = remember(planned) { planned.portableSettings() }
+                BackupCheck("设置 ${data.settingCount} 项 · 本机 $old → ${if (selection.settings) next.settingCount else old}",
                     selection.settings) { if (!busy) selection = selection.copy(settings = !selection.settings) }
+                if (selection.settings) {
+                    TextButton({ details = !details }, enabled = !busy) { Text(if (details) "收起设置变更" else "查看设置变更") }
+                    if (details) {
+                        val changes = remember(next, previous) {
+                            next.prefs.flatMap { (file, values) ->
+                                val current = previous[file].orEmpty()
+                                (current.keys + values.keys).sorted().mapNotNull { key ->
+                                    if (current[key] == values[key]) return@mapNotNull null
+                                    val action = when {
+                                        key !in values -> "重置"
+                                        key !in current -> "新增"
+                                        else -> "更新"
+                                    }
+                                    val label = if (file == "settings") AppSettings.byKey[key]?.title ?: key
+                                        else "${BACKUP_PREFS[file]} · $key"
+                                    "$action  $label"
+                                }
+                            }
+                        }
+                        Text(changes.joinToString("\n").ifEmpty { "所选设置没有变化" },
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
             for ((shelf, items) in data.library) {
                 val old = before.library[shelf].orEmpty().size

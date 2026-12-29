@@ -74,6 +74,12 @@ interface PurposeVault : Vault {
     fun assignments(main: Long): Map<Purpose, Long>
     fun assign(main: Long, purpose: Purpose, target: Long)
     fun replace(session: Session)
+    fun addOnly(session: Session) {
+        throw AccountFailure("当前存储不支持仅添加")
+    }
+    fun selectMode(main: Long, quick: Boolean) {
+        throw AccountFailure("当前存储不支持此模式")
+    }
 }
 
 private const val ALIAS = "piliplus.session.v1"
@@ -180,6 +186,8 @@ class EncryptedVault(
 
     override fun save(session: Session) = put(load(), session)
 
+    override fun addOnly(session: Session) = put(load(), session, select = false)
+
     override fun replace(session: Session) {
         val doc = load()
         require(doc.getJSONObject("slots").has(session.mid.toString()))
@@ -199,6 +207,17 @@ class EncryptedVault(
         commit(doc.put("uses", uses.put(main.toString(), settings)))
     }
 
+    override fun selectMode(main: Long, quick: Boolean) {
+        val doc = load()
+        require(main == 0L || doc.obj("slots").has(main.toString()))
+        if (quick) {
+            val settings = JSONObject()
+            Purpose.entries.forEach { settings.put(it.name, main) }
+            doc.put("uses", doc.obj("uses").put(main.toString(), settings))
+        }
+        commit(doc.put("selected", main))
+    }
+
     override fun select(mid: Long) {
         val doc = load()
         require(doc.getJSONObject("slots").has(mid.toString()))
@@ -209,8 +228,12 @@ class EncryptedVault(
         val doc = load()
         val slots = doc.getJSONObject("slots")
         val slot = slots.remove(mid.toString()) as? JSONObject ?: return
-        if (doc.optLong("selected") == mid) doc.remove("selected")
         val uses = doc.obj("uses")
+        if (doc.optLong("selected") == mid) {
+            doc.remove("selected")
+            // Logout/expiry must never silently reactivate an older guest configuration.
+            uses.remove("0")
+        }
         uses.remove(mid.toString())
         uses.keys().forEach { key ->
             val settings = uses.getJSONObject(key)
@@ -247,6 +270,8 @@ class Active(val profile: Profile, session: Session, private val uses: Map<Purpo
         session = grant
     }
 
+    internal fun explicit(purpose: Purpose) = purpose in uses
+
     internal fun forUse(purpose: Purpose): Active? =
         if (uses.containsKey(purpose)) uses[purpose]?.let { if (it.profile.mid == profile.mid) this else it }
         else if (purpose == Purpose.VIDEO) null else this
@@ -259,6 +284,13 @@ class Active(val profile: Profile, session: Session, private val uses: Map<Purpo
 
     private fun rebind(settings: Map<Purpose, Active?>) = Active(profile, session,
         settings.mapValues { (_, value) -> value?.let { Active(it.profile, it.session) } })
+
+    internal fun renewed(fresh: Active): Active {
+        val root = if (profile.mid == fresh.profile.mid) fresh else this
+        return root.rebind(uses.mapValues { (_, role) ->
+            if (role?.profile?.mid == fresh.profile.mid) fresh else role
+        })
+    }
 
     internal fun withAssignment(purpose: Purpose, target: Active?) = rebind(uses + (purpose to target))
 
@@ -285,14 +317,48 @@ class Active(val profile: Profile, session: Session, private val uses: Map<Purpo
     }
     private val personalized = androidx.compose.runtime.mutableStateOf(false)
     internal val recommendations: androidx.compose.runtime.State<Boolean> = personalized
-    internal fun personalize(enabled: Boolean) { personalized.value = enabled }
+    internal var personalization by androidx.compose.runtime.mutableStateOf<Any?>(null)
+        private set
+    internal fun personalize(enabled: Boolean) {
+        personalization = if (enabled) Any() else null
+        personalized.value = enabled
+    }
     internal val unread = Unread()
 }
 
 sealed interface Identity {
     data object Checking : Identity
-    class Guest(val reason: String = "", val retry: Boolean = false) : Identity
-    class Signed(val account: Active) : Identity
+    class Guest(val reason: String = "", val retry: Boolean = false,
+                internal val roles: Map<Purpose, Active?> = emptyMap(),
+                internal val pending: Map<Purpose, Long> = emptyMap()) : Identity
+    class Signed(val account: Active, internal val pending: Map<Purpose, Long> = emptyMap()) : Identity
+}
+
+// A guest has no main session even when one or more roles are authenticated.
+internal fun Identity.forUse(purpose: Purpose): Active? = when (this) {
+    is Identity.Signed -> account.forUse(purpose)
+    is Identity.Guest -> roles[purpose]
+    Identity.Checking -> null
+}
+
+internal fun Identity.pendingUses(): Map<Purpose, Long> = when (this) {
+    is Identity.Signed -> pending
+    is Identity.Guest -> pending
+    Identity.Checking -> emptyMap()
+}
+
+private fun Identity.rebound(purpose: Purpose? = null, target: Active? = null, remove: Long? = null): Identity {
+    val pending = pendingUses().filter { it.key != purpose && it.value != remove }
+    return when (this) {
+        is Identity.Signed -> Identity.Signed(if (remove != null) account.without(remove)
+            else account.withAssignment(requireNotNull(purpose), target), pending)
+        is Identity.Guest -> {
+            val next = if (remove != null) roles.filterValues { it?.profile?.mid != remove }
+                else roles + (requireNotNull(purpose) to target)
+            Identity.Guest(reason, retry, next.mapValues { (_, a) -> a?.let { Active(it.profile, it.session) } }, pending)
+        }
+        Identity.Checking -> throw Expired()
+    }
 }
 
 class Accounts(val api: AccountApi, private val vault: Vault) {
@@ -313,7 +379,11 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
 
     private fun change(identity: Identity) {
         generation++
-        (current.value as? Identity.Signed)?.account?.revokeConsent()
+        when (val previous = current.value) {
+            is Identity.Signed -> previous.account.revokeConsent()
+            is Identity.Guest -> previous.roles.values.filterNotNull().forEach { it.revokeConsent() }
+            Identity.Checking -> Unit
+        }
         current.value = identity
         requests.forEach { it.cancel() }
         requests.clear()
@@ -322,9 +392,9 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
     private fun forget(mid: Long, reason: String) {
         val selected = stored.value.selected == mid
         if (selected) change(Identity.Guest(reason))
-        else (current.value as? Identity.Signed)?.account?.let { main ->
-            if (Purpose.entries.any { main.forUse(it)?.profile?.mid == mid })
-                change(Identity.Signed(main.without(mid)))
+        else current.value.let { identity ->
+            if (mid in identity.pendingUses().values || Purpose.entries.any { identity.forUse(it)?.profile?.mid == mid })
+                change(identity.rebound(remove = mid))
         }
         try {
             vault.remove(mid)
@@ -338,16 +408,17 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
     fun restore() {
         val token = synchronized(this) {
             if (current.value is Identity.Signed) return
-            current.value = Identity.Checking
+            change(Identity.Checking)
             ticket()
         }
         try {
             val session = synchronized(this) {
                 if (token != generation) return
                 stored.value = vault.roster()
-                vault.read() ?: run { change(Identity.Guest()); return }
+                vault.read()
             }
-            verify(token, session, persist = false)
+            if (session == null) activate(token, null, api)
+            else verify(token, session, persist = false)
         } catch (e: Exception) {
             synchronized(this) {
                 if (token != generation) return
@@ -358,59 +429,133 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
         }
     }
 
+    // The dedicated add-only route must never select a new main, including a first guest login.
+    internal fun login(token: Long, session: Session, addOnly: Boolean, started: (okhttp3.Call) -> Unit): Boolean {
+        if (!addOnly) return verify(token, session, started = started)
+        val store = vault as? PurposeVault ?: throw AccountFailure("无法仅添加账号")
+        synchronized(this) { if (generation != token) return false }
+        val fresh = checked(token, api.observing(started), session, renewable = false) ?: return false
+        return synchronized(this) {
+            if (generation != token) return false
+            val next = when (val current = current.value) {
+                is Identity.Signed -> Identity.Signed(current.account.renewed(fresh), current.pending)
+                is Identity.Guest -> {
+                    if (current.retry) return false
+                    val roles = current.roles.mapValues { (_, role) ->
+                        role?.let { if (it.profile.mid == session.mid) fresh else it }
+                            ?.let { Active(it.profile, it.session) }
+                    }
+                    Identity.Guest(roles = roles, pending = current.pending)
+                }
+                Identity.Checking -> return false
+            }
+            store.addOnly(session)
+            stored.value = store.roster()
+            change(next)
+            true
+        }
+    }
+
     fun verify(token: Long, session: Session, persist: Boolean = true,
                started: (okhttp3.Call) -> Unit = {}): Boolean {
         synchronized(this) { if (token != generation) return false }
         val gateway = api.observing(started)
-        // A stored App grant may still be renewable when the Web cookie no longer works.
-        // Never refresh an unverified import. A transient failure keeps the stored slot for retry.
+        val main = checked(token, gateway, session, renewable = !persist) ?: return false
+        return activate(token, main, gateway, save = persist || main.session !== session)
+    }
+
+    private fun checked(token: Long, gateway: AccountApi, session: Session, renewable: Boolean): Active? {
         var effective = session
         val profile = try {
             gateway.profile(session)
         } catch (expired: Expired) {
-            if (persist || session.refresh.isEmpty()) throw expired
-            synchronized(this) { if (token != generation) return false }
+            // Only a previously verified slot can be renewed. Never refresh an import.
+            if (!renewable || session.refresh.isEmpty()) throw expired
+            synchronized(this) { if (token != generation) return null }
             effective = try { gateway.refreshGrant(session) } catch (_: GrantRejected) { throw expired }
+            synchronized(this) { if (token != generation) return null }
             gateway.profile(effective)
         }
         if (session.mid != profile.mid) throw Expired()
+        return Active(profile, effective)
+    }
+
+    private fun activate(token: Long, main: Active?, gateway: AccountApi, save: Boolean = false,
+                         switchGuest: Boolean = false, quick: Boolean = false): Boolean {
+        val id = main?.profile?.mid ?: 0L
+        val store = vault as? PurposeVault
         val settings = synchronized(this) {
             if (generation != token) return false
-            (vault as? PurposeVault)?.assignments(session.mid).orEmpty()
+            if (quick) Purpose.entries.associateWith { id } else store?.assignments(id).orEmpty()
         }
+        // Verify each shared UID once. A temporary failure keeps the encrypted slot for retry.
         val loaded = mutableMapOf<Long, Active?>()
-        val uses = mutableMapOf<Purpose, Active?>()
-        for ((purpose, mid) in settings) {
-            if (mid == session.mid && purpose != Purpose.VIDEO) continue
-            if (mid !in loaded) loaded[mid] = when (mid) {
-                0L -> null
-                session.mid -> Active(profile, effective)
-                else -> try {
-                    val target = synchronized(this) {
-                        if (generation != token) return false
-                        vault.read(mid)
-                    }
-                    val other = gateway.profile(target)
-                    if (other.mid == mid) Active(other, target) else null
-                } catch (_: Exception) {
-                    // Do not borrow main credentials when a saved assignment is unavailable.
-                    null
+        val expired = mutableSetOf<Long>()
+        val rotations = mutableListOf<Session>()
+        val pending = mutableMapOf<Purpose, Long>()
+        for (mid in settings.values.distinct()) {
+            if (mid == 0L || mid == id) continue
+            loaded[mid] = try {
+                val target = synchronized(this) {
+                    if (generation != token) return false
+                    vault.read(mid).also { require(it.mid == mid) }
                 }
+                val other = checked(token, gateway, target, renewable = true) ?: return false
+                if (other.session !== target) rotations.add(other.session)
+                other
+            } catch (_: Expired) {
+                expired.add(mid)
+                null
+            } catch (_: Exception) {
+                null
             }
-            uses[purpose] = loaded[mid]
+        }
+        val uses = settings.mapValues { (purpose, mid) ->
+            when (mid) {
+                0L -> null
+                id -> main
+                else -> loaded[mid]?.let { Active(it.profile, it.session) }
+                    .also { if (it == null && mid !in expired) pending[purpose] = mid }
+            }
         }
         return synchronized(this) {
             if (generation != token) return false
             try {
-                if (persist || effective !== session) vault.save(effective)
-                else if (stored.value.selected != session.mid) vault.select(session.mid)
+                rotations.forEach { requireNotNull(store).replace(it) }
+                if (save && main != null) vault.save(main.session)
+                when {
+                    switchGuest || quick -> requireNotNull(store).selectMode(id, quick)
+                    main != null && !save && stored.value.selected != id -> vault.select(id)
+                }
+                expired.forEach { vault.remove(it) }
                 stored.value = vault.roster()
             } catch (_: Exception) {
-                throw AccountFailure("无法安全保存会话，未切换账号")
+                throw AccountFailure("无法安全保存会话，请重新验证")
             }
-            change(Identity.Signed(Active(profile, effective, uses)))
+            change(if (main == null) Identity.Guest(roles = uses, pending = pending)
+                else Identity.Signed(Active(main.profile, main.session, uses), pending))
             true
         }
+    }
+
+    internal fun switchMode(token: Long, mid: Long, quick: Boolean, started: (okhttp3.Call) -> Unit = {}): Boolean {
+        if (vault !is PurposeVault) throw AccountFailure("无法保存账号模式")
+        val gateway = api.observing(started)
+        if (mid == 0L) return activate(token, null, gateway, switchGuest = true, quick = quick)
+        if (!quick) return switchTo(token, mid, started)
+        val session = synchronized(this) {
+            if (token != generation || mid !in stored.value.ids) return false
+            vault.read(mid).also { require(it.mid == mid) }
+        }
+        val main = checkSelection(token, gateway, session) ?: return false
+        return activate(token, main, gateway, save = main.session !== session, quick = true)
+    }
+
+    private fun checkSelection(token: Long, gateway: AccountApi, session: Session): Active? = try {
+        checked(token, gateway, session, renewable = true)
+    } catch (e: Expired) {
+        synchronized(this) { if (generation == token) forget(session.mid, "登录已过期，请重新登录") }
+        throw e
     }
 
     fun switchTo(token: Long, mid: Long, started: (okhttp3.Call) -> Unit = {}): Boolean {
@@ -437,37 +582,48 @@ class Accounts(val api: AccountApi, private val vault: Vault) {
 
     internal fun assign(token: Long, main: Active, purpose: Purpose, mid: Long,
                         started: (okhttp3.Call) -> Unit = {}): Boolean {
+        val expected = current.value
+        if ((expected as? Identity.Signed)?.account !== main) return false
+        return assign(token, expected, purpose, mid, started)
+    }
+
+    internal fun assign(token: Long, expected: Identity, purpose: Purpose, mid: Long,
+                        started: (okhttp3.Call) -> Unit = {}): Boolean {
         val store = vault as? PurposeVault ?: throw AccountFailure("无法保存账号模式")
-        fun valid() = token == generation && (current.value as? Identity.Signed)?.account === main
-        val target = when (mid) {
-            0L -> null
-            main.profile.mid -> main
-            else -> {
-                val session = synchronized(this) {
-                    if (!valid() || mid !in stored.value.ids) return false
-                    store.read(mid)
-                }
-                val profile = api.observing(started).profile(session)
-                if (profile.mid != mid) throw Expired()
-                Active(profile, session)
-            }
+        val main = (expected as? Identity.Signed)?.account
+        val selector = main?.profile?.mid ?: 0L
+        fun valid() = token == generation && current.value === expected && expected !== Identity.Checking &&
+            (stored.value.selected ?: 0L) == selector && (expected as? Identity.Guest)?.retry != true
+        val session = synchronized(this) {
+            if (!valid() || mid != 0L && mid !in stored.value.ids) return false
+            if (mid == 0L || mid == selector) null else store.read(mid).also { require(it.mid == mid) }
+        }
+        val target = when {
+            mid == 0L -> null
+            session == null -> main
+            else -> checkSelection(token, api.observing(started), session) ?: return false
         }
         return synchronized(this) {
             if (!valid()) return false
-            store.assign(main.profile.mid, purpose, mid)
-            change(Identity.Signed(main.withAssignment(purpose, target)))
+            if (session != null && target != null && target.session !== session) {
+                store.replace(target.session)
+                Purpose.entries.mapNotNull(expected::forUse).filter { it.profile.mid == mid }.forEach { it.update(target.session) }
+            }
+            store.assign(selector, purpose, mid)
+            change(expected.rebound(purpose, target))
             true
         }
     }
 
-    private fun owner(purpose: Purpose?): Active? {
-        val main = (current.value as? Identity.Signed)?.account ?: return null
-        return if (purpose == null) main else main.forUse(purpose)
-    }
+    internal fun playbackOwner(main: Active?, purpose: Purpose, expected: Identity = current.value): Active? =
+        if (main != null) main.forUse(purpose) else (expected as? Identity.Guest)?.forUse(purpose)
+
+    private fun owner(purpose: Purpose?): Active? =
+        if (purpose == null) (current.value as? Identity.Signed)?.account else current.value.forUse(purpose)
 
     private fun replace(active: Active, old: Session, updated: Session) = synchronized(this) {
-        val main = owner(null) ?: throw Expired()
-        val all = (listOf(main) + Purpose.entries.mapNotNull { main.forUse(it) }).distinct()
+        val main = owner(null)
+        val all = (listOfNotNull(main) + Purpose.entries.mapNotNull { owner(it) }).distinct()
         if (active !in all || active.session !== old) throw Expired()
         if (vault is PurposeVault) vault.replace(updated)
         else if (main === active) vault.save(updated) else throw AccountFailure("无法保存授权")

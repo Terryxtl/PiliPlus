@@ -78,7 +78,7 @@ private fun BackupScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavClie
     var export by remember { mutableStateOf<ByteArray?>(null) }
     var exportMenu by remember { mutableStateOf(false) }
 
-    fun <T> runIO(block: () -> T, done: (T) -> Unit) {
+    fun <T> runIO(block: () -> T, remote: Boolean = false, done: (T) -> Unit) {
         if (busy) return
         busy = true
         status = null
@@ -90,6 +90,7 @@ private fun BackupScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavClie
                 status = when (it) {
                     is BackupError -> it.message
                     is SecurityException -> "文件授权失败，请重新选择"
+                    is IOException -> if (remote) webDavMessage(it) else "文件读写失败，请检查文件授权和存储空间"
                     else -> "无法读写备份，请检查文件权限和存储空间后重试"
                 }
             }
@@ -99,7 +100,7 @@ private fun BackupScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavClie
     fun restore(migration: Migration, title: String) =
         WebDavPending.Restore(migration, app.restorePreview(owner, migration.data), title)
 
-    fun selected() = selection.filter(app.collectTransfer(owner, selection.extras))
+    fun selected() = selection.filter(app.collectTransfer(owner, selection.extras)).portableSettings()
 
     fun preview(read: () -> Migration) {
         runIO({ restore(read(), "从本地恢复？") }) { pending = it }
@@ -111,7 +112,12 @@ private fun BackupScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavClie
         when {
             uri == null -> status = "已取消导出"
             bytes == null -> status = "导出已中断，请重新选择"
-            else -> runIO({ app.contentResolver.writeBackup(uri, bytes) }) { status = "导出成功" }
+            else -> runIO({ app.contentResolver.writeBackup(uri, bytes) }) { result ->
+                status = when (result) {
+                    DocumentResult.VERIFIED -> "导出成功，已回读校验"
+                    DocumentResult.UNVERIFIED -> "文件已写入，无法回读确认导出成功。请先导入预览并保留原备份"
+                }
+            }
         }
     }
 
@@ -146,16 +152,35 @@ private fun BackupScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavClie
 
     fun config() = WebDavConfig(uri.trim(), user, password, directory.trim().ifEmpty { "/" })
 
+    // A password rotation must not hide an unresolved transfer to the same destination.
+    val target = remember(uri, directory, user, owner, name) {
+        runCatching { WebDavClient(config().copy(password = "")).target(owner, name) }.getOrNull()
+    }
+    var receipt by remember(target) { mutableStateOf<UploadReceipt?>(null) }
+    var forget by remember(target) { mutableStateOf(false) }
+    LaunchedEffect(target, busy) {
+        if (!busy && target != null) {
+            val result = withContext(Dispatchers.IO) { runCatching { app.library.pendingUpload(target) } }
+            result.onSuccess { receipt = it }.onFailure { status = "无法读取上传记录，请检查本机存储" }
+        }
+    }
+
     // Saves the fields, then runs a read-only step on IO. A String result is shown in place,
     // a WebDavPending opens its confirmation.
     fun remote(step: (WebDavClient) -> Any) {
         if (busy) return
         val config = config()
+        val client = try {
+            connect(config)
+        } catch (failure: Exception) {
+            status = webDavMessage(failure)
+            return
+        }
         store.save(config)
         busy = true
         status = null
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { step(connect(config)) } }
+            val result = withContext(Dispatchers.IO) { runCatching { step(client) } }
             busy = false
             when (val value = result.getOrNull()) {
                 is WebDavPending -> pending = value
@@ -201,21 +226,36 @@ private fun BackupScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavClie
             if (upstream) Text(if (selection.settings) "只传输兼容设置。写入会替换上游同名文件，建议先下载保存。"
                 else "需要先在备份内容中勾选本机设置才能上传。")
             OutlinedTextField(uri, { uri = it.take(500); status = null }, Modifier.fillMaxWidth(),
-                label = { Text("地址") }, placeholder = { Text("https://dav.example.com/dav/") }, singleLine = true,
+                label = { Text("地址") }, placeholder = { Text("https://dav.example.com/dav/") }, singleLine = true, enabled = !busy,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 supportingText = { Text("仅支持 https 地址") })
             OutlinedTextField(user, { user = it.take(200); status = null }, Modifier.fillMaxWidth(),
-                label = { Text("用户") }, singleLine = true)
+                label = { Text("用户") }, singleLine = true, enabled = !busy)
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(password, { password = it.take(200); status = null }, Modifier.fillMaxWidth(),
-                label = { Text("密码") }, singleLine = true,
+                label = { Text("密码") }, singleLine = true, enabled = !busy,
                 visualTransformation = if (reveal) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 trailingIcon = { TextButton({ reveal = !reveal }) { Text(if (reveal) "隐藏" else "显示") } },
                 supportingText = { Text("只保存在本机应用私有存储中") })
             OutlinedTextField(directory, { directory = it.take(300); status = null }, Modifier.fillMaxWidth(),
-                label = { Text("路径") }, singleLine = true,
+                label = { Text("路径") }, singleLine = true, enabled = !busy,
                 supportingText = { Text("备份保存在该路径下的 $WEBDAV_APP_FOLDER 文件夹，文件名 $name") })
+            receipt?.let { outstanding ->
+                Text("上次上传未确认。核对只会读取当前云端文件，忽略记录也不会删除云端文件。")
+                Row {
+                    TextButton({
+                        val selectedConfig = config()
+                        runIO({
+                            app.library.verifyUpload(connect(selectedConfig), name, owner, outstanding)
+                        }, remote = true) {
+                            receipt = null
+                            status = "已核对，云端内容与上次上传一致"
+                        }
+                    }, enabled = !busy) { Text("核对上次上传") }
+                    TextButton({ forget = true }, enabled = !busy) { Text("忽略记录") }
+                }
+            }
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FilledTonalButton({
@@ -230,6 +270,9 @@ private fun BackupScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavClie
                 FilledTonalButton({
                     remote { client ->
                         val existing = client.stat(name)
+                        val weak = existing != null && !strongTag(existing.etag)
+                        requireBackup(!weak || existing?.modified != null,
+                            "服务未提供强 ETag 或修改时间，无法安全覆盖，请换用新路径")
                         val format = if (upstream) BackupFormat.SETTINGS else BackupFormat.NATIVE
                         val chosen = selected()
                         val bytes = exportBackup(chosen, format)
@@ -238,9 +281,10 @@ private fun BackupScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavClie
                                 chosen.extras.kinds().joinToString("") { "、${it.label} ${chosen.extras.summary(it)}" }
                         val text = "$summary 到：\n${client.describe(name)}" + if (existing == null) "" else
                             "\n\n云端已有备份" + (existing.modified?.let { "（修改于 ${davTime(it)}）" } ?: "") + "，将被覆盖。"
-                        WebDavPending.Upload(client, name, text, bytes, existing)
+                        val warning = if (weak) "\n服务仅支持按修改时间检查，同秒修改可能被覆盖。建议使用新路径。" else ""
+                        WebDavPending.Upload(client, name, text + warning, bytes, existing)
                     }
-                }, Modifier.weight(1f), enabled = !busy && uri.isNotBlank() && (!upstream || selection.settings)) { Text("备份设置") }
+                }, Modifier.weight(1f), enabled = !busy && uri.isNotBlank() && receipt == null && (!upstream || selection.settings)) { Text("备份设置") }
                 FilledTonalButton({
                     remote { client ->
                         val migration = readMigration(client.download(name))
@@ -296,19 +340,34 @@ private fun BackupScreen(back: () -> Unit, connect: (WebDavConfig) -> WebDavClie
             }, enabled = !busy) { Text("确认撤销") } })
     }
 
+    if (forget) receipt?.let { outstanding ->
+        AlertDialog({ forget = false }, title = { Text("忽略本机上传记录？") },
+            text = { Text("将无法再核对这次上传。请先下载检查，云端文件不会改变。") },
+            dismissButton = { TextButton({ forget = false }) { Text("取消") } },
+            confirmButton = { TextButton({
+                forget = false
+                runIO({ app.library.dismissUpload(outstanding) }) {
+                    receipt = null
+                    status = "已忽略记录，未改动云端文件"
+                }
+            }) { Text("确认忽略") } })
+    }
+
     when (val action = pending) {
-        is WebDavPending.Upload -> ConfirmWrite("备份到 WebDAV？", action.text, "备份", { pending = null }, {
-            action.client.prepare()
-            action.client.uploadChecked(action.name, action.bytes, action.existing)
-        }, {
-            pending = null
-            status = "备份成功"
-        })
+        is WebDavPending.Upload -> AlertDialog({ pending = null }, title = { Text("备份到 WebDAV？") },
+            text = { Text(action.text, Modifier.verticalScroll(rememberScrollState())) },
+            dismissButton = { TextButton({ pending = null }) { Text("取消") } },
+            confirmButton = { TextButton({
+                pending = null
+                runIO({
+                    app.library.uploadBackup(action.client, action.name, owner, action.bytes, action.existing)
+                }, remote = true) { status = "备份成功，已回读校验" }
+            }) { Text("备份") } })
         is WebDavPending.Restore -> RestorePreview(action.migration, action.before, action.title, busy, { pending = null }) { planned ->
             runIO({ app.applyBackup(planned, action.before, owner = owner) }) {
                 undo = action.before.scopeOf(planned) to planned
                 pending = null
-                status = "恢复成功。主题、弹幕屏蔽等部分设置在重新打开应用后生效。"
+                status = "恢复成功。主题等部分设置在重新打开应用后生效。"
             }
         }
         null -> Unit

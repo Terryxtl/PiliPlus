@@ -190,6 +190,12 @@ class DanmakuBlockStore(private val prefs: SharedPreferences) {
             prefs.getBoolean("merge", false), prefs.getInt("minimum", 0).coerceIn(0, 10)))
     }
 
+    // A successful restore or undo replaces the persisted values outside this store.
+    @Synchronized
+    internal fun reloadAfterRestore() {
+        current.value = load()
+    }
+
     fun list(kind: BlockKind) = current.value.list(kind)
 
     /** Adds a rule. Returns null on success, or a message to show next to the input. */

@@ -208,6 +208,11 @@ private fun ArticleContent(article: Article, open: Open, route: String) {
 
 @Composable
 private fun ArticleBody(article: Article, open: Open, modifier: Modifier = Modifier) {
+    var viewing by remember(article.id) { mutableStateOf<Int?>(null) }
+    val images = remember(article) { article.blocks.filterIsInstance<Block.Image>() }
+    viewing?.let { index ->
+        DynamicPictureViewer(images.map { DynamicPicture(it.url, it.width, it.height) }, index) { viewing = null }
+    }
     ContentWidth(modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -216,7 +221,9 @@ private fun ArticleBody(article: Article, open: Open, modifier: Modifier = Modif
             if (article.blocks.isEmpty()) item(key = "empty") {
                 Text("暂无可显示的正文，可在浏览器中查看", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            items(article.blocks) { ArticleBlock(it, open) }
+            items(article.blocks) { block ->
+                ArticleBlock(block, open, article.dynId) { image -> viewing = images.indexOfFirst { it === image } }
+            }
         }
     }
 }
@@ -267,20 +274,20 @@ private fun ArticleSeries(article: Article, open: Open) {
 }
 
 @Composable
-private fun ArticleBlock(block: Block, open: Open) {
+private fun ArticleBlock(block: Block, open: Open, dynId: String, view: (Block.Image) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val type = MaterialTheme.typography
     when (block) {
         is Block.Heading -> SelectionContainer {
-            Text(block.text, Modifier.padding(top = 6.dp), style = type.titleMedium)
+            ArticleLine(block.text, block.format, open, type.titleMedium, Modifier.padding(top = 6.dp))
         }
-        is Block.Paragraph -> SelectionContainer { Text(block.text, style = type.bodyLarge) }
+        is Block.Paragraph -> SelectionContainer { ArticleLine(block.text, block.format, open, type.bodyLarge) }
         is Block.Quote -> {
             val bar = colors.outlineVariant
             SelectionContainer {
-                Text(block.text, Modifier.fillMaxWidth().drawBehind {
+                ArticleLine(block.text, block.format, open, type.bodyMedium.copy(color = colors.onSurfaceVariant), Modifier.drawBehind {
                     drawRect(bar, size = Size(3.dp.toPx(), size.height))
-                }.padding(start = 12.dp), color = colors.onSurfaceVariant, style = type.bodyMedium)
+                }.padding(start = 12.dp))
             }
         }
         is Block.Code -> Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp), color = colors.surfaceVariant) {
@@ -289,7 +296,9 @@ private fun ArticleBlock(block: Block, open: Open) {
                     fontFamily = FontFamily.Monospace, style = type.bodySmall)
             }
         }
-        is Block.Image -> ArticleImage(block)
+        is Block.Image -> Box(Modifier.clickable(onClickLabel = "查看专栏图片") { view(block) }) { ArticleImage(block) }
+        is Block.Product -> AttachmentCard(block.card, open)
+        is Block.Poll -> PollCard(dynId, block.id, open, DynamicTarget("投票", block.title, info = block.info))
         is Block.Card -> Surface(onClick = { if (block.target.isNotEmpty()) open(block.target) }, modifier = Modifier.fillMaxWidth(),
             enabled = block.target.isNotEmpty(), shape = RoundedCornerShape(10.dp), color = colors.surfaceContainer) {
             Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -16,7 +16,7 @@ internal data class FavPage<T>(val items: List<T>, val more: Boolean)
 /** A favorited 专栏 or 图文. [entry].id is the route that opens it. */
 internal data class FavArticle(val opusId: String, val entry: Entry)
 
-/** A favorited 课程. [entry].id is the course's web address, opened in the browser. */
+/** A favorited 课程. [entry].id is the course's canonical web address. */
 internal data class FavCourse(val seasonId: Long, val entry: Entry)
 
 internal data class FavTopic(val id: Long, val name: String)

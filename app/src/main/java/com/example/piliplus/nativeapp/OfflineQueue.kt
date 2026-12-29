@@ -22,7 +22,8 @@ internal data class OfflineItem(
     val options: OfflineOptions = OfflineOptions(), val audioSize: Long = 0, val captionSize: Long = 0,
     val downloaded: Long = 0, val expected: Long = 0,
     val episode: OfflineEpisode? = null, val segments: List<OfflineSegment> = emptyList(),
-    val dmSize: Long = 0, val retries: Int = 0, val retryAt: Long = 0
+    val dmSize: Long = 0, val retries: Int = 0, val retryAt: Long = 0,
+    val metadata: OfflineMetadata = OfflineMetadata()
 ) {
     init {
         require((videoId(bvid) == bvid || episode != null && bvid.isEmpty()) && cid > 0 && quality in offlineLevels)
@@ -44,6 +45,7 @@ internal data class OfflineItem(
         .put("part", part).put("quality", quality).put("state", state.name)
         .put("format", options.format.name).put("audioId", options.audioId).put("subtitles", options.subtitles)
         .put("codec", options.codec.name).put("danmaku", options.danmaku).put("dmSize", dmSize)
+        .put("metadata", metadata.json()).put("chapters", options.chapters)
         .put("episode", episode?.json()).put("segments", JSONArray(segments.map { it.json() }))
         .put("retries", retries).put("retryAt", retryAt)
         .put("audioSize", audioSize).put("captionSize", captionSize)
@@ -55,10 +57,11 @@ internal data class OfflineItem(
         data.getLong("size"), data.getLong("position"),
         OfflineOptions(OfflineFormat.valueOf(data.optString("format", "MP4")), data.optInt("audioId"),
             data.optBoolean("subtitles"), VideoCodec.valueOf(data.optString("codec", "AVC")),
-            data.optBoolean("danmaku")), data.optLong("audioSize"), data.optLong("captionSize"),
+            data.optBoolean("danmaku"), data.optBoolean("chapters")), data.optLong("audioSize"), data.optLong("captionSize"),
         episode = data.optJSONObject("episode")?.let(::OfflineEpisode),
         segments = data.list("segments").map { OfflineSegment(it.getLong("size"), it.getLong("duration")) },
-        dmSize = data.optLong("dmSize"), retries = data.optInt("retries"), retryAt = data.optLong("retryAt"))
+        dmSize = data.optLong("dmSize"), retries = data.optInt("retries"), retryAt = data.optLong("retryAt"),
+        metadata = OfflineMetadata(data.obj("metadata")))
 }
 
 internal data class OfflineSnapshot(
@@ -75,7 +78,8 @@ internal class OfflineQueue(
     private val client: (Network) -> OkHttpClient = ::offlineClient,
     private val free: () -> Long = { root.usableSpace },
     private val account: () -> Active? = { null },
-    private val retryDelay: Long = 5_000
+    private val retryDelay: Long = 5_000,
+    private val selectedOwner: () -> Boolean = { true }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val events = Channel<suspend () -> Unit>(Channel.UNLIMITED)
@@ -88,6 +92,7 @@ internal class OfflineQueue(
     private var worker: Job? = null
     private var bound: Network? = null
     private var boundAccount: Active? = null
+    private var boundSession: Session? = null
     private var wake: Job? = null
     private val initialized = CompletableDeferred<Unit>()
 
@@ -131,6 +136,7 @@ internal class OfflineQueue(
     }
 
     private fun post(action: suspend () -> Unit) { events.trySend(action) }
+    private fun editQueue(action: suspend () -> Unit) = post { if (selectedOwner()) action() }
     fun changed() = post { mutable.value = current.copy(free = free()) }
 
     private fun save(items: List<OfflineItem>, wifi: Boolean = current.wifiOnly) {
@@ -147,29 +153,29 @@ internal class OfflineQueue(
     }
 
     fun enqueue(detail: Detail, parts: Set<Long>, quality: Int, options: OfflineOptions = OfflineOptions(),
-                catalog: CacheCatalog? = null) = post {
+                catalog: CacheCatalog? = null) = editQueue {
         if (!detail.offlineAllowed) {
             mutable.value = current.copy(warning = "服务未授权离线缓存")
-            return@post
+            return@editQueue
         }
         val additions = detail.parts.mapIndexedNotNull { i, part ->
             if (part.cid !in parts) return@mapIndexedNotNull null
             val episode = catalog?.episodes?.singleOrNull { it.cid == part.cid }
             if (catalog != null && episode == null) return@mapIndexedNotNull null
             OfflineItem(episode?.bvid ?: detail.video.id, part.cid, detail.video.title,
-                "P${i + 1} ${part.name}", quality, options = options, episode = episode?.target)
+                "P${episode?.number ?: (i + 1)} ${part.name}", quality, options = options, episode = episode?.target)
         }
         save((current.items + additions).distinctBy { it.key })
     }
 
-    fun wifi(only: Boolean) = post { save(current.items, only) }
+    fun wifi(only: Boolean) = editQueue { save(current.items, only) }
 
     private fun update(key: String, change: (OfflineItem) -> OfflineItem) {
         save(current.items.map { if (it.key == key) change(it) else it })
     }
 
     fun pause(key: String) = pause(setOf(key))
-    fun pause(keys: Set<String>) = post {
+    fun pause(keys: Set<String>) = editQueue {
         if (current.active in keys) stop()
         save(current.items.map {
             if (it.key in keys && it.state == OfflineState.QUEUED) it.copy(state = OfflineState.PAUSED).withProgress()
@@ -178,14 +184,24 @@ internal class OfflineQueue(
     }
 
     fun resume(key: String) = resume(setOf(key))
-    fun resume(keys: Set<String>) = post {
+    fun resume(keys: Set<String>) = editQueue {
         save(current.items.map {
             if (it.key in keys && it.state != OfflineState.READY) it.copy(state = OfflineState.QUEUED, retries = 0, retryAt = 0, error = "")
             else it
         })
     }
 
-    fun restart(keys: Set<String>) = post {
+    // Move ahead of pending jobs without interrupting a transfer in progress.
+    fun prioritize(key: String) = editQueue {
+        val item = current.items.firstOrNull { it.key == key && it.state == OfflineState.QUEUED }
+            ?: return@editQueue
+        if (key == current.active) return@editQueue
+        val rest = current.items - item
+        val first = rest.indexOfFirst { it.state == OfflineState.QUEUED && it.key != current.active }
+        if (first >= 0) save(rest.toMutableList().apply { add(first, item) })
+    }
+
+    fun restart(keys: Set<String>) = editQueue {
         if (current.active in keys) stop()
         save(current.items.map {
             when {
@@ -198,7 +214,7 @@ internal class OfflineQueue(
     }
 
     fun remove(key: String) = remove(setOf(key))
-    fun remove(keys: Set<String>) = post {
+    fun remove(keys: Set<String>) = editQueue {
         if (current.active in keys) stop()
         save(current.items.mapNotNull {
             when {
@@ -240,6 +256,7 @@ internal class OfflineQueue(
                 it.key == key && it.state == OfflineState.READY
             }) }.isFailure) throw IOException("服务不可用，无法读取缓存队列")
         val item = pending.await()
+        if (!selectedOwner()) throw OfflineError("服务不可用，缓存账号已切换")
         if (item == null || !intact(item)) {
             if (item != null) post {
                 update(key) { it.copy(state = OfflineState.FAILED, error = "缓存文件缺失或大小异常") }
@@ -256,6 +273,7 @@ internal class OfflineQueue(
         }
         val subtitles = if (item.captionSize > 0) dir.resolve("captions.json").cachedCaptions() else emptyList()
         val dm = if (item.dmSize > 0) dir.resolve("danmaku.json").cachedDanmaku() else emptyList()
+        if (!selectedOwner()) throw OfflineError("服务不可用，缓存账号已切换")
         return OfflinePlayback(Stream(videos.ifEmpty { listOf(checkNotNull(audio)) }, audio.takeIf { videos.isNotEmpty() },
             item.quality, emptyList(), lengths = item.segments.map { it.duration }), item.position, subtitles, dm)
     }
@@ -275,15 +293,17 @@ internal class OfflineQueue(
         worker = null
         bound = null
         boundAccount = null
+        boundSession = null
         mutable.value = current.copy(active = null, bytes = 0, total = 0, free = free(),
             items = current.items.map { if (it.key == current.active) it.withProgress() else it })
     }
 
     private suspend fun pump() {
         if (closing) return
-        val available = network(current.wifiOnly)
         val active = account()
-        if (transfer != null && (available != bound || active !== boundAccount)) stop()
+        val session = active?.session
+        val available = if (selectedOwner()) network(current.wifiOnly) else null
+        if (transfer != null && (available != bound || active !== boundAccount || session !== boundSession)) stop()
         if (transfer != null || available == null) return
         wake?.cancel()
         val now = System.currentTimeMillis()
@@ -295,8 +315,11 @@ internal class OfflineQueue(
             return
         }
         boundAccount = active
-        val attempt = OfflineTransfer(client(available), free, active?.session) {
-            network(current.wifiOnly) == available && account() === active
+        boundSession = session
+        fun valid() = selectedOwner() && account() === active && active?.session === session &&
+            network(current.wifiOnly) == available
+        val attempt = OfflineTransfer(client(available), free, session) {
+            valid()
         }
         transfer = attempt
         bound = available
@@ -316,13 +339,13 @@ internal class OfflineQueue(
                 if (closing || transfer !== attempt) return@post
                 clearActive()
                 val error = result.exceptionOrNull()
-                if (active !== account() || available != network(current.wifiOnly)) return@post
+                if (!valid()) return@post
                 update(item.key) {
                     if (error == null) {
                         val files = result.getOrThrow()
                         it.copy(state = OfflineState.READY, size = files.total, audioSize = files.audio,
                             captionSize = files.captions, downloaded = 0, expected = 0, segments = files.segments,
-                            dmSize = files.dm, retries = 0, retryAt = 0, error = "")
+                            dmSize = files.dm, metadata = files.metadata, retries = 0, retryAt = 0, error = "")
                     } else if (error.transientDownload() && it.retries < 3) {
                         it.copy(retries = it.retries + 1,
                             retryAt = System.currentTimeMillis() + retryDelay * (1L shl it.retries))

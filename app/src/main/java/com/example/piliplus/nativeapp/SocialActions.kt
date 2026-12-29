@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 @Composable
 internal fun ReportDialog(reply: Boolean, author: String, close: () -> Unit,
-                          submit: (SocialReport) -> Unit, done: () -> Unit) {
+                          submit: (SocialReport) -> Unit, done: (SocialReport) -> Unit) {
     val reasons = if (reply) replyReasons else postReasons
     var selected by remember { mutableStateOf<Int?>(null) }
     var desc by remember { mutableStateOf("") }
@@ -30,7 +30,7 @@ internal fun ReportDialog(reply: Boolean, author: String, close: () -> Unit,
     if (request != null) {
         ConfirmWrite("$title？", "$author · ${reasons[request.reason]}" +
             (if (request.block) "\n同时拉黑该用户" else "") + "\n" + request.detail.take(120),
-            "确认举报", { pending = null }, { submit(request) }, done)
+            "确认举报", { pending = null }, { submit(request) }, { done(request) })
         return
     }
     Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) {
@@ -116,11 +116,14 @@ internal fun DynamicManagement(active: Active, post: DynamicPost, open: Open, ch
 }
 
 @Composable
-internal fun PollCard(post: DynamicPost, id: Long, open: Open) {
+internal fun PollCard(post: DynamicPost, id: Long, open: Open) =
+    PollCard(post.id, id, open, post.extra?.takeIf { it.kind == "投票" })
+
+@Composable
+internal fun PollCard(postId: String, id: Long, open: Open, extra: DynamicTarget?) {
     val active = signedIn()
     val app = LocalApp.current
-    var showing by remember(post.id, id, active) { mutableStateOf(false) }
-    val extra = post.extra?.takeIf { it.kind == "投票" }
+    var showing by remember(postId, id, active) { mutableStateOf(false) }
     OutlinedButton({ showing = true }, Modifier.fillMaxWidth()) {
         Text(listOf("查看投票", extra?.title, extra?.info).filterNot { it.isNullOrBlank() }.joinToString(" · "))
     }
@@ -132,7 +135,7 @@ internal fun PollCard(post: DynamicPost, id: Long, open: Open) {
                     else app.socialRead(active) { signed(POLL_INFO, it, mapOf("vote_id" to id)) }
                     parsePoll(data, id)
                 }) { poll ->
-                    PollSheet(poll, post.id, active) { showing = false; open(it) }
+                    PollSheet(poll, postId, active) { showing = false; open(it) }
                 }
                 TextButton({ showing = false }, Modifier.align(Alignment.End)) { Text("关闭") }
             }
@@ -149,7 +152,8 @@ private fun ColumnScope.PollSheet(initial: DynamicPoll, postId: String, active: 
     var ratio by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     val result = remember { AtomicReference<DynamicPoll>() }
-    val enabled = poll.open(System.currentTimeMillis() / 1000)
+    val available = (postId.toLongOrNull() ?: 0) > 0
+    val enabled = available && poll.open(System.currentTimeMillis() / 1000)
     val total = poll.options.sumOf { it.count }.coerceAtLeast(1)
     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
         Text(poll.title, style = MaterialTheme.typography.titleLarge)
@@ -177,7 +181,11 @@ private fun ColumnScope.PollSheet(initial: DynamicPoll, postId: String, active: 
             }
             if (active == null) TextButton({ open("login") }) { Text("登录后投票") }
             else Button({ confirm = true }, enabled = choices.isNotEmpty()) { Text("投票") }
-        } else Text(if (poll.voted.isEmpty()) "投票已截止" else "已投票")
+        } else Text(when {
+            poll.voted.isNotEmpty() -> "已投票"
+            !available -> "仅展示投票结果，缺少关联动态"
+            else -> "投票已截止"
+        })
     }
     if (confirm && active != null) {
         val selected = choices

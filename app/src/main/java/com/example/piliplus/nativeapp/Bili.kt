@@ -54,6 +54,15 @@ internal fun signedQuery(params: Map<String, Any>, key: String, seconds: Long): 
 }
 
 class Bili(private val get: (String) -> ByteArray = PublicGet()) {
+    private var signedRead: ((String, String) -> JSONObject)? = null
+
+    // Reuse existing response parsers, without giving them access to the session or transport.
+    internal constructor(webKey: String, request: (String, String) -> JSONObject) :
+        this({ error("禁止在账号请求中使用公开传输") }) {
+        keys = webKey
+        signedRead = request
+    }
+
     // A page can own several sequential requests (navigation keys, then play info).
     // Cancel the current call even when it is blocked reading the response body.
     internal suspend fun <T> guest(load: Bili.() -> T): T = withContext(Dispatchers.IO) {
@@ -76,6 +85,7 @@ class Bili(private val get: (String) -> ByteArray = PublicGet()) {
 
     @Synchronized
     private fun key(now: Long): String {
+        if (signedRead != null) return keys
         if (now - updated !in 0..21600 || keys.isEmpty()) {
             val nav = JSONObject(String(get("$BASE/x/web-interface/nav")))
             if (nav.optInt("code") !in listOf(0, -101)) throw IOException("无法加载公开请求参数")
@@ -90,9 +100,10 @@ class Bili(private val get: (String) -> ByteArray = PublicGet()) {
 
     internal fun api(path: String, vararg args: Pair<String, Any>): JSONObject {
         val now = System.currentTimeMillis() / 1000
-        val params = if ("/wbi/" in path || path in RANK_PATHS ||
+        val params = if ((signedRead != null && path == "/x/web-interface/suggest") || "/wbi/" in path || path in RANK_PATHS ||
             path.endsWith("/getRoomPlayInfo") || path in ARTICLE_SIGNED_PATHS ||
             path in VIDEO_EXTRAS_SIGNED_PATHS || path in LIVE_EXTRAS_SIGNED_PATHS || path in SPACE_SIGNED_PATHS || path in MUSIC_SIGNED_PATHS) signedQuery(mapOf(*args), key(now), now) else query(mapOf(*args))
+        signedRead?.let { return it(path, params) }
         val url = if (path.startsWith("https://")) path else BASE + path
         val response = JSONObject(String(get("$url?$params")))
         val code = response.optInt("code", -1)
@@ -220,9 +231,13 @@ class Bili(private val get: (String) -> ByteArray = PublicGet()) {
             .obj("data").obj("list").list("vlist").mapNotNull { it.video() }
 
     fun stream(id: String, cid: Long, quality: Int, separateTracks: Boolean = false): Stream {
-        val data = api("/x/player/wbi/playurl", "bvid" to id, "cid" to cid, "qn" to quality,
+        val response = api("/x/player/wbi/playurl", "bvid" to id, "cid" to cid, "qn" to quality,
             "fnval" to (if (separateTracks) 4048 else 16), "fnver" to 0,
-            *if (separateTracks) emptyArray() else arrayOf("platform" to "html5")).getJSONObject("data")
+            *if (separateTracks) emptyArray() else arrayOf("platform" to "html5"))
+        response.requirePlayable()
+        val data = response.getJSONObject("data")
+        // Retain the public web player's established refusal for premium-only streams.
+        data.requirePublic()
         return data.playable(quality)
     }
 

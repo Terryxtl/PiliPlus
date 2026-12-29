@@ -7,6 +7,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
+import androidx.compose.runtime.snapshotFlow
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -47,20 +48,27 @@ internal class OfflineAccounts(private val app: PiliApp) {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = changed()
         })
         app.writes.launch {
-            app.accounts.state.collect {
+            app.accounts.state.collectLatest { selected ->
                 app.getSystemService(NotificationManager::class.java)?.cancel(RESULT)
-                changed()
+                // A refresh may replace the Session without emitting a new Identity.
+                if (selected is Identity.Signed) snapshotFlow { selected.account.session }.collect { changed() }
+                else changed()
             }
         }
     }
 
     @Synchronized fun current(): OfflineQueue {
-        val mid = identity.mid.coerceAtLeast(0)
+        val mid = identity.mid
         return queues.getOrPut(mid) {
-            val dir = if (mid == 0L) "offline" else "offline-$mid"
+            val dir = when (mid) {
+                -1L -> "offline-initializing"
+                0L -> "offline"
+                else -> "offline-$mid"
+            }
             OfflineQueue(app.filesDir.resolve(dir), { wifi ->
-                if (mid == identity.mid && (visible || service == mid)) manager.allowedNetwork(wifi) else null
-            }, account = { (identity as? Identity.Signed)?.account?.takeIf { it.profile.mid == mid } })
+                if (mid >= 0 && mid == identity.mid && (visible || service == mid)) manager.allowedNetwork(wifi) else null
+            }, account = { (identity as? Identity.Signed)?.account?.takeIf { it.profile.mid == mid } },
+                selectedOwner = { mid >= 0 && mid == identity.mid })
         }
     }
 
@@ -103,6 +111,8 @@ class OfflineService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watching: Job? = null
     private var queue: OfflineQueue? = null
+    private var latestStart = 0
+    private val recovery get() = getSharedPreferences("offline-service", MODE_PRIVATE)
 
     override fun onBind(intent: Intent?) = null
 
@@ -118,6 +128,7 @@ class OfflineService : Service() {
         if (action == PAUSE) builder.setProgress(100, progress.coerceAtLeast(0), progress < 0)
         if (action != null) {
             val intent = Intent(this, OfflineService::class.java).setAction(action).putExtra(OWNER, mid)
+                .setData(android.net.Uri.parse("offline-control://queue/$mid"))
             val control = if (Build.VERSION.SDK_INT >= 26)
                 PendingIntent.getForegroundService(this, mid.hashCode(), intent, flags)
             else PendingIntent.getService(this, mid.hashCode(), intent, flags)
@@ -131,6 +142,9 @@ class OfflineService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Android advances the start ID even for a stale notification action. Let the
+        // current watcher finish against that ID without applying the stale action.
+        latestStart = startId
         if (intent != null && watching?.isActive == true &&
             intent.getLongExtra(OWNER, -1) != app.accounts.state.value.mid) return START_STICKY
         if (Build.VERSION.SDK_INT >= 26) notifications.createNotificationChannel(
@@ -141,24 +155,28 @@ class OfflineService : Service() {
             else startForeground(RUNNING, starting)
         } catch (_: RuntimeException) {
             app.note("系统暂不允许后台缓存，请保持应用在前台")
-            stopSelf(startId)
+            stopSelf(latestStart)
             return START_NOT_STICKY
         }
         watching?.cancel()
+        queue = null
         watching = scope.launch {
             val owner = app.accounts.state.first { it.mid >= 0 }
             val mid = owner.mid
-            if (intent != null && intent.getLongExtra(OWNER, -1) != mid) {
-                stopSelf(startId)
+            // Never adopt a different account after a sticky restart or failed login.
+            val expected = intent?.getLongExtra(OWNER, -1) ?: recovery.getLong(OWNER, -1)
+            if (expected != mid) {
+                stopSelf(latestStart)
                 return@launch
             }
             val tasks = app.offline
             tasks.ready()
             if (owner !== app.accounts.state.value) {
-                stopSelf(startId)
+                stopSelf(latestStart)
                 return@launch
             }
             queue = tasks
+            recovery.edit().putLong(OWNER, mid).apply()
             notifications.cancel(RESULT)
             when (intent?.action) {
                 PAUSE -> tasks.pause(tasks.snapshot.value.queued.map { it.key }.toSet())
@@ -169,7 +187,7 @@ class OfflineService : Service() {
             }
             tasks.flush()
             if (owner !== app.accounts.state.value) {
-                stopSelf(startId)
+                stopSelf(latestStart)
                 return@launch
             }
             app.downloads.foreground(mid)
@@ -187,6 +205,7 @@ class OfflineService : Service() {
                             state.items.isNotEmpty() -> notification("缓存完成", mid)
                             else -> null
                         }
+                        recovery.edit().remove(OWNER).apply()
                         if (done != null && notifications.areNotificationsEnabled()) notifications.notify(RESULT, done)
                         return@first true
                     }
@@ -203,12 +222,14 @@ class OfflineService : Service() {
                     lastMessage = text
                     false
                 }
-            stopSelf(startId)
+            stopSelf(latestStart)
         }
         return START_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        watching?.cancel()
+        recovery.edit().remove(OWNER).apply()
         app.downloads.foreground(-1)
         queue?.let { it.pause(it.snapshot.value.queued.map { item -> item.key }.toSet()) }
         stopSelf()

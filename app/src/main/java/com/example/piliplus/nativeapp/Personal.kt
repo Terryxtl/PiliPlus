@@ -30,15 +30,17 @@ internal fun Action(label: String, icon: ImageVector, action: () -> Unit) {
 
 @Composable
 fun Mine(open: Open) {
-    val roster by LocalApp.current.accounts.roster.collectAsState()
     ContentWidth(Modifier.verticalScroll(rememberScrollState())) { Column(Modifier.fillMaxWidth()) {
         Heading("我的") {
-            if (roster.ids.isNotEmpty()) TextButton({ open("accounts") }) { Text("账号管理") }
+            TextButton({ open("accounts") }) { Text("账号管理") }
             TextButton({ open("messages") }) { Text("消息中心") }
             IconButton({ open("settings") }) { Icon(Icons.Default.Settings, "打开设置") }
         }
         AccountCard(open)
-        signedIn()?.let { OnlineLibrary(open, it) }
+        val identity by LocalApp.current.accounts.state.collectAsState()
+        val active = (identity as? Identity.Signed)?.account
+        if (active != null) OnlineLibrary(open, active)
+        else identity.forUse(Purpose.HISTORY)?.let { PlaybackConsent(it, null) }
         HorizontalDivider(Modifier.padding(16.dp))
         val icons = listOf(Icons.Default.PlayArrow, Icons.AutoMirrored.Filled.List, Icons.Default.Star,
             Icons.Default.CheckCircle, Icons.Default.Favorite, Icons.Default.Person, Icons.Default.Email)

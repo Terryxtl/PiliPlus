@@ -11,20 +11,21 @@ internal enum class OfflineFormat(val label: String) {
 
 internal val audioQualities = mapOf(0 to "自动", 30216 to "64K", 30232 to "132K", 30280 to "192K",
     30250 to "杜比全景声", 30255 to "杜比全景声 30255", 30251 to "Hi-Res 无损")
-internal val offlineLevels = listOf(16, 32, 64, 74, 80, 112, 116, 120, 125, 126, 127)
+internal val offlineLevels = listOf(6, 16, 32, 64, 74, 80, 100, 112, 116, 120, 125, 126, 127, 129)
 
 internal data class OfflineOptions(
     val format: OfflineFormat = OfflineFormat.MP4,
     val audioId: Int = 0,
     val subtitles: Boolean = false,
     val codec: VideoCodec = VideoCodec.AVC,
-    val danmaku: Boolean = false
+    val danmaku: Boolean = false,
+    val chapters: Boolean = false
 ) {
     init { require(audioId in audioQualities) }
 }
 
 internal data class OfflineFiles(val video: Long, val audio: Long, val captions: Long,
-    val dm: Long, val segments: List<OfflineSegment>) {
+    val dm: Long, val segments: List<OfflineSegment>, val metadata: OfflineMetadata) {
     val total get() = video + audio + captions + dm
 }
 
@@ -32,7 +33,7 @@ internal data class CachedCaption(val label: String, val cues: List<Cue>)
 internal data class OfflinePlayback(val stream: Stream, val position: Long, val subtitles: List<CachedCaption> = emptyList(),
     val danmaku: List<Bullet> = emptyList())
 
-internal data class OfflinePlan(val sources: List<OfflineSource>, val duration: Long)
+internal data class OfflinePlan(val sources: List<OfflineSource>, val duration: Long, val marks: List<OfflineMark>)
 
 internal fun Bili.offlinePlan(task: OfflineItem): OfflinePlan {
     val video = if (task.episode != null) episodeDownload(task) else {
@@ -55,7 +56,11 @@ internal fun Bili.offlinePlan(task: OfflineItem): OfflinePlan {
         ?: if (sources.size > 1 && !sources.last().audio) sources.sumOf { it.duration }
         else video.obj("dash").optLong("duration").takeIf { it in 1..(MAX_POSITION / 1000) }?.times(1000)
             ?: sources.first().duration
-    return OfflinePlan(sources, duration)
+    val marks = if (task.options.chapters && task.episode != null)
+        parseEpisodeClips(video).filter { it.start >= 0 && it.end <= MAX_POSITION }.take(128).map {
+            OfflineMark(it.end, if (it.category == SegmentCategory.INTRO) "跳过片头" else "跳过片尾")
+        } else emptyList()
+    return OfflinePlan(sources, duration.takeIf { it in 1..MAX_POSITION } ?: 0, marks)
 }
 
 internal fun JSONObject.offlineDash(task: OfflineItem): List<OfflineSource> {
@@ -72,7 +77,10 @@ internal fun JSONObject.offlineDash(task: OfflineItem): List<OfflineSource> {
             url.username.isNotEmpty() || url.password.isNotEmpty() || !url.host.endsWith(".bilivideo.com") ||
             size !in 0..MAX_TRACK_BYTES)
             throw OfflineError("媒体受保护或地址异常")
-        return OfflineSource(url, size, audio, mime = mime)
+        return OfflineSource(url, size, audio, mime = mime,
+            audioId = if (audio) optInt("id") else 0,
+            width = optInt("width").takeIf { it in 1..32768 } ?: 0,
+            height = optInt("height").takeIf { it in 1..32768 } ?: 0)
     }
     val codec = task.options.codec
     val audioOnly = task.options.format == OfflineFormat.AUDIO
@@ -112,12 +120,22 @@ internal const val MAX_TRACK_BYTES = 1L shl 40
 private const val MAX_CAPTION_BYTES = 4_000_000
 
 // Store normalized cue data only. Signed URLs and response metadata never go to disk.
-internal fun Bili.offlineCaptions(task: OfflineItem): ByteArray {
+internal fun Bili.offlineInfo(task: OfflineItem): JSONObject {
     if (task.bvid.isBlank()) throw OfflineError("服务未提供字幕所需的 BV 号")
-    val data = api("/x/player/wbi/v2", "bvid" to task.bvid, "cid" to task.cid).obj("data")
+    val response = api("/x/player/wbi/v2", "bvid" to task.bvid, "cid" to task.cid)
+    val data = response.getJSONObject("data")
+    val course = task.episode?.kind == OfflineKind.COURSE
+    if (!response.clearForOffline(course) || !data.clearForOffline(course) ||
+        data.has("cid") && data.optLong("cid") != task.cid ||
+        data.has("bvid") && data.str("bvid") != task.bvid) throw OfflineError("服务未授权此分集的播放信息")
+    return data
+}
+
+internal fun Bili.offlineCaptions(task: OfflineItem, data: JSONObject): ByteArray {
     val subtitle = data.obj("subtitle")
-    if (!data.clearForOffline() || !subtitle.clearForOffline()) throw OfflineError("服务未授权字幕缓存")
-    val tracks = subtitle.list("subtitles").filter { it.clearForOffline() }.mapNotNull { it.caption() }
+    val course = task.episode?.kind == OfflineKind.COURSE
+    if (!subtitle.clearForOffline(course)) throw OfflineError("服务未授权字幕缓存")
+    val tracks = subtitle.list("subtitles").filter { it.clearForOffline(course) }.mapNotNull { it.caption() }
         .distinctBy { it.label }.take(8)
     val saved = JSONArray()
     var length = 0

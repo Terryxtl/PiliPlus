@@ -60,7 +60,7 @@ private class Field(val label: String, val limit: Int, val secret: Boolean = fal
 }
 
 @Composable
-internal fun PassportForm(method: LoginMethod) {
+internal fun PassportForm(method: LoginMethod, addOnly: Boolean) {
     val app = LocalApp.current
     val accounts = app.accounts
     val scope = rememberCoroutineScope()
@@ -159,7 +159,7 @@ internal fun PassportForm(method: LoginMethod) {
                         status = "请使用账号已绑定的手机号验证身份"
                         return@launch
                     }
-                    val ok = cancellableCalls { accounts.verify(attempt, session, started = it) }
+                    val ok = cancellableCalls { accounts.login(attempt, session, addOnly, it) }
                     status = if (ok) "登录成功" else "登录已取消"
                 }
             } catch (cancel: CancellationException) {

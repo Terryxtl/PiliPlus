@@ -11,7 +11,8 @@ import java.util.zip.InflaterInputStream
 internal const val LIVE_DANMU_INFO = "$LIVE_CHAT_HOST/xlive/web-room/v1/index/getDanmuInfo"
 private const val LIVE_SC = "$LIVE_CHAT_HOST/av/v1/SuperChat/getMessageList"
 
-internal class LiveTicket(val token: String, val servers: List<String>, val uid: Long)
+internal class LiveTicket(val token: String, val servers: List<String>, val uid: Long,
+                          val valid: () -> Boolean = { true })
 
 internal fun liveTicket(data: JSONObject, uid: Long): LiveTicket {
     data.checkAccess()
@@ -33,7 +34,15 @@ internal suspend fun PiliApp.roomTicket(id: Long, owner: Active?): LiveTicket {
     val key = owner.profile.webKey
     val path = LIVE_DANMU_INFO.removePrefix(LIVE_CHAT_HOST) + "?" +
         signedQuery(params, key, System.currentTimeMillis() / 1000)
-    return accounts.scoped(owner) { liveTicket(signed(path, it, host = LIVE_CHAT_HOST), owner.profile.mid) }
+    return cancellableCalls { started ->
+        accounts.scopedFor(owner, Purpose.HISTORY) { session ->
+            val ticket = liveTicket(observing(started).signed(path, session, host = LIVE_CHAT_HOST), session.mid)
+            LiveTicket(ticket.token, ticket.servers, ticket.uid) {
+                accounts.state.value.forUse(Purpose.HISTORY) === owner &&
+                    owner.session === session && !prefs.getBoolean("private", false)
+            }
+        }
+    }
 }
 
 internal fun livePacket(operation: Int, body: ByteArray = byteArrayOf(), seq: Int = 1): ByteString =
@@ -77,8 +86,9 @@ internal fun Bili.currentSuperChats(id: Long) = api(LIVE_SC, "room_id" to id)
 
 private fun command(root: JSONObject, room: Long): LiveEvent? {
     val data = root.obj("data")
-    val id = root.optLong("roomid", data.optLong("roomid", data.optLong("room_id")))
-    if (id > 0 && id != room) return null
+    if (listOf(root, data).any { source ->
+        listOf("roomid", "room_id").any { source.optLong(it).let { id -> id > 0 && id != room } }
+    }) return null
     return when (root.str("cmd").substringBefore(':')) {
         "DANMU_MSG" -> {
             val info = root.optJSONArray("info") ?: return null

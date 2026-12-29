@@ -33,11 +33,19 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun Settings(open: Open, back: () -> Unit, focus: String?) {
     val app = LocalApp.current
+    if (focus?.startsWith("feed/") == true) {
+        FeedSettingsPage(open, back, focus.substringAfter('/'))
+        return
+    }
     val values = rememberSettings(app.prefs)
     val feedback = rememberFeedback()
     val store = remember(app) { SettingsStore(app.prefs) }
     val wide = rememberWindowLayout().twoPane
-    val target = if (focus == "accountMode") SettingsGroup.PRIVACY else focus?.let { AppSettings.byKey[it]?.group }
+    val target = when (focus) {
+        "accountMode" -> SettingsGroup.PRIVACY
+        GUEST_PROXY -> SettingsGroup.OTHER
+        else -> focus?.let { AppSettings.byKey[it]?.group }
+    }
     var selected by rememberSaveable(focus) { mutableStateOf(target) }
     val group = selected ?: if (wide) SettingsGroup.PRIVACY else null
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
@@ -60,6 +68,7 @@ internal fun Settings(open: Open, back: () -> Unit, focus: String?) {
                 error = !ok
                 if (ok) {
                     feedback()
+                    if (editing == InterfacePreferences.opacity.key) app.note("设置成功")
                     editing = null
                     reset = false
                 } else app.note("保存失败，请重试")
@@ -120,10 +129,13 @@ internal fun Settings(open: Open, back: () -> Unit, focus: String?) {
                     SettingRow(field, values, Modifier.settingFocus(field.key, focus), !busy, { editing = field.key }) {
                         save(field, it)
                     }
+                    if (field === quickFavorite && quickFavorite.read(values)) DefaultFolderRow()
                 }
                 if (section == SettingsGroup.DANMAKU) SettingsLink("弹幕屏蔽", "关键词、正则与用户") { open("danmakuBlock") }
                 if (section == SettingsGroup.PLAYER) SettingsLink("空降助手", "管理跳过规则") { open("sponsorBlock") }
                 if (section == SettingsGroup.NAVIGATION) SettingsLink("首页标签页", "隐藏或排序") { open("homeTabs") }
+                if (section == SettingsGroup.OTHER) SettingRow(GuestProxyField, values,
+                    Modifier.settingFocus(GUEST_PROXY, focus), !busy, { editing = GUEST_PROXY }, {})
                 if (section == SettingsGroup.OTHER) SettingsLink("搜索默认词", "在推荐与动态过滤中设置") { open("feedSettings") }
                 HorizontalDivider()
                 TextButton({ resetGroup = section; reset = true }, Modifier.padding(8.dp), enabled = !busy) { Text("重置本组") }
@@ -131,10 +143,13 @@ internal fun Settings(open: Open, back: () -> Unit, focus: String?) {
         }
     }
     val listState = rememberSaveableStateHolder()
-    val field = editing?.let { AppSettings.byKey[it] }
+    val field = if (editing == GUEST_PROXY) GuestProxyField else editing?.let { AppSettings.byKey[it] }
     if (field != null) {
         key(field.key) {
-            EditSetting(field, field.read(values), busy, error, { editing = null }) { save(field, it) }
+            EditSetting(field, field.read(values), busy, error, { editing = null }) { value ->
+                if (field === GuestProxyField) persist { store.saveProxy(value as String) }
+                else save(field, value)
+            }
         }
         return
     }
@@ -182,6 +197,7 @@ private fun SettingRow(field: SettingField<*>, values: Map<String, *>, modifier:
                        edit: () -> Unit, change: (Boolean) -> Unit) {
     val value = field.read(values)
     val label = when (field) {
+        GuestProxyField -> value.toString().ifEmpty { "跟随系统" }
         is Flag -> ""
         is Choice<*> -> field.choices.entries.firstOrNull { it.key == value }?.value.orEmpty()
         is NumberField -> "$value ${field.unit}"
@@ -208,6 +224,7 @@ private fun EditSetting(field: SettingField<*>, value: Any, busy: Boolean, error
     BackHandler { if (!busy) dismiss() }
     var draft by rememberSaveable { mutableStateOf(value.toString()) }
     val parsed = when (field) {
+        GuestProxyField -> draft.trim()
         is Option, is NumberField -> draft.toIntOrNull()
         is ScaleField -> draft.toFloatOrNull()
         is WordsField -> draft.lines().map(String::trim).filter(String::isNotEmpty).distinct().joinToString("\n")
@@ -215,6 +232,7 @@ private fun EditSetting(field: SettingField<*>, value: Any, busy: Boolean, error
     }
     val valid = field.valid(parsed)
     val hint = when (field) {
+        GuestProxyField -> "主机:端口，域名或 IPv4，不接受密码和 URL"
         is NumberField -> "${field.range.first}–${field.range.last} ${field.unit}"
         is ScaleField -> "${field.range.start}–${field.range.endInclusive}"
         is WordsField -> "最多 100 行、4096 字"

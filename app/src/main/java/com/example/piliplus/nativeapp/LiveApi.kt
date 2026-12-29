@@ -10,9 +10,6 @@ private const val ROOM = "$LIVE/xlive/web-room"
 internal data class Area(val id: Long, val name: String, val children: List<Area> = emptyList())
 internal data class Room(val id: Long, val title: String, val anchor: String, val uid: Long,
                          val area: String, val watched: String, val description: String, val status: Int?)
-internal data class LiveLine(val url: String, val format: String)
-internal data class LivePlay(val status: Int, val quality: Int = 0, val options: Map<Int, String> = emptyMap(),
-                             val lines: List<LiveLine> = emptyList())
 internal class LiveMessage(val author: String, val text: String, val uid: Long = 0, val id: String = "",
                            val color: Int = 0xffffff, val mode: Int = 1, val reply: String = "",
                            val dmType: Int = 0, val ts: Long = 0, val sign: String = "",
@@ -75,10 +72,10 @@ internal fun Bili.recentMessages(id: Long) =
 
 internal fun Bili.livePlay(id: Long, qn: Int): LivePlay {
     val data = api("$ROOM/v2/index/getRoomPlayInfo", "room_id" to id, "protocol" to "0,1",
-        "format" to "0,1,2", "codec" to 0, "qn" to qn, "platform" to "web",
-        "ptype" to 8, "web_location" to "444.8").getJSONObject("data")
+        "format" to "0,1,2", "codec" to "0,1,2", "qn" to qn, "platform" to "web",
+        "ptype" to 8, "dolby" to 5, "panorama" to 1, "web_location" to "444.8").getJSONObject("data")
     require(data.getLong("room_id") == id || data.optLong("short_id") == id)
-    return data.parsePlay()
+    return data.parsePlay(liveDecoders)
 }
 
 internal fun allowedMedia(url: String): Boolean {
@@ -87,7 +84,7 @@ internal fun allowedMedia(url: String): Boolean {
         listOf(".bilivideo.com", ".bilivideo.cn", ".bilivideo.net").any { parsed.host.endsWith(it) }
 }
 
-internal fun JSONObject.parsePlay(): LivePlay {
+internal fun JSONObject.parsePlay(decoders: Set<String> = liveDecoders): LivePlay {
     checkAccess()
     val status = getInt("live_status")
     if (status != 1) return LivePlay(status)
@@ -97,8 +94,6 @@ internal fun JSONObject.parsePlay(): LivePlay {
     play.checkAccess()
     val labels = play.list("g_qn_desc").associateBy { it.optInt("qn") }
     val lines = mutableListOf<LiveLine>()
-    val options = linkedMapOf<Int, String>()
-    var quality = 0
     for (stream in play.list("stream")) {
         stream.checkAccess()
         for (format in stream.list("format")) {
@@ -106,19 +101,26 @@ internal fun JSONObject.parsePlay(): LivePlay {
             if (name !in listOf("ts", "fmp4", "flv")) continue
             format.checkAccess()
             for (codec in format.list("codec")) {
-                if (codec.str("codec_name") != "avc") continue
+                val family = codec.str("codec_name").lowercase()
+                val protocol = stream.str("protocol_name")
+                if (protocol.isNotBlank() && protocol != (if (name == "flv") "http_stream" else "http_hls")) continue
+                if (family !in decoders || "$name/$family" !in LivePrefs.stream.choices) continue
                 codec.checkAccess()
                 val current = codec.optInt("current_qn")
-                if (current <= 0 || (quality != 0 && current != quality)) continue
+                if (current <= 0) continue
+                val options = linkedMapOf<Int, String>()
                 val base = codec.str("base_url")
                 if (!base.startsWith("/") || base.startsWith("//")) continue
                 val candidates = codec.list("url_info").mapNotNull {
                     it.checkAccess()
-                    val url = it.str("host").trimEnd('/') + base + it.str("extra")
-                    if (allowedMedia(url)) LiveLine(url, name) else null
+                    val host = it.str("host").trimEnd('/')
+                    val origin = host.toHttpUrlOrNull() ?: return@mapNotNull null
+                    if (origin.encodedPath != "/" || origin.query != null || origin.fragment != null) return@mapNotNull null
+                    val url = host + base + it.str("extra")
+                    if (allowedMedia(url) && url.toHttpUrlOrNull()?.host == origin.host)
+                        LiveLine(url, name, family, current, options) else null
                 }
                 if (candidates.isEmpty()) continue
-                quality = current
                 labels[current]?.checkAccess()
                 lines.addAll(candidates)
                 val accepted = codec.optJSONArray("accept_qn")
@@ -132,5 +134,6 @@ internal fun JSONObject.parsePlay(): LivePlay {
         }
     }
     if (lines.isEmpty()) throw IOException("服务未提供可用的公开直播线路")
-    return LivePlay(status, quality, options, lines.distinctBy { it.url })
+    return LivePlay(status, lines.distinctBy { it.url }, optBoolean("is_portrait") || optInt("is_portrait") == 1,
+        optLong("live_time").coerceAtLeast(0))
 }

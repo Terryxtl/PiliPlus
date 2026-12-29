@@ -178,7 +178,9 @@ private fun SignedReplyComposer(active: Active, oid: Long, type: Int, parent: Re
                             scope.launch {
                                 try {
                                     val bytes = capture()
-                                    if (images.size + frames.size < DYN_PIC_LIMIT) frames = frames + listOf(bytes)
+                                    if (frames.sumOf { it.size.toLong() } + bytes.size > DYN_PIC_MAX_BYTES)
+                                        app.note("截图总大小超过 20 MB，请移除部分截图")
+                                    else if (images.size + frames.size < DYN_PIC_LIMIT) frames = frames + listOf(bytes)
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -235,7 +237,7 @@ private fun SignedReplyComposer(active: Active, oid: Long, type: Int, parent: Re
                     val (bytes, mime) = readPickedImage(app, uri)
                     app.accounts.scoped(active) { uploadDynamicPicture(app.mediaClient, it, bytes, mime) }
                 } + screenshots.map { bytes ->
-                    app.accounts.scoped(active) { uploadDynamicPicture(app.mediaClient, it, bytes, "image/jpeg") }
+                    app.accounts.scoped(active) { uploadDynamicPicture(app.mediaClient, it, bytes, replyFrameMime(bytes)) }
                 }
                 val result = app.accounts.scoped(active) { addReply(it, oid, type, text, parent, extras.copy(pictures = pictures)) }
                 if (AppSettings.record.read(app.prefs)) result.saved?.let { saved ->

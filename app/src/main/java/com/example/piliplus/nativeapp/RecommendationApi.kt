@@ -49,7 +49,7 @@ internal fun Bili.recommendVideos(page: Int, source: RecommendSource = Recommend
 // Check the identity before consent. Switching accounts also turns off the old instance's
 // opt-in, but queued work still belongs to an expired identity, not to the new user.
 private fun Accounts.checkRecommendationOwner(owner: Active) {
-    if ((state.value as? Identity.Signed)?.account?.forUse(Purpose.RECOMMEND) !== owner) throw Expired()
+    if (state.value.forUse(Purpose.RECOMMEND) !== owner) throw Expired()
     if (!owner.recommendations.value) throw AccountFailure("个性化推荐已关闭")
 }
 

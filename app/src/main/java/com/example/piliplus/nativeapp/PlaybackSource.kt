@@ -14,9 +14,10 @@ import androidx.media3.exoplayer.source.*
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 fun Stream.source(context: Context, entry: Entry?): MediaSource {
     val http = DefaultHttpDataSource.Factory().setUserAgent(AGENT).setDefaultRequestProperties(mapOf("Referer" to REFERER))
-    // Keep the CDN transport free of account cookies and redirects for PGC and account DASH.
-    val protectedTransport = entry?.id?.startsWith("ep:") == true ||
-        (audioTracks.any { it.id == 30251 } && urls.firstOrNull()?.startsWith("https://") == true)
+    // Keep the CDN transport free of account cookies and redirects for PGC, courses, Listener and account DASH.
+    val protectedTransport = entry?.id?.startsWith("ep:") == true || entry?.id?.isCourseRoute() == true ||
+        (urls.firstOrNull()?.startsWith("https://") == true &&
+            (entry?.id?.startsWith("audio:listener:") == true || audioTracks.any { it.id in listOf(30250, 30251, 30255) }))
     val factory = if (protectedTransport && context is PiliApp) {
         val client = context.mediaClient.newBuilder().followRedirects(false).retryOnConnectionFailure(false)
             .apply { interceptors().add(0, okhttp3.Interceptor { chain ->

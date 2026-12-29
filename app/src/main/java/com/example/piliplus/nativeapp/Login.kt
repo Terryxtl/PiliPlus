@@ -42,7 +42,10 @@ fun AccountCard(open: Open) {
     }, supportingContent = {
         Text(when {
             active != null -> "UID ${active.profile.mid}"
-            guest != null -> guest.reason.ifEmpty { "资料仅存本机 · 也可用密码、短信或 Cookie 登录" }
+            guest != null -> guest.reason.ifEmpty {
+                if (guest.roles.values.any { it != null }) "已启用独立用途账号 · 点账号管理查看"
+                else "资料仅存本机 · 也可用密码、短信或 Cookie 登录"
+            }
             else -> "验证通过前不会读取在线记录"
         })
     }, leadingContent = {
@@ -128,15 +131,16 @@ fun ManageAccounts(open: Open, back: () -> Unit) {
             OutlinedButton({ open("login") }, Modifier.padding(16.dp), enabled = switching == null) {
                 Text("扫码添加账号")
             }
-            (identity as? Identity.Signed)?.account?.let { main ->
-                PurposeSettings(accounts, main, roster, switching == null)
-            }
-            (identity as? Identity.Signed)?.account?.forUse(Purpose.RECOMMEND)?.let { owner ->
+            if ((identity as? Identity.Guest)?.retry != true)
+                TextButton({ open("loginOnly") }, enabled = switching == null) { Text("仅添加，不切换主账号") }
+            if ((identity as? Identity.Guest)?.retry != true && roster.ids.isNotEmpty())
+                PurposeSettings(accounts, identity, roster, switching == null)
+            identity.forUse(Purpose.RECOMMEND)?.let { owner ->
                 val enabled by owner.recommendations
                 ListItem({ Text("个性化推荐") },
                     Modifier.toggleable(enabled, role = Role.Switch, onValueChange = owner::personalize),
                     supportingContent = {
-                    Text("本次登录使用 UID ${owner.profile.mid} 获取推荐。仅主动选择平台反馈才提交。")
+                    Text("本次登录使用 UID ${owner.profile.mid} 获取推荐、搜索和直播列表。仅主动选择平台反馈才提交。")
                 }, trailingContent = { Switch(enabled, null) })
                 if (!owner.session.canUseApp() && owner.session.refresh.isEmpty()) Text("当前会话仅支持 Web 和桌面端个性化推荐。App 端和平台反馈需要有效的 App 授权。",
                     Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
@@ -166,7 +170,7 @@ internal fun qrBitmap(url: String): Bitmap {
 }
 
 @Composable
-fun Login(back: () -> Unit) {
+fun Login(back: () -> Unit, addOnly: Boolean = false) {
     val app = LocalApp.current
     val window = requireNotNull(LocalActivity.current).window
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -192,8 +196,8 @@ fun Login(back: () -> Unit) {
             if (!alreadySecure) window.clearFlags(flag)
         }
     }
-    val original = remember { (state as? Identity.Signed)?.account }
-    if (state is Identity.Signed && (state as Identity.Signed).account !== original) {
+    val original = remember { state }
+    if (state !== original && (state is Identity.Signed || addOnly)) {
         LaunchedEffect(Unit) { back() }
         return
     }
@@ -234,7 +238,7 @@ fun Login(back: () -> Unit) {
                         is Scan.Approved -> {
                             bitmap = null
                             status = "正在核对账号"
-                            cancellableCalls { app.accounts.verify(token, scan.session, started = it) }
+                            cancellableCalls { app.accounts.login(token, scan.session, addOnly, it) }
                             return@LaunchedEffect
                         }
                     }
@@ -250,7 +254,7 @@ fun Login(back: () -> Unit) {
         }
     }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-        Heading("登录", back)
+        Heading(if (addOnly) "仅添加账号" else "登录", back)
         ContentWidth {
             TabRow(method.ordinal) {
                 LoginMethod.entries.forEach { option ->
@@ -260,7 +264,7 @@ fun Login(back: () -> Unit) {
         }
         if (!available) return@Column
         if (method != LoginMethod.QR) {
-            ContentWidth { key(method) { PassportForm(method) } }
+            ContentWidth { key(method) { PassportForm(method, addOnly) } }
             return@Column
         }
         // The QR code keeps a fixed size; the rest is capped so the notes stay readable on tablets.

@@ -169,7 +169,7 @@ internal fun FavCoursesBody(active: Active, refresh: Int, open: Open, modifier: 
     ContentWidth(modifier) {
         LazyColumn(Modifier.fillMaxSize()) {
             item(key = "fav-course-hint") {
-                Text("课程在浏览器中打开", Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                Text("选择课程查看分集与播放权限", Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             items(feed.items, key = { it.seasonId }) { item ->

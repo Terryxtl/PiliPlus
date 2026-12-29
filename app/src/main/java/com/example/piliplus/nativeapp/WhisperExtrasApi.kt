@@ -67,7 +67,7 @@ internal fun WhisperLinkState.after(change: WhisperLinkChange): WhisperLinkState
 /** Web message settings; null when the server did not return the field. */
 internal data class WhisperPrefs(val showUnfollowed: Boolean?)
 
-private fun whisperStamp(seconds: Long): String = if (seconds in 1..253402300799L)
+internal fun whisperStamp(seconds: Long): String = if (seconds in 1..253402300799L)
     DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(seconds * 1000))
 else ""
 
@@ -90,9 +90,10 @@ private inline fun <T> whisperPart(failed: IntArray, read: () -> T): T? = try {
     null
 }
 
-private fun whisperPreview(last: JSONObject?): String {
+private fun whisperPreview(last: JSONObject?, group: Boolean): String {
     if (last == null) return "暂无消息"
     if (last.optInt("msg_status") == 1) return "［撤回消息］"
+    if (group) groupEvent(last.optInt("msg_type"))?.let { return it }
     return when (last.optInt("msg_type")) {
         1 -> runCatching { JSONObject(last.str("content")).str("content") }.getOrDefault("")
             .ifBlank { "［消息］" }
@@ -115,9 +116,14 @@ internal fun parseWhisperThreads(data: JSONObject, me: Long, names: Map<Long, Wh
             else user?.name?.takeIf { n -> n.isNotBlank() } ?: "UID $talker"
         val face = (if (group) it.str("group_cover") else user?.face.orEmpty()).https()
         val last = it.optJSONObject("last_msg")
-        WhisperThread(talker, group, name, face, whisperPreview(last),
+        WhisperThread(talker, group, name, face, whisperPreview(last, group),
             whisperStamp(last?.optLong("timestamp") ?: 0L), it.optInt("unread_count").coerceAtLeast(0),
-            it.optLong("top_ts") > 0, mine = last?.optLong("sender_uid") == me)
+            it.optLong("top_ts") > 0,
+            muted = if (group) when (it.str("is_dnd")) {
+                "1", "true" -> true
+                "0", "false" -> false
+                else -> null
+            } else null, mine = last?.optLong("sender_uid") == me)
     }.distinctBy { it.group to it.talker }
     val cursor = sessions.lastOrNull()?.optLong("session_ts") ?: 0L
     val next = if (data.optInt("has_more") == 1 && rows.isNotEmpty() && cursor > 0) cursor else null
@@ -271,7 +277,8 @@ internal data class WhisperMessage(
     val sender: Long = 0, val card: WhisperCard? = null, val emotes: Map<String, String> = emptyMap(),
 ) {
     /** Upstream offers 撤回 on the account's own messages. */
-    val canRecall get() = mine && !recalled && key.isNotEmpty() && type != 18
+    val notice get() = type == 18 || groupEvent(type) != null
+    val canRecall get() = mine && !recalled && key.isNotEmpty() && !notice
 }
 
 /** [next] is the end_seqno of the older page, [ack] the seqno the read ack names (null: send none). */
@@ -293,7 +300,8 @@ internal fun parseWhisperChat(data: JSONObject, me: Long, peer: Long, group: Boo
         val seq = it.optLong("msg_seqno")
         val from = it.optLong("sender_uid")
         val to = it.optLong("receiver_id")
-        if (seq <= 0 || from <= 0) return@mapNotNull null
+        val event = if (group) groupEvent(it.optInt("msg_type")) else null
+        if (seq <= 0 || (from <= 0 && event == null)) return@mapNotNull null
         val receiverType = it.optInt("receiver_type", 1)
         if (group) {
             if (receiverType != 2 || to != peer) return@mapNotNull null
@@ -303,7 +311,7 @@ internal fun parseWhisperChat(data: JSONObject, me: Long, peer: Long, group: Boo
         val content = it.whisperContent()
         val card = content?.whisperCard(type)
         var image: WhisperImage? = null
-        val text = when (type) {
+        val text = event ?: when (type) {
             PM_TEXT -> content?.str("content").orEmpty().ifEmpty { "［消息］" }
             PM_IMAGE, 6 -> {
                 val url = content?.str("url").orEmpty().whisperCdn().orEmpty()

@@ -170,6 +170,11 @@ internal object AppSettings {
     val lines = NumberField(SettingsGroup.COMMENT, "replyLengthLimit", "评论折叠行数", 6, 0..100, "行", "0 行为不折叠")
     val mentions = NumberField(SettingsGroup.COMMENT, "blockReplyAtCount", "屏蔽评论@数量", 0, 0..100, "个", "达到此数量时隐藏，0 为禁用")
     val mentionOnly = Flag(SettingsGroup.COMMENT, "blockAtOnlyReply", "屏蔽只包含@的评论", false)
+    val foldDepth = NumberField(SettingsGroup.COMMENT, "foldDepth", "线程式评论折叠阈值", 0, 0..18, "层",
+        "0 为不折叠。楼中楼从第 0 层开始，按设定层级折叠下级回复")
+    val filterIntro = Flag(SettingsGroup.COMMENT, "filterIntro", "屏蔽复制简介评论", false,
+        "隐藏正文与视频简介完全相同的主评论")
+    val threadSort = Option(SettingsGroup.COMMENT, "reply2SortType", "楼中楼评论展示", 0, choices("按时间", "按热度"))
     val goodsReplies = Flag(SettingsGroup.COMMENT, "antiGoodsReply", "屏蔽带货评论", false)
     val words = WordsField(SettingsGroup.COMMENT, "banWordForReply", "评论关键词过滤")
     val speed = ScaleField(SettingsGroup.PLAYER, "playSpeedDefault", "默认播放倍速", 1f, .25f..4f)
@@ -178,8 +183,28 @@ internal object AppSettings {
     val doubleSeconds = Option(SettingsGroup.PLAYER, "fastForBackwardDuration", "双击快进/快退时长", 10,
             listOf(5, 10, 15).associateWith { "$it 秒" })
     val volumeSwipe = Flag(SettingsGroup.PLAYER, "enableSlideVolumeBrightness", "左右侧滑动调节亮度/音量", true)
+    val slideFullscreen = Flag(SettingsGroup.PLAYER, "enableSlideFS", "中间滑动进入/退出全屏", true)
+    val reverseFullscreen = Flag(SettingsGroup.PLAYER, "fullScreenGestureReverse", "全屏手势反向", false, "向下进入全屏，向上退出")
+    val relativeSeek = Flag(SettingsGroup.PLAYER, "useRelativeSlide", "滑动快进/快退使用相对时长", false,
+        "开启时，滑动时长数值按视频总时长的百分比计算")
+    val longControls = Flag(SettingsGroup.PLAYER, "enableLongShowControl", "延长播放控件显示时间", false, "播放时显示 30 秒")
+    val pipHideDm = Flag(SettingsGroup.PLAYER, "pipNoDanmaku", "画中画不加载弹幕", false)
+    val orientation = Option(SettingsGroup.PLAYER, "fullScreenMode", "默认全屏方向", 0,
+        choices("按视频方向（默认）", "不改变当前方向", "强制竖屏", "强制横屏", "窄长屏按视频方向，近方屏竖屏", "按重力转屏"))
+    val bottomProgress = Option(SettingsGroup.PLAYER, "btmProgressBehavior", "底部进度条展示", 0,
+        choices("始终展示", "始终隐藏", "仅全屏时展示", "仅全屏时隐藏"))
+    val dragSub = Flag(SettingsGroup.SUBTITLE, "enableDragSubtitle", "启用拖拽字幕调整底部边距", false)
+    val temporaryPlayer = Flag(SettingsGroup.PLAYER, "tempPlayerConf", "播放器设置仅对当前生效", false,
+        "播放时调整音轨、编码、播放顺序与片头片尾跳过模式时不修改默认设置")
+    val expandPortrait = Flag(SettingsGroup.PLAYER, "enableVerticalExpand", "竖屏扩大展示", false,
+        "在小屏中将竖视频区域扩大为正方形，宽屏中使用 9:16")
+    val playbackKeys = Flag(SettingsGroup.PLAYER, "keyboardControl", "启用键盘控制", true,
+        "播放器聚焦时，空格播放或暂停，F 全屏，D 弹幕，M 静音，左右键跳转，方括号切换分集")
+    val screenshot = Flag(SettingsGroup.PLAYER, "showFsScreenshotBtn", "全屏显示截图按钮", true,
+        "仅投稿视频，保存到所选文件。受保护画面和无痕模式不可用")
+    val batteryLevel = Flag(SettingsGroup.PLAYER, "showBatteryLevel", "全屏显示电池电量", true)
     val seekSeconds = Option(SettingsGroup.PLAYER, "sliderDuration", "滑动快进/快退时长", 90,
-            listOf(25, 50, 90, 100).associateWith { "$it 秒" })
+            listOf(25, 50, 90, 100).associateWith { "$it 秒（相对时长 $it%）" })
     val related = Flag(SettingsGroup.PLAYER, "showRelatedVideo", "视频页显示相关视频", true)
     val defaultComments = Flag(SettingsGroup.COMMENT, "defaultShowComment", "默认展示评论区", false)
     val subtitles = Option(SettingsGroup.SUBTITLE, "subtitlePreferenceV2", "字幕选择偏好", 0,
@@ -203,13 +228,14 @@ internal object AppSettings {
     val liveMedal = Flag(SettingsGroup.DANMAKU, "showMedal", "显示直播粉丝勋章", true)
     val liveOverlay = Flag(SettingsGroup.DANMAKU, "enableShowLiveDanmaku", "直播默认开启屏幕弹幕", true)
     val fields = listOf(
-        incognito, history,
+        incognito, history, *LivePrefs.fields.toTypedArray(),
         Flag(SettingsGroup.VIDEO, "separateTracks", "请求分离音视频轨道（DASH）", false, "下次打开视频时生效"),
         Option(SettingsGroup.VIDEO, "quality", "默认清晰度", 32, listOf(16, 32, 64, 80).associateWith(::qualityLabel),
             "仅使用接口允许的画质"),
         Option(SettingsGroup.VIDEO, "preferredAudioQuality", "首选音轨", 0,
-            mapOf(0 to "默认", 30216 to "64K", 30232 to "132K", 30280 to "192K", 30251 to "Hi-Res无损"),
-            "需开启分离音视频轨道。无损需在账号管理中选择有权限的视频取流账号，无痕时关闭"),
+            mapOf(0 to "默认", 30216 to "64K", 30232 to "132K", 30280 to "192K", 30251 to "Hi-Res无损",
+                30250 to "杜比全景声", 30255 to "杜比全景声 30255"),
+            "需开启分离音视频轨道。无损和杜比需视频取流账号获授权，无痕时关闭。杜比还需 E-AC-3 解码器"),
         Choice(SettingsGroup.VIDEO, "preferredVideoCodec", "首选解码格式", "AVC",
             mapOf("AVC" to "AVC (H.264)", "HEVC" to "HEVC (H.265)", "AV1" to "AV1"),
             "多编码播放源可用时按此偏好选择，需播放器支持"),
@@ -223,8 +249,9 @@ internal object AppSettings {
         boost,
         doubleSeek,
         doubleSeconds,
-        volumeSwipe,
-        seekSeconds,
+        volumeSwipe, slideFullscreen, reverseFullscreen, relativeSeek,
+        seekSeconds, orientation, longControls, bottomProgress, batteryLevel, temporaryPlayer,
+        expandPortrait, pipHideDm, playbackKeys, screenshot,
         related,
         Flag(SettingsGroup.PLAYER, "enableAutoEnter", "自动全屏", false),
         Flag(SettingsGroup.PLAYER, "enableAutoExit", "自动退出全屏", true),
@@ -235,22 +262,22 @@ internal object AppSettings {
         subFont,
         fullSubFont,
         subSides,
-        subBottom,
+        subBottom, dragSub,
         subOpacity,
         Flag(SettingsGroup.DANMAKU, "dm", "显示弹幕", true, "弹幕开关"),
         tapDm,
-        dmHeight,
+        dmHeight, *DmLayoutPrefs.fields.toTypedArray(),
         dmVip, dmAdvanced, dmArea, dmScrollTime, dmFixedTime, dmStroke, liveMedal, liveOverlay,
         mergeDm,
         dmOpacity,
         dmFont,
-        comments, lines, record, mentions, mentionOnly, goodsReplies, words, sort,
+        comments, lines, record, mentions, mentionOnly, goodsReplies, filterIntro, words, sort, threadSort, foldDepth,
         defaultComments,
         theme, accent, black, font, scale, width, panels, rail, labels, initial, NavigationOrder, directExit, suggest, hot,
         calendar, ai, chapters, expandIntro, expandWide, discovery, popular, http2, retry, interval, browser, feedback, hideLikes, filterRelated, homeMotion, pageMotion, springDuration, springBounce,
         materialBar, floating, tablet, collapseTop, collapseBottom, collapseMode, darkPlayer, homeWidth,
         imageQuality, previewQuality, dimImages, member, refreshDistance, horizontalSlop, frameRate, MineOrder,
-    )
+    ) + InterfacePreferences.fields
     val byKey = fields.associateBy { it.key }
     private fun choices(vararg values: String) = values.withIndex().associate { it.index to it.value }
 }
@@ -267,10 +294,15 @@ internal class SettingsStore(private val prefs: SharedPreferences) {
         } else write(mapOf(field.key to value))
     }
 
+    suspend fun saveProxy(address: String): Boolean =
+        if (address.isNotEmpty() && guestProxy(address) == null) false
+        else write(mapOf(GUEST_PROXY to address.ifEmpty { null }))
+
     suspend fun reset(group: SettingsGroup? = null): Boolean {
         val fields = AppSettings.fields.filter { group == null || it.group == group }
         val keys = fields.map { it.key }.toMutableList()
         if (group == null || group == SettingsGroup.PLAYER) keys += listOf("videoPlayOrder", "videoListCycle", "cachePlayOrder")
+        if (group == null || group == SettingsGroup.OTHER) keys += GUEST_PROXY
         return write(keys.associateWith { null })
     }
 
@@ -310,7 +342,7 @@ internal class SettingsStore(private val prefs: SharedPreferences) {
 
 @Composable
 internal fun rememberSettings(prefs: SharedPreferences): Map<String, *> {
-    fun observed(key: String) = key in AppSettings.byKey || key == "videoListCycle"
+    fun observed(key: String) = key in AppSettings.byKey || key == "videoListCycle" || key == GUEST_PROXY
     fun snapshot() = prefs.all.filterKeys(::observed)
     var values by remember(prefs) { mutableStateOf(snapshot()) }
     DisposableEffect(prefs) {

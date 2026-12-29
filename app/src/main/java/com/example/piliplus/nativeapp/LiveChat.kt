@@ -147,14 +147,14 @@ internal fun LiveEmotePanel(
 @Composable
 internal fun rememberLiveDmRules(roomId: Long): LiveDmRules {
     val app = LocalApp.current
-    val active = signedIn()
+    val active = liveViewer()
     val store = remember(app) { app.liveDmRules }
     val all by store.state.collectAsState()
     LaunchedEffect(active, roomId) {
         if (active == null || roomId <= 0) return@LaunchedEffect
         store.rules(active.profile.mid)
         withContext(Dispatchers.IO) {
-            runCatching { app.accounts.scoped(active) { liveShieldInfo(it, roomId, active.profile.webKey) } }
+            runCatching { app.accounts.scopedFor(active, Purpose.HISTORY) { liveShieldInfo(it, roomId, active.profile.webKey) } }
         }.onSuccess { store.save(active.profile.mid, it.rules()) }
     }
     val mid = active?.profile?.mid ?: return LiveDmRules()
@@ -193,10 +193,11 @@ internal fun LiveDmBlockPage(screen: String, open: Open, back: () -> Unit) {
                 Text("请先登录", Modifier.padding(16.dp))
                 TextButton({ open("login") }, Modifier.padding(horizontal = 8.dp)) { Text("扫码登录") }
             }
+            liveViewer() !== active -> Text("记录观看与主账号不一致或处于无痕模式，无法在此修改主账号屏蔽规则。", Modifier.padding(16.dp))
             roomId == null -> Text("直播间无效", Modifier.padding(16.dp))
             else -> Box(Modifier.weight(1f).fillMaxWidth()) {
                 key(active, roomId) {
-                    Load(active to roomId, { app.accounts.scoped(active) { liveShieldInfo(it, roomId, active.profile.webKey) } }) { info ->
+                    Load(active to roomId, { app.accounts.scopedFor(active, Purpose.HISTORY) { liveShieldInfo(it, roomId, active.profile.webKey) } }) { info ->
                         key(info) { LiveDmBlockContent(active, roomId, info) }
                     }
                 }

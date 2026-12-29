@@ -83,10 +83,10 @@ internal fun AccountApi.signedReplies(session: Session, oid: Long, type: Int, so
 }
 
 /** 楼中楼 with the account's votes. */
-internal fun AccountApi.signedReplyThread(session: Session, oid: Long, type: Int, root: Long, page: Int = 1): Voted<ReplyThread> {
+internal fun AccountApi.signedReplyThread(session: Session, oid: Long, type: Int, root: Long, page: Int = 1, sort: ReplySort = ReplySort.HOT): Voted<ReplyThread> {
     require(oid > 0 && root > 0) { "无效的评论" }
     val data = signed("/x/v2/reply/reply", session, mapOf("oid" to oid, "root" to root, "pn" to page, "ps" to 20,
-        "type" to type, "sort" to 1))
+        "type" to type, "sort" to sort.legacy))
     val info = data.obj("page")
     val replies = data.list("replies").map { it.reply(nested = true) }
     val head = data.optJSONObject("root")?.reply(nested = true)?.takeIf { it.id != 0L }

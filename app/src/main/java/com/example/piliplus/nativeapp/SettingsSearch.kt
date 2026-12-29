@@ -61,10 +61,24 @@ private const val SET_ACCOUNT = "账号"
 private const val SET_MESSAGE = "消息"
 private const val SET_LIVE = "直播"
 
+// FeedSettingsPage has a variable number of blocked uploaders after row 10.
+private val feedSettingRows = mapOf(
+    "搜索默认词" to 1, "点赞率" to 4, "标题关键词过滤" to 5, "分区关键词过滤" to 6,
+    "视频时长" to 7, "播放量" to 8, "已关注UP豁免推荐过滤" to 9,
+    "保留首页推荐刷新" to 12, "显示上次看到位置提示" to 13, "动态关键词过滤" to 15,
+    "屏蔽带货动态" to 16, "消息未读标记" to 18, "消息未读类型" to 19,
+)
+
+internal fun feedSettingIndex(title: String, uploaders: Int): Int {
+    val row = feedSettingRows[title] ?: return 0
+    return if (row > 10) row + uploaders else row
+}
+
 /** Existing shortcuts and account destinations, extended by the category fields below. */
 internal val SETTING_ENTRIES: List<SettingEntry> = listOf(
+    SettingEntry("设置代理", "其它设置", "settings:$GUEST_PROXY", keywords = listOf("HTTP", "代理", "网络")),
     SettingEntry("首页标签页", SET_GENERAL, "homeTabs", keywords = listOf("标签", "排序", "分区", "隐藏")),
-    SettingEntry("首页推荐来源", SET_GENERAL, "feedSettings", keywords = listOf("推荐与动态过滤", "关键词", "Web", "App", "桌面端", "保留首页推荐刷新", "显示上次看到位置提示")),
+    SettingEntry("首页推荐来源", SET_GENERAL, "feedSettings", keywords = listOf("推荐与动态过滤", "关键词", "Web", "App", "桌面端")),
     SettingEntry("主题模式", SET_GENERAL, "settings", "theme", listOf("跟随系统", "亮色", "暗色", "深色", "夜间", "外观", "主题")),
     SettingEntry("自动播放", SET_GENERAL, "settings", "auto", listOf("播放", "打开视频"), toggle = true),
     SettingEntry("显示弹幕", SET_GENERAL, "settings", "dm", listOf("弹幕", "开关"), toggle = true),
@@ -89,7 +103,7 @@ internal val SETTING_ENTRIES: List<SettingEntry> = listOf(
     SettingEntry("账号管理", SET_ACCOUNT, "accounts", null, listOf("切换账号", "多账号", "退出登录", "登出", "移除账号")),
     SettingEntry("扫码登录", SET_ACCOUNT, "login", null, listOf("登录", "二维码", "添加账号", "密码登录", "短信登录", "Cookie 导入")),
     SettingEntry("同步播放进度", SET_ACCOUNT, "profile", null, listOf("历史", "上传", "进度", "心跳", "观看记录"),
-        "在“我的”页的哔哩哔哩账号分组中", signed = true),
+        "在“我的”页选择记录观看账号后开启"),
     SettingEntry("关注分组", SET_ACCOUNT, "followGroups", null, listOf("分组", "关注", "标签", "新建分组"), signed = true),
     SettingEntry("分组排序", SET_ACCOUNT, "followTagSort", null, listOf("分组", "排序", "关注"), signed = true),
     SettingEntry("黑名单管理", SET_ACCOUNT, "blacklist", null, listOf("黑名单", "拉黑", "屏蔽用户"), signed = true),
@@ -109,7 +123,9 @@ internal val SETTING_ENTRIES: List<SettingEntry> = listOf(
     SettingEntry("应援团消息", SET_MESSAGE, "whisperFolded:group", null, listOf("私信", "折叠", "应援团"), signed = true),
     SettingEntry("直播弹幕屏蔽", SET_LIVE, null, null, listOf("直播", "弹幕", "屏蔽", "关键词", "用户", "等级", "全局屏蔽"),
         "在直播间的弹幕区点“屏蔽”打开，规则保存在账号", signed = true),
-) + AppSettings.fields.filterNot { it.key in setOf("theme", "auto", "dm", "resume", "continuePlayingPart", "private", "separateTracks", "quality") }
+) + feedSettingRows.keys.map { title ->
+    SettingEntry(title, "推荐与动态过滤", "settings:feed/$title")
+} + AppSettings.fields.filterNot { it.key in setOf("theme", "auto", "dm", "resume", "continuePlayingPart", "private", "separateTracks", "quality") }
     .map { field ->
         SettingEntry(field.title, field.group.title, "settings:" + field.key,
             keywords = (field as? Choice<*>)?.choices?.values?.toList().orEmpty(), summary = field.description)
@@ -204,7 +220,8 @@ private fun SettingResult(entry: SettingEntry, open: Open) {
             }
             Unit
         }
-        ListItem({ Text(entry.title) }, Modifier.clickable { change(!checked) },
+        // The previous commit may already be visible before its preference listener recomposes.
+        ListItem({ Text(entry.title) }, Modifier.clickable { change(!field.read(app.prefs)) },
             supportingContent = { Text(details) },
             trailingContent = { Switch(checked, change) })
         return

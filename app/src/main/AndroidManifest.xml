@@ -36,6 +36,7 @@
                 <data android:pathPrefix="/audio/"/>
                 <data android:pathPrefix="/h5/comment/sub"/>
                 <data android:pathPrefix="/bangumi/play/"/>
+                <data android:pathPrefix="/cheese/play/"/>
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>

@@ -99,7 +99,7 @@ class EpisodeApp : LiveApp() {
         super.onCreate()
         prefs.edit().putBoolean("dm", false).putBoolean("separateTracks", true).apply()
     }
-    override fun sourceFor(stream: Stream, item: Entry?) = (if (item?.id?.startsWith("ep:") == true)
+    override fun sourceFor(stream: Stream, item: Entry?) = (if (item?.id?.startsWith("ep:") == true || item?.id?.startsWith("lesson:") == true)
         stream.source(this, item) else mapMedia(stream).source(this, item)).also { last = stream }
     override val api = Bili { url ->
         calls.add(url)

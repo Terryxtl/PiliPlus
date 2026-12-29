@@ -58,7 +58,7 @@ import java.util.Locale
 
 /** The queue: the start song plus the uploader's songs, loaded page by page. */
 @Stable
-internal class AudioQueue(start: AudioSong) {
+internal class AudioQueue(start: AudioSong, initial: ListenPage? = null) {
     val uid = start.uid
     val items = mutableStateListOf(start)
     /** Songs in the order they were loaded; [items] is this list in [order]. */
@@ -79,6 +79,50 @@ internal class AudioQueue(start: AudioSong) {
     var attempt by mutableIntStateOf(0)
 
     val current: AudioSong get() = items[index.coerceIn(items.indices)]
+
+    var previous by mutableStateOf<String?>(null)
+        private set
+    private var after: String? = null
+    private val seen = mutableSetOf<String>()
+    var pending by mutableStateOf<ListenerRequest?>(null)
+        private set
+    private val removed = mutableSetOf<String>()
+    init {
+        if (initial != null) {
+            wanted = 0
+            applyPage(initial, ListenerRequest(null, false, order))
+        }
+    }
+
+    fun loadBefore() {
+        if (pending == null && previous != null) pending = ListenerRequest(previous, true, order)
+    }
+
+    fun applyPage(page: ListenPage, request: ListenerRequest) {
+        val playing = current
+        val anchor = request.cursor == null
+        if (anchor) {
+            require(page.tracks.any { it.route == playing.route })
+            seen.clear()
+            order = request.order
+        } else seen += requireNotNull(request.cursor)
+        val tracks = page.tracks.filterNot { it.route in removed }
+        val combined = when {
+            anchor -> tracks
+            request.before -> tracks + items
+            else -> items + tracks
+        }.distinctBy { it.route }
+        val selected = combined.indexOfFirst { it.route == playing.route }
+        check(selected >= 0)
+        items.clear()
+        items.addAll(combined)
+        index = selected
+        if (anchor || request.before) previous = page.previous?.takeUnless { it in seen }
+        if (anchor || !request.before) after = page.next?.takeUnless { it in seen }
+        more = after != null
+        pending = null
+        error = null
+    }
 
     /**
      * Adds a page. When the first page holds the playing song, the list takes the page's order with
@@ -109,27 +153,34 @@ internal class AudioQueue(start: AudioSong) {
     fun reorder(target: AudioOrder) {
         if (target == order && target != AudioOrder.RANDOM) return
         val playing = current
+        if (playing.listener != null) {
+            if (pending == null) pending = ListenerRequest(null, false, target)
+            return
+        }
         order = target
         if (target == AudioOrder.RANDOM) seed = System.nanoTime()
         arrange(playing)
     }
 
     fun requestMore() {
-        if (more && !loading && error == null) wanted = loaded + 1
+        if (!more || loading || error != null) return
+        if (current.listener == null) wanted = loaded + 1
+        else if (pending == null) pending = ListenerRequest(after, false, order)
     }
 
     fun select(target: Int) {
         if (target !in items.indices || target == index) return
         index = target
         // Upstream loads the next page when playback reaches the last loaded song.
-        if (target == items.lastIndex && more) wanted = loaded + 1
+        if (target == items.lastIndex && more) requestMore()
     }
 
     /** Removes a song that is not playing. */
     fun remove(target: Int) {
         if (target == index || target !in items.indices) return
         val song = items.removeAt(target)
-        source.removeAll { it.id == song.id }
+        if (song.listener != null) removed += song.route
+        else source.removeAll { it.id == song.id }
         if (target < index) index -= 1
     }
 }
@@ -175,29 +226,60 @@ private fun audioDate(seconds: Long): String =
 fun AudioPage(route: String, open: Open, back: () -> Unit) {
     val app = LocalApp.current
     val id = audioId(route)
-    var playing by remember { mutableStateOf<AudioSong?>(null) }
+    val listener = ListenTo.parse(route)
+    val privateMode = app.prefs.getBoolean("private", false)
+    val identity by app.accounts.state.collectAsState()
+    val active = (identity as? Identity.Signed)?.account
+    // An explicit video grant also works with a guest main. It never grants access to personal audio lists.
+    val owner = if (listener?.video == true) identity.forUse(Purpose.VIDEO) else active
+    val purpose = if (listener?.video == true) Purpose.VIDEO else null
+    var playing by remember(route, active, owner) { mutableStateOf<AudioSong?>(null) }
     Column(Modifier.fillMaxSize()) {
         Heading("音频", back) {
-            playing?.let { AudioShare(it, open) }
+            playing?.let { song ->
+                if (!privateMode && listener == null && active?.session?.canUseApp() == true)
+                    TextButton({ open(ListenTo(3, song.id, song.id, song.id).route) }) { Text("在线列表") }
+                if (listener?.video == true) TextButton({ song.bvid?.let { open("share:video:$it") } }) {
+                    Text("分享给联系人")
+                } else AudioShare(song, open)
+            }
         }
-        if (id == null) Text("无效的音频链接", Modifier.padding(16.dp))
+        if (listener != null) {
+            if (privateMode) Text("无痕模式下无法使用账号在线列表", Modifier.padding(16.dp))
+            else if (owner == null || !owner.session.canUseApp()) {
+                Text(if (listener.video) "请先为视频取流选择已授权的客户端账号" else "在线列表需要客户端登录",
+                    Modifier.padding(16.dp))
+                TextButton({ open(if (listener.video) "accounts" else "login") }) { Text("账号管理") }
+            } else Load(listener to owner, {
+                app.accounts.inboxRequest(owner, purpose) { listenerPage(it, listener, AudioOrder.NORMAL, null) }
+            }) { page ->
+                val start = page.tracks.first { it.listener == listener }
+                val offset = route.option("start")?.takeIf { route.option("owner") == (active?.profile?.mid ?: 0L) }
+                key(active) { AudioScreen(start, open, page, owner, offset) { playing = it } }
+            }
+        } else if (id == null) Text("无效的音频链接", Modifier.padding(16.dp))
         else Load(id, { app.api.guest { audioSong(id) } }) { song ->
-            AudioScreen(song, open) { playing = it }
+            key(active) { AudioScreen(song, open) { playing = it } }
         }
     }
 }
 
 @Composable
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-private fun AudioScreen(start: AudioSong, open: Open, onCurrent: (AudioSong) -> Unit) {
+private fun AudioScreen(start: AudioSong, open: Open, initial: ListenPage? = null,
+                        owner: Active? = null, offset: Long? = null, onCurrent: (AudioSong) -> Unit) {
     val app = LocalApp.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val layout = rememberWindowLayout()
-    val queue = remember(start.id) { AudioQueue(start) }
+    val queue = remember(start.route) { AudioQueue(start, initial) }
+    val main = signedIn()
+    val purpose = if (start.listener?.video == true) Purpose.VIDEO else null
     var mode by remember { mutableStateOf(AudioMode.of(app.prefs.getInt("audioPlayMode", AudioMode.ORDER.ordinal))) }
     var speed by rememberSaveable { mutableFloatStateOf(1f) }
     val player = remember {
         app.createPlayer().apply {
+            if (initial != null) trackSelectionParameters = trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
             setAudioAttributes(AudioAttributes.DEFAULT, true)
             setHandleAudioBecomingNoisy(true)
         }
@@ -205,9 +287,25 @@ private fun AudioScreen(start: AudioSong, open: Open, onCurrent: (AudioSong) -> 
     val current = queue.current
     LaunchedEffect(current) { onCurrent(current) }
 
+    val request = queue.pending
+    LaunchedEffect(request, queue.attempt) {
+        if (request == null || owner == null) return@LaunchedEffect
+        val anchor = requireNotNull(queue.current.listener)
+        queue.loading = true
+        queue.error = null
+        try {
+            val page = withContext(Dispatchers.IO) {
+                app.accounts.inboxRequest(owner, purpose) { listenerPage(it, anchor, request.order, request.cursor) }
+            }
+            queue.applyPage(page, request)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { queue.error = e.readable() }
+        finally { queue.loading = false }
+    }
+
     // Queue pages, one request per raise of `wanted` (or retry).
     LaunchedEffect(queue, queue.wanted, queue.attempt) {
-        if (!queue.more || queue.loaded >= queue.wanted || queue.uid <= 0) return@LaunchedEffect
+        if (initial != null || !queue.more || queue.loaded >= queue.wanted || queue.uid <= 0) return@LaunchedEffect
         queue.loading = true
         queue.error = null
         try {
@@ -229,16 +327,52 @@ private fun AudioScreen(start: AudioSong, open: Open, onCurrent: (AudioSong) -> 
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
-    LaunchedEffect(current.id, streamAttempt) {
+    // Keep the actual loaded item separate from the selected row during an asynchronous switch.
+    var loaded by remember { mutableStateOf<Entry?>(null) }
+    var started by remember { mutableStateOf(false) }
+    val identity by app.accounts.state.collectAsState()
+    fun checkpoint() {
+        val entry = loaded ?: return
+        if (!started || app.prefs.getBoolean("private", false)) return
+        val now = app.accounts.state.value
+        if (main == null && now !is Identity.Guest || main != null && (now as? Identity.Signed)?.account !== main) return
+        if (purpose != null && now.forUse(purpose) !== owner) return
+        val at = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition.coerceAtLeast(0L)
+        val mid = main?.profile?.mid ?: 0L
+        app.writes.launch { app.library.put(Shelf.HISTORY, entry, at, mid) }
+    }
+    LaunchedEffect(current.route, streamAttempt, identity) {
+        checkpoint()
+        loaded = null
+        started = false
         streamError = null
         player.stop()
         player.clearMediaItems()
         position = 0L
         duration = 0L
         try {
-            val url = app.api.guest { audioStream(current.id) }
+            if (identity === Identity.Checking) return@LaunchedEffect
+            val target = current.listener
+            val stream = if (target == null) {
+                val url = app.api.guest { audioStream(current.id) }
+                Stream(listOf(url), null, 0, emptyList())
+            } else {
+                if (target.video) {
+                    val detail = app.api.guest { detail(requireNotNull(current.bvid)) }
+                    if (detail.aid != target.oid || detail.video.id != current.bvid || detail.interactive ||
+                        detail.parts.none { it.cid == target.part }) throw AccountFailure("该分段不支持听视频")
+                }
+                val preferred = app.prefs.getInt("preferredAudioQuality", 0)
+                withContext(Dispatchers.IO) {
+                    app.accounts.inboxRequest(requireNotNull(owner), purpose) { listenerStream(it, target, preferred) }
+                }
+            }
             val entry = Entry(current.route, current.title, current.cover, current.author)
-            player.setMediaSource(app.sourceFor(Stream(listOf(url), null, 0, emptyList()), entry))
+            val resume = if (first && offset != null && offset > 0L) offset else
+                app.resumePosition(Shelf.HISTORY, entry.id, main?.profile?.mid ?: 0L)
+            val startAt = resume.takeIf { it > 0 && (current.duration <= 0 || it / 1000 < current.duration) } ?: 0L
+            player.setMediaSource(app.sourceFor(stream, entry), startAt)
+            loaded = entry
             player.setPlaybackSpeed(speed)
             player.prepare()
             player.playWhenReady = if (first) app.prefs.getBoolean("auto", true) &&
@@ -312,15 +446,21 @@ private fun AudioScreen(start: AudioSong, open: Open, onCurrent: (AudioSong) -> 
         }
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) started = true else if (player.playbackState != Player.STATE_ENDED) checkpoint()
                 playing = isPlaying
                 position = player.currentPosition.coerceAtLeast(0)
             }
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
                 position = newPosition.positionMs.coerceAtLeast(0)
+                if (reason == Player.DISCONTINUITY_REASON_SEEK && loaded != null && position > 0) {
+                    started = true
+                    checkpoint()
+                }
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
                 if (playbackState != Player.STATE_ENDED) return
+                checkpoint()
                 if (sleepWaiting) {
                     endSleep()
                     return
@@ -336,11 +476,15 @@ private fun AudioScreen(start: AudioSong, open: Open, onCurrent: (AudioSong) -> 
             }
         }
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && !background) player.pause()
+            if (event == Lifecycle.Event.ON_STOP) {
+                checkpoint()
+                if (!background) player.pause()
+            }
         }
         player.addListener(listener)
         lifecycle.addObserver(observer)
         onDispose {
+            checkpoint()
             lifecycle.removeObserver(observer)
             player.removeListener(listener)
             if (AudioHub.session === session) AudioHub.session = null
@@ -351,6 +495,12 @@ private fun AudioScreen(start: AudioSong, open: Open, onCurrent: (AudioSong) -> 
     }
 
     // Position only needs polling while playing; state changes come from the listener above.
+    LaunchedEffect(playing, loaded) {
+        while (playing && isActive) {
+            delay(15_000)
+            checkpoint()
+        }
+    }
     LaunchedEffect(player, playing) {
         while (playing && isActive) {
             position = player.currentPosition.coerceAtLeast(0)
@@ -411,7 +561,7 @@ private fun AudioScreen(start: AudioSong, open: Open, onCurrent: (AudioSong) -> 
                     Text(current.title, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
                     AudioDetails(current, open)
                 }
-                else -> key(current.id) { ReplyList(current.id, 14, open, Modifier.fillMaxSize()) }
+                else -> key(current.id) { ReplyList(current.id, if (current.listener?.video == true) 1 else 14, open, Modifier.fillMaxSize()) }
             }
         }
     })
@@ -437,10 +587,10 @@ private fun AudioDetails(song: AudioSong, open: Open) {
             song.plays.takeIf { it >= 0 }?.let { "${audioCount(it)} 播放" },
             song.comments.takeIf { it >= 0 }?.let { "${audioCount(it)} 评论" },
             audioDate(song.published).ifEmpty { null },
-            "au${song.id}",
+            if (song.listener?.video == true) "av${song.id}" else "au${song.id}",
         ).joinToString("  ")
         Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        song.bvid?.let { bvid -> TextButton({ open(bvid) }) { Text("看MV") } }
+        song.bvid?.let { bvid -> TextButton({ open(bvid) }) { Text(if (song.listener?.video == true) "查看视频" else "看MV") } }
         if (song.intro.isNotEmpty()) Text(song.intro, Modifier.padding(vertical = 10.dp), style = MaterialTheme.typography.bodyMedium)
     }
 }
@@ -525,7 +675,9 @@ private fun AudioTools(queue: AudioQueue, song: AudioSong, sleepMinutes: Int, sl
         }
         TextButton(sleep) { Text(if (sleepMinutes > 0) "定时 ${sleepLabel(sleepMinutes)}" else "定时关闭") }
     }
-    AudioReactions(song, open)
+    if (song.listener?.video == true) {
+        TextButton({ song.bvid?.let(open) }) { Text("返回视频详情") }
+    } else AudioReactions(song, open)
 }
 
 /** Upstream's 定时关闭 sheet: preset and custom times, 额外等待音频播放完毕, and what happens at the end. */
@@ -581,7 +733,10 @@ internal fun AudioFavButton(song: AudioSong, open: Open, initial: Boolean) {
     val active = signedIn()
     var dialog by remember(song.id) { mutableStateOf(false) }
     var saved by remember(active, song.id, initial) { mutableStateOf(initial) }
-    TextButton({ dialog = true }) { Text(if (saved) "已收藏" else "收藏") }
+    val label = if (saved) "已收藏" else "收藏"
+    if (active != null && quickFavorite.read(LocalAppearance.current))
+        QuickFavoriteChip(active, song.id, FavType.AUDIO, label, saved, { dialog = true }) { saved = it }
+    else TextButton({ dialog = true }) { Text(label) }
     if (!dialog) return
     if (active == null) LoginNeeded("收藏", { dialog = false }, open)
     else key(active, song.id) { AudioFavDialog(active, song, { dialog = false }) { saved = it } }
@@ -641,8 +796,13 @@ private fun AudioFavDialog(active: Active, song: AudioSong, dismiss: () -> Unit,
 @Composable
 private fun AudioQueueList(queue: AudioQueue, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
-    LazyColumn(modifier) {
-        itemsIndexed(queue.items, key = { _, song -> song.id }) { i, song ->
+    val scroll = androidx.compose.foundation.lazy.rememberLazyListState(
+        initialFirstVisibleItemIndex = if (queue.current.listener != null) queue.index else 0)
+    LazyColumn(modifier, state = scroll) {
+        if (queue.previous != null) item {
+            TextButton(queue::loadBefore, Modifier.fillMaxWidth(), enabled = queue.pending == null) { Text("加载上一页") }
+        }
+        itemsIndexed(queue.items, key = { _, song -> song.route }) { i, song ->
             val now = i == queue.index
             ListItem(
                 headlineContent = {

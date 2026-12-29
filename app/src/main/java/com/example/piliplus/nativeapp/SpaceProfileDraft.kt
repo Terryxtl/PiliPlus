@@ -55,7 +55,7 @@ internal fun SpaceProfileDraft(field: SpaceField, account: MyAccount, active: Ac
     val app = LocalApp.current
     val current = field.value(account)
     var draft by rememberSaveable(account.mid, field, current) { mutableStateOf(current) }
-    val canSave = active.session.canUseApp()
+    val canSave = account.mid == active.profile.mid && active.session.canUseApp()
     var confirming by remember(active, field) { mutableStateOf(false) }
     val issue = field.issue(draft, current) ?: account.coinIssue(field)
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -110,7 +110,11 @@ internal fun SpaceProfileDraft(field: SpaceField, account: MyAccount, active: Ac
     }
     if (confirming) {
         val value = draft.trim()
-        val cost = if (field == SpaceField.NAME) "\n修改昵称可能扣除 6 枚硬币。" else ""
+        val cost = when {
+            field != SpaceField.NAME -> ""
+            account.nickFree -> "\n本次使用免费改名资格。"
+            else -> "\n修改昵称可能扣除 6 枚硬币。"
+        }
         ConfirmWrite("保存${field.title}？", "UID ${account.mid} · $value$cost", "确认保存", { confirming = false }, {
             app.accounts.scoped(active) { updateProfileField(it, account, field, value) }
         }) { saved(account.updated(field, value)) }

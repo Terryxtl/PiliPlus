@@ -224,14 +224,44 @@ private fun DynamicMain(post: DynamicPost, open: Open, nested: Boolean, view: (L
             }
             if (selectable) SelectionContainer { title() } else title()
         }
-        if (post.text.isNotBlank()) DynamicRichTextView(post.text, post.links, open, selectable,
-            if (nested) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge)
+        if (post.text.isNotBlank()) {
+            val app = LocalApp.current
+            val active = signedIn()
+            var picturesId by remember(post.id, active) { mutableStateOf<String?>(null) }
+            val cache = remember(post.id, active) { mutableMapOf<String, List<DynamicPicture>>() }
+            DynamicRichTextView(post.text, if (post.notice.isBlank()) post.links else emptyList(), { route ->
+                if (route.startsWith("dynamicPictures:")) picturesId = route.substringAfter(':')
+                else open(route)
+            }, selectable, if (nested) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge)
+            picturesId?.let { id ->
+                var error by remember(id) { mutableStateOf<String?>(null) }
+                LaunchedEffect(id) {
+                    try {
+                        val pictures = cache[id] ?: app.dynamicPictures(active, id).also { cache[id] = it }
+                        view(pictures, 0)
+                        picturesId = null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = e.readable()
+                    }
+                }
+                AlertDialog({ picturesId = null }, text = { Text(error ?: "正在加载图片…") },
+                    confirmButton = { TextButton({ picturesId = null }) { Text(if (error == null) "取消" else "关闭") } })
+            }
+        }
         if (post.pictures.isNotEmpty()) DynamicPictureGrid(post.pictures, nested) { view(post.pictures, it) }
         post.target?.let { DynamicTargetCard(it, open) }
         post.extra?.takeUnless { it.kind == "投票" && post.voteId != null }?.let { DynamicTargetCard(it, open) }
-        post.voteId?.let { PollCard(post, it, open) }
+        post.attachments.forEach { AttachmentCard(it, open) }
+        if (post.notice.isBlank()) {
+            post.voteId?.let { PollCard(post, it, open) }
+            if (post.unknownAttachment && post.attachments.isEmpty() && post.extra == null && post.id.isNotEmpty()) {
+                Text("暂不支持此附卡", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+        }
         if (post.notice.isBlank() && post.title.isBlank() && post.text.isBlank() && post.pictures.isEmpty() &&
-            post.target == null && post.extra == null && post.original == null)
+            post.target == null && post.extra == null && !post.unknownAttachment && post.original == null)
             Text("暂无可显示的内容，可在浏览器中查看", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     }
 }
@@ -265,7 +295,7 @@ private fun DynamicPictureGrid(pictures: List<DynamicPicture>, nested: Boolean, 
         val ratio = if (picture.width > 0 && picture.height > 0)
             (picture.width.toFloat() / picture.height).coerceIn(.6f, 2.4f) else 1.5f
         ContentImage(picture.url, "动态图片", bound.fillMaxWidth().aspectRatio(ratio).clip(shape).background(background)
-            .clickable { view(0) }, contentScale = ContentScale.Crop)
+            .pictureTap(pictures, 0, view), contentScale = ContentScale.Crop)
         return
     }
     val columns = if (pictures.size == 2 || pictures.size == 4) 2 else 3
@@ -275,7 +305,7 @@ private fun DynamicPictureGrid(pictures: List<DynamicPicture>, nested: Boolean, 
                 chunk.forEachIndexed { column, picture ->
                     val index = row * columns + column
                     ContentImage(picture.url, "动态图片 ${index + 1}", Modifier.weight(1f).aspectRatio(1f).clip(shape)
-                        .background(background).clickable { view(index) }, contentScale = ContentScale.Crop)
+                        .background(background).pictureTap(pictures, index, view), contentScale = ContentScale.Crop)
                 }
                 repeat(columns - chunk.size) { Spacer(Modifier.weight(1f)) }
             }
@@ -284,17 +314,21 @@ private fun DynamicPictureGrid(pictures: List<DynamicPicture>, nested: Boolean, 
 }
 
 @Composable
-private fun DynamicPictureViewer(pictures: List<DynamicPicture>, start: Int, dismiss: () -> Unit) {
+internal fun DynamicPictureViewer(pictures: List<DynamicPicture>, start: Int, dismiss: () -> Unit) {
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         val pager = rememberPagerState(initialPage = start.coerceIn(0, pictures.lastIndex.coerceAtLeast(0))) { pictures.size }
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
-                ContentImage(pictures[page].url, "动态图片 ${page + 1}", Modifier.fillMaxSize().clickable(onClick = dismiss),
-                    contentScale = ContentScale.Fit, preview = true)
+                Box(Modifier.fillMaxSize().clickable(onClick = dismiss)) {
+                    ContentImage(pictures[page].url, "动态图片 ${page + 1}", Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit, preview = true)
+                    MotionPreview(pictures[page], pager.settledPage == page)
+                }
             }
             Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("${pager.currentPage + 1} / ${pictures.size}", Modifier.weight(1f).padding(start = 12.dp), color = Color.White)
+                TextButton(pictureMenu(pictures, pager.currentPage)) { Text("图片操作", color = Color.White) }
                 IconButton(dismiss) { Icon(Icons.Default.Close, "关闭", tint = Color.White) }
             }
         }

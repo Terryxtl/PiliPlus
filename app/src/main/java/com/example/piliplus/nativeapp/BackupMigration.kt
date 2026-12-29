@@ -69,9 +69,78 @@ private val mappings = listOf(
     Mapping("danmakuLineHeight", type = "f"),
     Mapping("mergeDanmaku"),
     Mapping("danmakuOpacity", type = "f"),
-    Mapping("danmakuFontScale", type = "f")
+    Mapping("danmakuFontScale", type = "f"),
+    // SettingBoxKey has several legacy spellings. Keep them on the wire.
+    Mapping("enableSearchRcmd"),
+    Mapping("showPgcTimeline"),
+    Mapping("enableAi"),
+    Mapping("showViewPoints"),
+    Mapping("alwaysExapndIntroPanel", "alwaysExpandIntroPanel"),
+    Mapping("exapndIntroPanelH", "expandIntroPanelH"),
+    Mapping("showHotRcmd"),
+    Mapping("enableHttp2"),
+    Mapping("retryCount", type = "i"),
+    Mapping("retryDelay", type = "i"),
+    Mapping("openInBrowser"),
+    Mapping("feedBackEnable"),
+    Mapping("disableLikeMsg"),
+    Mapping("applyFilterToRelatedVideos"),
+    Mapping("mainTabBarView"),
+    Mapping("enableMYBar"),
+    Mapping("floatingNavBar"),
+    Mapping("optTabletNav"),
+    Mapping("hideSearchBar", "hideTopBar"),
+    Mapping("hideTabBar", "hideBottomBar"),
+    Mapping("barHideType", type = "i"),
+    Mapping("darkVideoPage"),
+    Mapping("defaultPicQa", type = "i"),
+    Mapping("previewQuality", type = "i"),
+    Mapping("smallCardWidth", type = "i"),
+    Mapping("recommendCardWidth", type = "i"),
+    Mapping("touchSlopH", type = "i"),
+    Mapping("useSideBar", type = "i"),
+    Mapping("replySortType", type = "i"),
+    // Nested replies use upstream's time=0, hot=1 directly. The main list reverses them.
+    Mapping("reply2SortType", type = "i"),
+    Mapping("filterIntro"),
+    Mapping("foldDepth", type = "i"),
+    Mapping("antiGoodsReply"),
+    Mapping("fastForBackwardDuration", type = "i"),
+    Mapping("sliderOffset", "sliderDuration", type = "i"),
+    Mapping("subtitlePreferenceV2", type = "i"),
+    Mapping("subtitlePaddingH", type = "i"),
+    Mapping("subtitlePaddingB", type = "i"),
+    Mapping("showVipDanmaku"),
+    Mapping("danmakuShowArea", type = "f"),
+    Mapping("danmakuDuration", type = "f"),
+    Mapping("danmakuStaticDuration", type = "f"),
+    Mapping("strokeWidth", "danmakuStrokeWidth", type = "f"),
+    Mapping("showMedal"),
+    Mapping("enableShowLiveDanmaku"),
+    Mapping("enableAutoEnter"),
+    Mapping("enableAutoExit"),
+    Mapping("autoPiP"),
+    Mapping("showFsLockBtn"),
+    Mapping("enableSlideFS"),
+    Mapping("fullScreenGestureReverse"),
+    Mapping("useRelativeSlide"),
+    Mapping("enableLongShowControl"),
+    Mapping("pipNoDanmaku"),
+    Mapping("fullScreenMode", type = "i"),
+    Mapping("btmProgressBehavior", type = "i"),
+    Mapping("enableDragSubtitle"),
+    Mapping("tempPlayerConf"),
+    Mapping("enableVerticalExpand"),
+    Mapping("keyboardControl"),
+    Mapping("showFsScreenshotBtn"),
+    Mapping("showBatteryLevel"),
+    Mapping("continuePlayInBackground", "backgroundPlayback"),
+    Mapping("defaultAudioQa", "preferredAudioQuality", "i"),
+    Mapping("preferCodecs", "preferredVideoCodec", "s"),
+    Mapping("danmakuWeight", "minimum", "i", file = "danmaku_block")
 )
 
+private val doubleDpKeys = setOf("smallCardWidth", "recommendCardWidth", "touchSlopH")
 private val repeatOrders = listOf(VideoOrder.PAUSE, VideoOrder.ORDER, VideoOrder.SINGLE, VideoOrder.CYCLE, VideoOrder.RELATED)
 
 internal fun migratedKeys(file: String) = mappings.filter { it.file == file }.map { it.native }.toSet() +
@@ -103,7 +172,7 @@ internal fun nativePreferenceType(file: String, key: String): String? {
         }
         "sponsor_block" -> when {
             key == "enabled" -> "b"
-            key.startsWith("action.") -> "s"
+            knownSponsorAction(key) -> "s"
             else -> null
         }
         else -> null
@@ -125,6 +194,7 @@ internal fun migrateUpstream(root: JSONObject?, search: JSONArray? = null, warni
 
 internal fun migrateUpstream(root: JSONObject?, search: JSONArray?, warnings: List<String>, extras: ArchiveExtras): Migration {
     val notes = warnings.toMutableList()
+    val preserved = mutableSetOf<String>()
     val prefs = linkedMapOf<String, MutableMap<String, Any>>()
     if (root != null) {
         requireBackup(root.optJSONObject("setting") != null && root.optJSONObject("video") != null,
@@ -150,7 +220,38 @@ internal fun migrateUpstream(root: JSONObject?, search: JSONArray?, warnings: Li
                     prefs.getOrPut("settings") { linkedMapOf() }["videoPlayOrder"] = order.name
                     order == VideoOrder.ORDER || order == VideoOrder.RELATED
                 }
-                "audioPlayMode" -> if (raw == 4) continue else raw
+                "audioPlayMode", "replySortType" -> {
+                    if ((field.key == "audioPlayMode" && raw == 4) || (field.key == "replySortType" && raw == 2)) {
+                        preserved += field.native
+                        continue
+                    }
+                    if (field.key == "replySortType" && raw is Int) 1 - raw else raw
+                }
+                "preferCodecs" -> {
+                    requireBackup(raw is JSONArray, "首选解码格式错误")
+                    val codecs = raw as JSONArray
+                    val first = (0 until codecs.length()).mapNotNull { codecs.opt(it) as? String }
+                        .firstOrNull { AppSettings.byKey.getValue(field.native).valid(it) }
+                    if (first == null) {
+                        preserved += field.native
+                        continue
+                    }
+                    if (codecs.length() > 1) notes += "首选解码格式只保留第一个受支持的选项 $first"
+                    first
+                }
+                "useSideBar" -> when (raw) {
+                    true -> 1
+                    false -> 2
+                    else -> throw BackupError("侧边栏设置类型错误")
+                }
+                in doubleDpKeys -> {
+                    val dp = (raw as? Number)?.toDouble() ?: throw BackupError("尺寸设置类型错误")
+                    if (dp.toInt().toDouble() != dp) {
+                        preserved += field.native
+                        continue
+                    }
+                    dp.toInt()
+                }
                 else -> if (field.type == "f" && raw is Number) raw.toFloat() else raw
             }
             requireBackup(when (field.type) {
@@ -159,11 +260,17 @@ internal fun migrateUpstream(root: JSONObject?, search: JSONArray?, warnings: Li
                 "s" -> value is String
                 else -> value is Boolean
             }, "设置值类型错误")
-            if (field.file == "settings") requireBackup(AppSettings.byKey[field.native]?.valid(value) != false,
-                "设置 ${field.key} 超出本机支持范围")
+            if (field.file == "settings" && AppSettings.byKey[field.native]?.valid(value) == false) {
+                preserved += field.native
+                continue
+            }
             if (value is Int) validateNumber(field.native, value)
             prefs.getOrPut(field.file) { linkedMapOf() }[field.native] = value
             skipped--
+        }
+        if (preserved.isNotEmpty()) {
+            val labels = preserved.map { AppSettings.byKey[it]?.title ?: it }
+            notes += "本机无法准确表示以下选项，覆盖时也保留原值：" + labels.joinToString("、")
         }
         if (skipped > 0) notes += "已跳过 $skipped 项敏感或未支持的设置"
     }
@@ -178,7 +285,7 @@ internal fun migrateUpstream(root: JSONObject?, search: JSONArray?, warnings: Li
     }
     val data = Backup(0, "", prefs, library, extras)
     requireBackup(data.hasContent(), "没有可迁移的内容")
-    return Migration(data, "PiliPlus 上游格式", true, notes)
+    return Migration(data, "PiliPlus 上游格式", true, notes, preserved)
 }
 
 internal fun upstreamSettings(data: Backup) = upstreamSettings(data, withFont = false)
@@ -203,6 +310,16 @@ private fun upstreamSettings(data: Backup, withFont: Boolean): ByteArray {
                         else -> continue
                     }
                     json.name(field.key).value(repeat.toLong())
+                } else if (field.key == "preferCodecs" && value is String) {
+                    json.name(field.key).beginArray().value(value).endArray()
+                } else if (field.key == "defaultAudioQa" && value == 0) {
+                    continue
+                } else if (value is Int && field.key in doubleDpKeys) {
+                    if (field.key == "touchSlopH" || value != 0) json.name(field.key).value(value.toDouble())
+                } else if (field.key == "useSideBar" && value is Int) {
+                    if (value != 0) json.name(field.key).value(value == 1)
+                } else if (field.key == "replySortType" && value is Int) {
+                    json.name(field.key).value(1L - value)
                 } else if (value != null) {
                     json.name(field.key)
                     when (value) {
@@ -225,8 +342,10 @@ private fun upstreamSettings(data: Backup, withFont: Boolean): ByteArray {
 internal fun upstreamArchive(data: Backup): ByteArray {
     val files = linkedMapOf<String, ByteArray>()
     val withFont = data.extras.font?.bytes != null
-    if (withFont || data.prefs.any { (file, values) -> values.keys.any { it in migratedKeys(file) } }) {
-        files["setting.json"] = upstreamSettings(data, withFont)
+    val settings = upstreamSettings(data, withFont)
+    val boxes = JSONObject(String(settings, Charsets.UTF_8))
+    if (boxes.getJSONObject("setting").length() + boxes.getJSONObject("video").length() > 0) {
+        files["setting.json"] = settings
     }
     data.library[Shelf.QUERY]?.let { items ->
         files["search.json"] = JSONArray(items.map { it.entry.id }).toString().toByteArray()

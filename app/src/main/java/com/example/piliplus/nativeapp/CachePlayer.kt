@@ -17,7 +17,10 @@ import androidx.media3.common.Player
 @Composable
 internal fun CachePlayer(uri: String, open: Open, back: () -> Unit) {
     val app = LocalApp.current
-    val snapshot by app.offline.snapshot.collectAsState()
+    val queue = app.offline
+    val snapshot by queue.snapshot.collectAsState()
+    val continuation = remember(uri) { mutableStateOf(false) }
+    var audioOnly by rememberSaveable(uri) { mutableStateOf(false) }
     val first = uri.substringAfter(':').substringBefore('?')
     var current by rememberSaveable(uri) { mutableStateOf(first) }
     var reverse by rememberSaveable { mutableStateOf(false) }
@@ -43,14 +46,19 @@ internal fun CachePlayer(uri: String, open: Open, back: () -> Unit) {
         }
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Box(Modifier.widthIn(max = if (wide) 960.dp else Dp.Unspecified).fillMaxWidth()) {
-                Load(current, { app.offline.media(current) }) { media ->
+                val key = current
+                Load(key, { queue.media(key) }) { media ->
                     val offset = if (app.prefs.getBoolean("resume", true) && !app.prefs.getBoolean("private", false))
                         media.position else 0L
                     val seek = uri.option("seek")?.takeIf { current == first && it in 0..MAX_POSITION }
                     Playback(media.stream, null, seek ?: offset, null, full, { full = !full },
                         previous = step(-1), next = step(1), cacheKey = current, wide = wide,
+                        continuation = continuation, cachedItem = selected,
+                        audioOnly = selected?.options?.format == OfflineFormat.AUDIO ||
+                            (audioOnly && selected?.options?.format == OfflineFormat.DASH),
+                        toggleAudioOnly = if (selected?.options?.format == OfflineFormat.DASH) ({ audioOnly = !audioOnly }) else null,
                         order = mode, cached = media.subtitles, cachedDm = media.danmaku, switchSource = if (selected == null) null else { ms ->
-                            open(selected.online(ms))
+                            app.onlineFromCache(selected, ms, open)
                         })
                 }
             }
@@ -58,6 +66,7 @@ internal fun CachePlayer(uri: String, open: Open, back: () -> Unit) {
         if (!full && !pip && selected != null) {
             Text(selected.title, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.titleMedium)
             Text(selected.part, Modifier.padding(horizontal = 16.dp))
+            Text(selected.mediaLabel(), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
         }
     }
     if (showList) AlertDialog({ showList = false }, title = { Text("离线播放列表 (${items.size})") },
@@ -76,13 +85,65 @@ internal fun CachePlayer(uri: String, open: Open, back: () -> Unit) {
 }
 
 @Composable
-internal fun OfflineCaptionMenu(tracks: List<CachedCaption>, state: CaptionState) {
+internal fun OfflineCaptionMenu(tracks: List<CachedCaption>, state: CaptionState, muted: Boolean = false) {
     if (tracks.isEmpty()) return
-    val names = listOf("关闭字幕") + tracks.map { it.label }
-    TrackMenu(state.selected?.label ?: "离线字幕", names) { index ->
-        val track = tracks.getOrNull(index - 1)
+    val app = LocalApp.current
+    fun choose(track: CachedCaption?) {
+        if (track == null || track.label == state.secondary?.label) state.clearSecond()
         state.selected = track?.let { Caption(it.label, "") }
         state.timeline = track?.let { CueTimeline(it.cues) }
+    }
+    LaunchedEffect(state) {
+        val pref = AppSettings.subtitles.read(app.prefs)
+        if (pref != 0 && !state.autoChecked && state.selected == null) {
+            state.autoChecked = true
+            choose(tracks.firstOrNull { !it.label.endsWith(" · AI") }
+                ?: tracks.firstOrNull()?.takeIf { pref == 1 || pref == 3 && muted })
+        }
+    }
+    TrackMenu(state.selected?.label ?: "离线字幕", listOf("关闭字幕") + tracks.map { it.label }) {
+        choose(tracks.getOrNull(it - 1))
+    }
+    if (state.selected == null) return
+    val others = tracks.filterNot { it.label == state.selected?.label }
+    if (others.isNotEmpty()) TrackMenu(state.secondary?.label ?: "选择副字幕",
+        listOf("关闭副字幕") + others.map { it.label }) {
+        val track = others.getOrNull(it - 1)
+        state.secondary = track?.let { Caption(it.label, "") }
+        state.secondTimeline = track?.let { CueTimeline(it.cues) }
+    }
+    var adjust by remember { mutableStateOf(false) }
+    TextButton({ adjust = true }) { Text("调整字幕") }
+    if (adjust) AlertDialog({ adjust = false }, title = { Text("离线字幕") }, text = {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ state.offset -= 250 }, enabled = state.offset > -5000) { Text("提前") }
+                Text("${state.offset} ms")
+                TextButton({ state.offset += 250 }, enabled = state.offset < 5000) { Text("延后") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ state.font -= 2 }, enabled = state.font > 12) { Text("缩小") }
+                Text("${state.font} sp")
+                TextButton({ state.font += 2 }, enabled = state.font < 32) { Text("放大") }
+            }
+        }
+    }, confirmButton = { TextButton({ adjust = false }) { Text("完成") } },
+        dismissButton = { TextButton({ state.offset = 0; state.font = 16 }) { Text("重置") } })
+}
+
+@Composable
+internal fun OfflineTimeline(item: OfflineItem, player: Player) {
+    val markers = item.metadata.marks
+    if (markers.isNotEmpty() && AppSettings.chapters.read(LocalAppearance.current)) {
+        TrackMenu("离线章节", markers.map { "${clock(it.ms / 1000)} · ${it.label}" }) {
+            player.seekTo(markers[it].ms)
+        }
+    }
+    if (item.segments.isNotEmpty()) {
+        val starts = remember(item.segments) { item.segments.runningFold(0L) { ms, part -> ms + part.duration }.dropLast(1) }
+        TrackMenu("视频分段", starts.mapIndexed { i, ms -> "第 ${i + 1} 段 · ${clock(ms / 1000)}" }) {
+            player.seekTo(starts[it])
+        }
     }
 }
 
@@ -127,4 +188,10 @@ internal fun OfflineBullets(comments: List<Bullet>, player: Player) {
         AlertDialog({ selected = null }, title = { Text("离线弹幕") }, text = { Text(bullet.message) },
             confirmButton = { TextButton({ selected = null }) { Text("关闭") } })
     }
+}
+
+internal fun PiliApp.onlineFromCache(item: OfflineItem, ms: Long, open: Open) {
+    if (item.episode?.kind != OfflineKind.COURSE) return open(item.online(ms))
+    val online = contentRoute(item.link)
+    if (online == null) external(item.link) else open("$online?seek=$ms")
 }

@@ -36,12 +36,12 @@ internal fun SearchAllResults(keyword: String, open: Open, filter: SearchVideoFi
                               firstAid: (Long) -> Unit = {},
                               pager: SearchPager<Entry> = remember(keyword, filter) { SearchPager() },
                               showType: (Int) -> Unit) {
-    val app = LocalApp.current
+    val reader = purposeReader()
     val cell = feedCell(rememberWindowLayout())
     SearchGrid(pager, cell, Entry::id, fetch = { page ->
         // Upstream SearchAllController uses the aggregate endpoint only for an unfiltered
         // first page. Video pages append below the retained first-page groups.
-        app.api.guest {
+        reader.read {
             if (page == 1 && filter == SearchVideoFilter()) {
                 val data = searchAll(keyword, page)
                 SearchBatch(data.videos, data.pages, data.firstAid, data)

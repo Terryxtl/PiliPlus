@@ -248,13 +248,25 @@ private fun TagNameDialog(title: String, initial: String, dismiss: () -> Unit, n
 /** 设置关注分组 for one followed user (upstream group_panel). */
 @Composable
 fun FollowGroupPanel(active: Active, user: RelationUser, dismiss: () -> Unit, saved: () -> Unit) {
+    key(active, user.mid) { FollowGroupEditor(active, user, dismiss, saved) }
+}
+
+@Composable
+private fun FollowGroupEditor(active: Active, user: RelationUser, dismiss: () -> Unit, saved: () -> Unit) {
     val app = LocalApp.current
     var attempt by remember { mutableIntStateOf(0) }
     val loaded by produceState<Result<Pair<List<FollowTag>, RelationState>>?>(null, user.mid, attempt) {
         value = null
         value = withContext(Dispatchers.IO) {
             try {
-                Result.success(app.accounts.scoped(active) { followTags(it).filter { tag -> tag.id != 0L } to relationState(it, user.mid) })
+                Result.success(app.accounts.scoped(active) {
+                    val state = relationState(it, user.mid)
+                    if (!state.following) throw AccountFailure("当前没有关注该用户")
+                    val tags = followTags(it).filter { tag -> tag.id == -10L || tag.id > 0 }
+                    if (state.tags.any { id -> id != 0L && tags.none { tag -> tag.id == id } })
+                        throw AccountFailure("分组信息不完整，请刷新后重试")
+                    tags to state
+                })
             } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
         }
     }
@@ -266,7 +278,10 @@ fun FollowGroupPanel(active: Active, user: RelationUser, dismiss: () -> Unit, sa
     if (confirm && data != null && selected != null) {
         val names = data.first.filter { it.id in selected }.joinToString("、") { it.name }.ifEmpty { "默认分组" }
         ConfirmWrite("设置 ${user.name} 的分组？", "移入：$names", "确认保存", { confirm = false },
-            { app.accounts.scoped(active) { setUserTags(it, user.mid, selected) } },
+            { app.accounts.scoped(active) {
+                if (relationState(it, user.mid) != data.second) throw AccountFailure("关注分组已变化，请重新打开")
+                setUserTags(it, user.mid, selected)
+            } },
             { confirm = false; app.note("操作成功"); saved() })
         return
     }
@@ -280,7 +295,7 @@ fun FollowGroupPanel(active: Active, user: RelationUser, dismiss: () -> Unit, sa
                     if (data.first.isEmpty()) item { Text("暂无可用分组，请先新建分组") }
                     items(data.first, key = { it.id }) { tag ->
                         val on = tag.id in selected
-                        val shown = tag.count + (if (on) 1 else 0) - (if (tag.id in data.second.tags) 1 else 0)
+                        val shown = (tag.count + (if (on) 1 else 0) - (if (tag.id in data.second.tags) 1 else 0)).coerceAtLeast(0)
                         ListItem({ Text("${tag.name} ($shown)") },
                             Modifier.clickable { checked = if (on) selected - tag.id else selected + tag.id },
                             supportingContent = if (tag.tip.isBlank()) null else { { Text(tag.tip) } },

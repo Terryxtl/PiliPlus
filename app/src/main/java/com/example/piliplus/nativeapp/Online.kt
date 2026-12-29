@@ -24,10 +24,6 @@ fun signedIn(): Active? {
 
 @Composable
 fun OnlineLibrary(open: Open, active: Active) {
-    val recorder = active.forUse(Purpose.HISTORY)
-    val enabled = recorder?.reportHistory?.collectAsState()?.value == true
-    val app = LocalApp.current
-    val private = app.prefs.getBoolean("private", false)
     Text("哔哩哔哩账号", Modifier.padding(start = 16.dp, top = 8.dp), color = MaterialTheme.colorScheme.primary)
     Action("在线关注", Icons.Default.Person) { open("following") }
     Action("关注分组", Icons.Default.Person) { open("followGroups") }
@@ -41,6 +37,15 @@ fun OnlineLibrary(open: Open, active: Active) {
     Action("账号记录", Icons.Default.DateRange) { open("accountLogs") }
     Action("登录设备", Icons.Default.Lock) { open("loginDevices") }
     Action("空间隐私", Icons.Default.Settings) { open("spaceSettings") }
+    PlaybackConsent(active.forUse(Purpose.HISTORY), active)
+    HorizontalDivider(Modifier.padding(12.dp))
+    Text("本机资料", Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.primary)
+}
+
+@Composable
+internal fun PlaybackConsent(recorder: Active?, active: Active?) {
+    val enabled = recorder?.reportHistory?.collectAsState()?.value == true
+    val private = LocalApp.current.prefs.getBoolean("private", false)
     ListItem({ Text("同步播放进度") }, supportingContent = {
         Text(when {
             private -> "无痕模式下不上传"
@@ -49,8 +54,6 @@ fun OnlineLibrary(open: Open, active: Active) {
             else -> "仅本次登录有效，只上传开始播放后产生的新进度"
         })
     }, trailingContent = { Switch(enabled && !private, { recorder?.setReporting(it) }, Modifier.testTag("reportHistory"), enabled = !private && recorder != null) })
-    HorizontalDivider(Modifier.padding(12.dp))
-    Text("本机资料", Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.primary)
 }
 
 @Composable
@@ -101,7 +104,9 @@ fun RemoteActions(active: Active, detail: Detail) {
     var added by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(false) }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected, { chooser = true }, { Text("在线收藏") })
+        if (quickFavorite.read(LocalAppearance.current))
+            QuickFavoriteChip(active, detail.aid, FavType.VIDEO, "在线收藏", selected, { chooser = true }) { selected = it }
+        else FilterChip(selected, { chooser = true }, { Text("在线收藏") })
         FilterChip(added, { later = true }, { Text("在线稍后再看") })
     }
     if (later) ConfirmWrite(if (added) "从在线稍后再看移除？" else "加入在线稍后再看？",

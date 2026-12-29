@@ -97,7 +97,7 @@ internal fun AudioPlayerInfo(player: ExoPlayer, position: Long, total: Long, son
     var volume by remember { mutableFloatStateOf(player.volume) }
     AlertDialog({ show = false }, title = { Text("播放信息") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("${song.title} · au${song.id}")
+            Text("${song.title} · " + (if (song.listener?.video == true) "av" else "au") + song.id)
             Text("${audioClock(position / 1000)} / ${audioClock(total / 1000)}")
             val format = player.audioFormat
             if (format != null) {

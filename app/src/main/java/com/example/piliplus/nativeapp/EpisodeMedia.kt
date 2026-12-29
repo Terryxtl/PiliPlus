@@ -18,8 +18,10 @@ internal data class EpisodeMedia(val episode: Episode, val stream: Stream, val c
 internal fun Bili.episodeMedia(episode: Episode, quality: Int, dash: Boolean, sid: Long = 0): EpisodeMedia {
     if (!episode.available || episode.id <= 0 || episode.cid <= 0)
         throw IOException("服务未明确允许公开播放")
-    val result = api("/pgc/player/web/v2/playurl", "ep_id" to episode.id, "cid" to episode.cid,
-        "qn" to quality, "fnval" to (if (dash) 4048 else 1), "fnver" to 0).getJSONObject("result")
+    val root = api("/pgc/player/web/v2/playurl", "ep_id" to episode.id, "cid" to episode.cid,
+        "qn" to quality, "fnval" to (if (dash) 4048 else 1), "fnver" to 0)
+    root.requirePlayable()
+    val result = root.getJSONObject("result")
     return result.parseEpisode(episode, quality, sid, authorized = false)
 }
 
@@ -27,9 +29,13 @@ internal fun JSONObject.parseEpisode(episode: Episode, quality: Int, sid: Long =
                                      allowed: (String) -> Boolean = ::allowedMedia,
                                      authorized: Boolean = sid > 0): EpisodeMedia {
     val result = this
-    val video = result.getJSONObject("video_info")
+    result.requirePlayable()
+    result.obj("arc").requirePlayable()
+    result.obj("play_view_business_info").requirePlayable()
+    val video = result.optJSONObject("video_info") ?: throw IOException("服务未提供指定分集的播放授权")
     for (node in listOf(result, result.obj("arc"), video, video.obj("dash"))) {
-        if (!node.canWatch() || (sid > 0 && node.has("season_id") && node.optLong("season_id") != sid) || (node.has("ep_id") && node.optLong("ep_id") != episode.id) ||
+        node.requirePlayable()
+        if ((sid > 0 && node.has("season_id") && node.optLong("season_id") != sid) || (node.has("ep_id") && node.optLong("ep_id") != episode.id) ||
             (node.has("cid") && node.optLong("cid") != episode.cid))
             throw IOException("服务未提供指定分集的公开播放源")
     }

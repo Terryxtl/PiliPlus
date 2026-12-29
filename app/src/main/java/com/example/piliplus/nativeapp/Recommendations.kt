@@ -19,7 +19,7 @@ internal const val MARK_RECOMMENDATIONS = "savedRcmdTip"
 @Composable
 internal fun SourceSetting() {
     val prefs = LocalApp.current.prefs
-    val owner = signedIn()?.forUse(Purpose.RECOMMEND)
+    val owner = LocalApp.current.accounts.state.collectAsState().value.forUse(Purpose.RECOMMEND)
     val personalized = owner?.recommendations?.value == true
     var current by remember { mutableStateOf(RecommendSource.read(prefs)) }
     var editing by remember { mutableStateOf(false) }
@@ -58,8 +58,8 @@ internal fun Recommendations(open: Open, cell: Dp) {
     val app = LocalApp.current
     val identity by app.accounts.state.collectAsState()
     if (identity === Identity.Checking) return
-    val owner = (identity as? Identity.Signed)?.account?.forUse(Purpose.RECOMMEND)
-    val personalized = owner?.recommendations?.value == true
+    val owner = identity.forUse(Purpose.RECOMMEND)
+    val personalized = owner?.recommendations?.value == true && !app.prefs.getBoolean("private", false)
     key(identity, personalized) { RecommendationList(open, cell, owner, personalized) }
 }
 

@@ -27,18 +27,23 @@ import kotlinx.coroutines.withContext
 internal object SearchDefaultWord {
     var value by mutableStateOf("")
         private set
+    private var source by mutableStateOf<Any?>(null)
+    fun forReader(reader: PurposeReader) = if (reader.cacheKey === source) value else ""
+
     private var checkedAt: Long? = null
     private const val PERIOD = 5 * 60_000L
 
     /** Upstream checks again when Home is shown and five minutes have passed. */
-    suspend fun refresh(api: Bili, force: Boolean = false) {
+    suspend fun refresh(reader: PurposeReader, force: Boolean = false) {
+        if (reader.cacheKey !== source) clear()
+        source = reader.cacheKey
         val now = SystemClock.elapsedRealtime()
         val last = checkedAt
         if (!force && last != null && now - last < PERIOD) return
         checkedAt = now
         try {
-            val word = api.guest { searchDefaultWord() }
-            value = word
+            val word = reader.read { searchDefaultWord() }
+            if (source === reader.cacheKey) value = word
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -48,6 +53,7 @@ internal object SearchDefaultWord {
 
     fun clear() {
         value = ""
+        source = null
         checkedAt = null
     }
 }
@@ -57,8 +63,9 @@ internal object SearchDefaultWord {
 internal fun SearchDefaultWordEffect() {
     val app = LocalApp.current
     val enabled = !AppSettings.incognito.read(app.prefs) && app.prefs.getBoolean(PREF_SEARCH_DEFAULT_WORD, false)
-    LaunchedEffect(enabled) {
-        if (enabled) SearchDefaultWord.refresh(app.api) else SearchDefaultWord.clear()
+    val reader = purposeReader()
+    LaunchedEffect(enabled, reader) {
+        if (enabled) SearchDefaultWord.refresh(reader) else SearchDefaultWord.clear()
     }
 }
 
@@ -171,16 +178,19 @@ internal suspend fun filteredRecommend(app: PiliApp, page: Int, source: Recommen
 // ---- 设置页 ----
 
 @Composable
-internal fun FeedSettingsPage(open: Open, back: () -> Unit) {
+internal fun FeedSettingsPage(open: Open, back: () -> Unit, focus: String? = null) {
     val app = LocalApp.current
     val prefs = app.prefs
-    val local = app.feedbackPrefs(signedIn()?.forUse(Purpose.RECOMMEND))
+    val local = app.feedbackPrefs(LocalApp.current.accounts.state.collectAsState().value.forUse(Purpose.RECOMMEND))
     var revision by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         Heading("推荐与动态过滤", back)
         ContentWidth(Modifier.weight(1f)) {
             key(revision) {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                val ups = RcmdRules.blockedUps(local)
+                val initial = focus?.let { feedSettingIndex(it, ups.size) } ?: 0
+                val state = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = initial)
+                LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(bottom = 24.dp)) {
                     item { Section("搜索") }
                     item {
                         PrefSwitch("搜索默认词", "是否展示搜索框默认词", PREF_SEARCH_DEFAULT_WORD, false) {
@@ -198,7 +208,6 @@ internal fun FeedSettingsPage(open: Open, back: () -> Unit) {
                         PrefSwitch("已关注UP豁免推荐过滤", "推荐中已关注用户发布的内容不会被过滤",
                             PREF_RCMD_EXEMPT_FOLLOWED, true)
                     }
-                    val ups = RcmdRules.blockedUps(local)
                     item {
                         ListItem({ Text("屏蔽的UP主") }, supportingContent = {
                             Text(if (ups.isEmpty()) "在推荐视频的“更多操作”里选择“屏蔽”添加" else "共 ${ups.size} 位，用于推荐、热门和分区投稿榜")

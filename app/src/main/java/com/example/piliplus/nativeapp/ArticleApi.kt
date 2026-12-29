@@ -12,14 +12,16 @@ import java.io.IOException
  * to find text, headings, quotes, dividers and images, and everything else degrades to text.
  */
 internal sealed interface Block {
-    data class Heading(val text: String) : Block
-    data class Paragraph(val text: String) : Block
-    data class Quote(val text: String) : Block
+    data class Heading(val text: String, val format: ArticleFormat = ArticleFormat()) : Block
+    data class Paragraph(val text: String, val format: ArticleFormat = ArticleFormat()) : Block
+    data class Quote(val text: String, val format: ArticleFormat = ArticleFormat()) : Block
     data class Code(val text: String) : Block
     /** [width] and [height] are the source pixels when the service gives them, otherwise 0. */
     data class Image(val url: String, val width: Int = 0, val height: Int = 0, val caption: String = "") : Block
     /** A linked card. [target] is a native route, a bilibili.com https address, or empty. */
     data class Card(val title: String, val image: String, val target: String) : Block
+    data class Product(val card: DynamicAttachment) : Block
+    data class Poll(val id: Long, val title: String, val info: String) : Block
     data object Divider : Block
 }
 
@@ -181,57 +183,70 @@ internal fun articleImage(raw: String): String? {
     return url.takeIf { imageHosts.any { host == it || host.endsWith(".$it") } }
 }
 
-/** A native route for a jump address, or the address itself when it is on bilibili.com, else "". */
-private fun target(jump: String): String {
-    val url = jump.trim().https()
-    if (url.isEmpty()) return ""
-    articleRoute(url)?.let { return it }
-    contentRoute(url)?.let { return it }
-    val host = runCatching { java.net.URI(url).host }.getOrNull()?.lowercase() ?: return ""
-    return if (host.endsWith(".bilibili.com")) url else ""
-}
-
 // ---- opus paragraphs (lib/models/dynamics/article_content_model.dart) ----
 
-private fun nodesText(nodes: List<JSONObject>) = nodes.joinToString("") { node ->
-    val rich = node.obj("rich")
-    when (node.str("type")) {
-        "TEXT_NODE_TYPE_WORD" -> node.obj("word").str("words")
-        "TEXT_NODE_TYPE_RICH" -> rich.str("text").ifEmpty { rich.str("orig_text") }
-        "TEXT_NODE_TYPE_FORMULA" -> node.obj("formula").str("latex_content")
-        else -> node.obj("word").str("words").ifEmpty { rich.str("text") }
-    }
-}.trim('\n')
+private fun JSONObject.childNodes() = list("children").flatMap { it.obj("text").list("nodes") }
 
 internal fun opusBlocks(paragraphs: List<JSONObject>): List<Block> = paragraphs.flatMap { item ->
-    val text = nodesText(item.obj("text").list("nodes"))
-    when (item.optInt("para_type")) {
-        1 -> listOfNotNull(text.takeIf(String::isNotBlank)?.let(Block::Paragraph))
-        4 -> listOfNotNull(text.takeIf(String::isNotBlank)?.let(Block::Quote))
+    val kind = item.optInt("para_type")
+    val nodes = item.obj("text").list("nodes")
+    val align = item.optInt("align")
+    when (kind) {
+        1, 4 -> listOfNotNull(articleText(nodes.ifEmpty { item.obj("blockquote").childNodes() }, kind, align))
         2 -> item.obj("pic").list("pics").ifEmpty { listOf(item.obj("pic")) }.mapNotNull { pic ->
-            articleImage(pic.str("url"))?.let { Block.Image(it, pic.optInt("width"), pic.optInt("height")) }
+            articleImage(pic.str("url"))?.let { Block.Image(it, pic.optInt("width"), pic.optInt("height"), pic.str("caption")) }
         }
         3 -> listOf(Block.Divider)
-        5 -> item.obj("list").list("items").mapNotNull { entry ->
-            val line = nodesText(entry.list("nodes")).takeIf(String::isNotBlank) ?: return@mapNotNull null
-            val indent = "  ".repeat((entry.optInt("level", 1) - 1).coerceIn(0, 4))
-            Block.Paragraph("$indent• $line")
+        5 -> item.obj("list").let { list ->
+            list.list("children").ifEmpty { list.list("items") }.mapNotNull { entry ->
+                val indent = "  ".repeat((entry.optInt("level", 1) - 1).coerceIn(0, 4))
+                articleText(entry.childNodes().ifEmpty { entry.list("nodes") }, kind, align, "$indent• ")
+            }
         }
-        6 -> listOfNotNull(linkCard(item.obj("link_card").obj("card")))
+        6 -> linkCards(item.obj("link_card").obj("card"))
         7 -> listOfNotNull(item.obj("code").str("content").takeIf(String::isNotBlank)?.let(Block::Code))
-        8 -> listOfNotNull(nodesText(item.obj("heading").list("nodes")).ifBlank { text }
-            .takeIf(String::isNotBlank)?.let(Block::Heading))
-        else -> listOfNotNull((text.ifBlank { nodesText(item.obj("heading").list("nodes")) })
-            .takeIf(String::isNotBlank)?.let(Block::Paragraph))
+        8 -> listOfNotNull(articleText(item.obj("heading").list("nodes").ifEmpty { nodes }, kind, align))
+        else -> listOfNotNull(articleText(nodes.ifEmpty { item.obj("heading").list("nodes") }, kind, align))
     }
 }
 
-private fun linkCard(card: JSONObject): Block? {
-    val body = listOf("ugc", "opus", "common", "live", "music").map(card::obj).firstOrNull { it.length() > 0 }
-    if (body == null) return card.obj("item_null").str("text").takeIf(String::isNotBlank)?.let(Block::Paragraph)
-    val title = body.str("title").ifBlank { body.str("head_text") }.decodeEntities().trim()
-    if (title.isBlank()) return null
-    return Block.Card(title, articleImage(body.str("cover")).orEmpty(), target(body.str("jump_url")))
+private fun linkCards(card: JSONObject): List<Block> {
+    val type = card.str("type").removePrefix("LINK_CARD_TYPE_").lowercase()
+    if (type == "goods") return dynamicAttachments(JSONObject().put("goods", card.obj("goods"))).map(Block::Product)
+    if (type == "vote" || type == "eva3_vote") {
+        val vote = if (type == "vote") card.obj("vote") else card.obj("eva3_vote").obj("info")
+        val id = vote.socialId("vote_id").takeIf { it > 0 } ?: card.socialId("oid")
+        val desc = vote.str("desc").ifBlank { vote.str("title") }
+        if (id <= 0) return listOfNotNull(desc.takeIf(String::isNotBlank)?.let { Block.Paragraph(it) })
+        return listOf(Block.Poll(id, desc, vote.str("join_num").let { if (it.isBlank()) "" else it + "人参与" }))
+    }
+    if (type == "eva3_comment") {
+        val comment = card.obj(type)
+        val info = comment.obj("info")
+        val title = info.str("link_show_text").ifBlank { info.obj("source").str("desc") }
+        return listOf(Block.Card(title.ifBlank { "查看评论" }, "", cardRoute(comment.str("resource_url"))))
+    }
+    if (type == "eva3_toy") {
+        val info = card.obj(type).obj("info")
+        return listOf(Block.Card(info.str("title").ifBlank { "查看详情" },
+            articleImage(info.str("poster")).orEmpty(), cardRoute(info.str("jump_uri"))))
+    }
+    if (type == "eva3_user") {
+        val user = card.obj(type).obj("info").obj("user")
+        val mid = user.socialId("mid")
+        if (mid > 0) return listOf(Block.Card(user.str("name").ifBlank { mid.toString() },
+            articleImage(user.str("face")).orEmpty(), "user:$mid"))
+    }
+    val body = when (type) {
+        "eva3_opus", "eva3_video" -> card.obj(type).obj("info")
+        else -> listOf("ugc", "opus", "common", "live", "music").map(card::obj).firstOrNull { it.length() > 0 }
+    }
+    if (body == null) return listOfNotNull(card.obj("item_null").str("text")
+        .takeIf(String::isNotBlank)?.let { Block.Paragraph(it) })
+    val title = body.str("title").ifBlank { body.str("head_text") }.ifBlank { body.str("content") }.decodeEntities().trim()
+    if (title.isBlank()) return emptyList()
+    val cover = body.str("cover").ifBlank { body.list("pics").firstOrNull()?.str("src").orEmpty() }
+    return listOf(Block.Card(title, articleImage(cover).orEmpty(), cardRoute(body.str("jump_url"))))
 }
 
 // ---- ops (lib/models_new/article/article_view/ops.dart, type 3 articles) ----

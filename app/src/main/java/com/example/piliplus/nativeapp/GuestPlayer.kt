@@ -46,6 +46,11 @@ private fun PiliApp.guestSource(url: String, format: String) = run {
 }
 
 internal class LiveControls {
+    var aspect by mutableFloatStateOf(0f)
+    var volume by mutableFloatStateOf(1f)
+    var audioOnly by mutableStateOf(false)
+    var visible by mutableStateOf(true)
+    var locked by mutableStateOf(false)
     var muted by mutableStateOf(false)
     var crop by mutableStateOf(false)
     var full by mutableStateOf(false)
@@ -62,20 +67,35 @@ internal fun retryLiveMedia(http: Int?, error: PlaybackException): Boolean {
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlaying: (Boolean) -> Unit,
                          retry: () -> Unit, startMs: Long = 0, controls: LiveControls? = null,
-                         onNetworkFailure: () -> Unit = {}, onBlocked: () -> Unit = {}) {
+                         surface: Modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                         onStable: () -> Unit = {}, more: @Composable () -> Unit = {},
+                         onDecodeFailure: () -> Unit = {}, onNetworkFailure: () -> Unit = {}, onBlocked: () -> Unit = {}) {
     val app = LocalApp.current
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val live = format != "mp4"
     var state by remember { mutableIntStateOf(Player.STATE_BUFFERING) }
     var failure by remember { mutableStateOf<String?>(null) }
-    val player = remember { app.createPlayer() }
+    val player = remember { if (live) app.livePlayer() else app.createPlayer() }
     val view = remember { PlayerView(context).apply { useController = !live; this.player = player } }
     val networkFailure by rememberUpdatedState(onNetworkFailure)
+    val decodeFailure by rememberUpdatedState(onDecodeFailure)
+    val stable by rememberUpdatedState(onStable)
+    LaunchedEffect(state, playing, failure) {
+        if (state == Player.STATE_READY && playing && failure == null) {
+            kotlinx.coroutines.delay(30_000)
+            if (player.isPlaying) stable()
+        }
+    }
     // Read snapshot state during composition. Reads confined to SideEffect do not
     // invalidate this scope when only the button label recomposes.
     if (controls != null) {
-        val volume = if (controls.muted) 0f else 1f
+        val volume = if (controls.muted) 0f else controls.volume
+        val audio = controls.audioOnly
+        LaunchedEffect(player, audio) {
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audio).build()
+        }
         val resize = if (controls.crop) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
         SideEffect {
             if (player.volume != volume) player.volume = volume
@@ -84,6 +104,11 @@ internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlayi
     }
     DisposableEffect(player, lifecycle) {
         val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                val aspect = videoSize.displayAspect()
+                if (aspect > 0f) controls?.aspect = aspect
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { view.keepScreenOn = isPlaying }
             override fun onPlaybackStateChanged(playbackState: Int) { state = playbackState }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 setPlaying(playWhenReady)
@@ -93,6 +118,11 @@ internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlayi
                     .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
                 if (code == 403 || code == 401 || code == 451 || code == 412 || code == 429) onBlocked()
                 else if (live && retryLiveMedia(code, error)) networkFailure()
+                else if (live && code == null && error.errorCode in setOf(
+                        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+                    )) decodeFailure()
                 failure = if (code != null) "媒体服务返回 HTTP $code" else "播放失败，请检查网络或刷新"
             }
         }
@@ -123,8 +153,23 @@ internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlayi
             player.release()
         }
     }
-    AndroidView({ view }, Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black))
+    fun toggle() {
+        if (player.playWhenReady) player.pause() else {
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            if (live && player.isCurrentMediaItemLive) player.seekToDefaultPosition()
+            player.play()
+        }
+    }
+    val lockable = controls?.full == true && app.prefs.getBoolean("showFsLockBtn", true)
+    val locked = lockable && controls?.locked == true
+    Box(surface.background(Color.Black)) {
+        AndroidView({ view }, Modifier.matchParentSize())
+        if (controls != null && failure == null && state != Player.STATE_ENDED && !locked)
+            LiveGestures(controls)
+    }
     when {
+        failure == null && controls?.visible == false && state != Player.STATE_ENDED -> Unit
+        failure == null && locked -> TextButton({ controls?.locked = false }) { Text("解锁") }
         failure != null -> Failure(failure!!, retry)
         state == Player.STATE_ENDED && live -> Failure("直播流已结束，请刷新房间", retry)
         state == Player.STATE_ENDED -> TextButton({ player.seekToDefaultPosition(); player.play() }) { Text("重新播放") }
@@ -136,17 +181,14 @@ internal fun GuestPlayer(url: String, format: String, playing: Boolean, setPlayi
                 else -> "播放中"
             }, Modifier.align(androidx.compose.ui.Alignment.CenterVertically))
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.End) {
-                TextButton({
-                    if (playing) player.pause() else {
-                        if (player.playbackState == Player.STATE_IDLE) player.prepare()
-                        if (live && player.isCurrentMediaItemLive) player.seekToDefaultPosition()
-                        player.play()
-                    }
-                }) { Text(if (playing) "暂停" else "播放") }
+                TextButton(::toggle) { Text(if (playing) "暂停" else "播放") }
                 if (controls != null) {
                     TextButton({ controls.muted = !controls.muted }) { Text(if (controls.muted) "取消静音" else "静音") }
                     TextButton({ controls.crop = !controls.crop }) { Text(if (controls.crop) "适应" else "铺满") }
-                    TextButton({ controls.full = !controls.full }) { Text(if (controls.full) "退出全屏" else "全屏") }
+                    TextButton({ controls.locked = false; controls.full = !controls.full }) { Text(if (controls.full) "退出全屏" else "全屏") }
+                    if (lockable) TextButton({ controls.locked = true }) { Text("锁定") }
+                    if (controls.full) more()
+                    TextButton({ controls.audioOnly = !controls.audioOnly }) { Text(if (controls.audioOnly) "恢复画面" else "只听声音") }
                     if (player.isCurrentMediaItemLive) TextButton({ player.seekToDefaultPosition() }) { Text("回到直播") }
                 }
             }

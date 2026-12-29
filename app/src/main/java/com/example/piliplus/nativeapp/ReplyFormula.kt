@@ -71,22 +71,31 @@ internal fun replyFormula(input: String): ReplyFormula {
     return ReplyFormula(out.toString(), spans, warnings.distinct())
 }
 
+/** Article formulas carry a bare TeX expression. Keep the original if parsing fails. */
+internal fun articleFormula(latex: String): String = try {
+    if (latex.length > REPLY_LIMIT) latex else MathReader(latex).read().ifBlank { latex }
+} catch (_: IllegalArgumentException) {
+    latex
+}
+
 private class MathReader(private val source: String) {
     private var pos = 0
     private var depth = 0
     private val symbols = ReplyMathSymbols
 
-    fun read(stop: String? = null): String = buildString {
+    fun read(stop: String? = null, cell: Boolean = false): String = buildString {
         require(++depth <= 32) { "嵌套过深" }
         while (pos < source.length && (stop == null || !source.startsWith(stop, pos))) {
             val c = source[pos]
+            if (cell && (c == '&' || source.startsWith("\\\\", pos))) break
             if (c == '^' || c == '_') {
                 pos++
+                spaces()
                 append(script(c, atom()))
             } else append(atom())
             require(length <= REPLY_LIMIT) { "公式过长" }
         }
-        if (stop != null) {
+        if (stop != null && !cell) {
             require(pos < source.length) { "缺少 $stop" }
             pos += stop.length
         }
@@ -104,8 +113,12 @@ private class MathReader(private val source: String) {
         }
     }
 
+    private fun spaces() {
+        while (source.getOrNull(pos)?.isWhitespace() == true) pos++
+    }
+
     private fun group(): String {
-        while (source.getOrNull(pos) == ' ') pos++
+        spaces()
         require(source.getOrNull(pos) == '{') { "缺少 {" }
         return atom()
     }
@@ -128,6 +141,7 @@ private class MathReader(private val source: String) {
             "text", "mathrm", "rm", "operatorname", "emph", "mathnormal" -> group()
             "frac", "dfrac", "tfrac" -> wrap(group()) + "/" + wrap(group())
             "sqrt" -> {
+                spaces()
                 val degree = if (source.getOrNull(pos) == '[') {
                     pos++
                     script('^', read("]"))
@@ -146,9 +160,13 @@ private class MathReader(private val source: String) {
             "color" -> { group(); group() }
             "begin" -> {
                 val env = group()
-                val body = read("\\end{$env}")
-                if (env in setOf("matrix", "pmatrix", "bmatrix", "vmatrix", "Vmatrix", "smallmatrix"))
-                    matrix(body) else body
+                val stop = "\\end{$env}"
+                when (env) {
+                    "matrix", "pmatrix", "bmatrix", "vmatrix", "Vmatrix", "smallmatrix",
+                    "cases", "aligned", "align", "align*", "gathered" -> table(env, stop)
+                    "array" -> { group(); table(env, stop) }
+                    else -> read(stop)
+                }
             }
             else -> throw IllegalArgumentException("\\$name")
         }
@@ -181,21 +199,66 @@ private class MathReader(private val source: String) {
         })
     }
 
-    private fun matrix(body: String): String {
-        val rows = body.lines().filter { it.isNotBlank() }.map { it.split('&').map(String::trim) }
+    // Consume separators at this environment's depth. Escaped ampersands, groups and
+    // nested matrices are part of a single cell, not new columns or rows.
+    private fun table(env: String, stop: String): String {
+        val rows = mutableListOf<List<String>>()
+        var row = mutableListOf<String>()
+        var size = 0
+        while (true) {
+            val value = read(stop, cell = true).trim()
+            size += value.length + 1
+            require(size <= REPLY_LIMIT) { "矩阵过大" }
+            row += value
+            if (source.getOrNull(pos) == '&') {
+                pos++
+                continue
+            }
+            if (row.any(String::isNotBlank)) rows += row
+            if (source.startsWith(stop, pos)) {
+                pos += stop.length
+                break
+            }
+            require(source.startsWith("\\\\", pos)) { "缺少 $stop" }
+            pos += 2
+            row = mutableListOf()
+        }
         require(rows.isNotEmpty()) { "空矩阵" }
-        if (rows.size == 1) return "[ " + rows.first().joinToString(" ") + " ]"
-        val widths = (0 until rows.maxOf { it.size }).map { i -> 4 + rows.maxOf { it.getOrNull(i).orEmpty().length } }
-        val width = widths.sum() + widths.size - 1
-        require((width + 3) * (rows.size + 2) <= REPLY_LIMIT + 1) { "矩阵过大" }
+        if (env in setOf("aligned", "align", "align*", "gathered", "cases"))
+            return rows.mapIndexed { index, cells ->
+                val brace = when {
+                    env != "cases" -> ""
+                    rows.size == 1 -> "{ "
+                    index == 0 -> "⎧ "
+                    index == rows.lastIndex -> "⎩ "
+                    else -> "⎨ "
+                }
+                brace + cells.joinToString(if (env == "cases") "\u2007\u2007" else "")
+            }.joinToString("\n")
+        if (rows.size == 1 && rows.first().none { '\n' in it }) return "[ " + rows.first().joinToString(" ") + " ]"
+        val lines = rows.map { it.map(String::lines) }
+        val heights = lines.map { rowLines -> rowLines.maxOf { it.size } }
+        val columns = rows.maxOf { it.size }
+        require((columns * 6L + 2) * (heights.sum() + 2) <= REPLY_LIMIT + 1L) { "矩阵过大" }
+        val widths = IntArray(columns) { 4 }
+        lines.forEach { cells -> cells.forEachIndexed { index, cell ->
+            widths[index] = maxOf(widths[index], 4 + cell.maxOf { it.codePointCount(0, it.length) })
+        } }
+        val width = widths.sum() + columns - 1
+        require((width + 3L) * (heights.sum() + 2) <= REPLY_LIMIT + 1L) { "矩阵过大" }
         val pad = "\u2007"
         return buildString {
             append("┌" + pad.repeat(width) + "┐")
-            for (row in rows) append(widths.indices.joinToString(pad, "\n│", "│") { i ->
-                val cell = row.getOrNull(i).orEmpty()
-                val n = widths[i] - cell.length
-                pad.repeat(n / 2) + cell + pad.repeat(n - n / 2)
-            })
+            lines.forEachIndexed { r, cells ->
+                repeat(heights[r]) { line ->
+                    append(widths.indices.joinToString(pad, "\n│", "│") { i ->
+                        val cell = cells.getOrNull(i).orEmpty()
+                        val value = cell.getOrNull(line - (heights[r] - cell.size) / 2).orEmpty()
+                        val n = widths[i] - value.codePointCount(0, value.length)
+                        pad.repeat(n / 2) + value + pad.repeat(n - n / 2)
+                    })
+                }
+            }
             append("\n└" + pad.repeat(width) + "┘")
         }
     }

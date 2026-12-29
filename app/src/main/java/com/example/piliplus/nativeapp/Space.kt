@@ -281,6 +281,7 @@ private fun SpaceVideos(mid: String, open: Open) {
  */
 @Composable
 private fun SpaceDynamicsTab(mid: String, card: SpaceCard?, open: Open) {
+    val reader = purposeReader()
     val app = LocalApp.current
     val active = signedIn()
     val uid = mid.toLongOrNull() ?: return
@@ -311,8 +312,8 @@ private fun SpaceDynamicsTab(mid: String, card: SpaceCard?, open: Open) {
         val query = term
         if (query.isNotEmpty()) {
             BackHandler { input = ""; term = "" }
-            SpacePaged(listOf("dynSearch", mid, query), open, rows = true, empty = "没有找到相关动态") { page, offset ->
-                app.api.guest { spaceSearchDynamics(mid, query, page, offset) }
+            SpacePaged(listOf("dynSearch", reader, mid, query), open, rows = true, empty = "没有找到相关动态") { page, offset ->
+                reader.read { spaceSearchDynamics(mid, query, page, offset) }
             }
         } else {
             val pinMenu: (@Composable (DynamicPost, () -> Unit) -> Unit)? = active?.takeIf { it.profile.mid == uid }?.let { owner ->
@@ -511,7 +512,7 @@ private fun SpaceArcsTab(mid: String, open: Open, coins: Boolean) {
 /** In-page 空间搜索: the user's videos or dynamics by keyword (upstream member_search). */
 @Composable
 private fun SpaceSearch(mid: String, card: SpaceCard?, open: Open, close: () -> Unit) {
-    val api = LocalApp.current.api
+    val reader = purposeReader()
     val keyboard = LocalSoftwareKeyboardController.current
     val cell = feedCell(rememberWindowLayout())
     var input by rememberSaveable { mutableStateOf("") }
@@ -543,10 +544,10 @@ private fun SpaceSearch(mid: String, card: SpaceCard?, open: Open, close: () -> 
         val query = term
         if (query.isEmpty()) Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
             Text("输入关键词搜索 TA 的视频或动态", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else if (kind == 0) SpacePaged(listOf("search", mid, query, 0), open, cell = cell, empty = "没有找到相关视频") { page, _ ->
-            api.guest { spaceSearchVideos(mid, query, page) }
-        } else SpacePaged(listOf("search", mid, query, 1), open, rows = true, empty = "没有找到相关动态") { page, offset ->
-            api.guest { spaceSearchDynamics(mid, query, page, offset) }
+        } else if (kind == 0) SpacePaged(listOf("search", reader, mid, query, 0), open, cell = cell, empty = "没有找到相关视频") { page, _ ->
+            reader.read { spaceSearchVideos(mid, query, page) }
+        } else SpacePaged(listOf("search", reader, mid, query, 1), open, rows = true, empty = "没有找到相关动态") { page, offset ->
+            reader.read { spaceSearchDynamics(mid, query, page, offset) }
         }
     }
 }

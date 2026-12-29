@@ -14,7 +14,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -28,7 +27,7 @@ internal class LiveAreaState {
 
 @Composable
 internal fun LiveHome(open: Open, state: LiveAreaState) {
-    val api = LocalApp.current.api
+    val reader = purposeReader()
     var section by rememberSaveable { mutableIntStateOf(0) }
     var parent by rememberSaveable { mutableLongStateOf(0) }
     var child by rememberSaveable { mutableLongStateOf(0) }
@@ -45,13 +44,13 @@ internal fun LiveHome(open: Open, state: LiveAreaState) {
         return
     }
     if (current == 0) {
-        Feed("live", open) { page -> api.guest { feed("直播", page, 0) } }
+        Feed("live" to reader, open) { page -> reader.read { feed("直播", page, 0) } }
         return
     }
     var refresh by remember { mutableIntStateOf(0) }
     val groups = state.groups
     if (groups == null) {
-        Load(refresh, { api.guest { areas() } }) { result ->
+        Load(refresh to reader, { reader.read { areas() } }) { result ->
             if (result.isEmpty()) Failure("暂无直播分区") { refresh++ }
             else SideEffect { state.groups = result }
         }
@@ -71,9 +70,9 @@ internal fun LiveHome(open: Open, state: LiveAreaState) {
     }
     // Retain just the active area. Changing either ID detaches the previous request and grid.
     val id = area.id to sub
-    val feed = remember(id) { state.feed?.takeIf { it.id == id } ?: FeedState(id) }
+    val feed = remember(id, state) { state.feed?.takeIf { it.id == id } ?: FeedState(id) }
     SideEffect { state.feed = feed }
-    Feed(id, open, retained = feed) { page -> api.guest { areaRooms(area.id, sub, page) } }
+    Feed(id, open, retained = feed) { page -> reader.read { areaRooms(area.id, sub, page) } }
 }
 
 private fun statusText(status: Int) = when (status) {
@@ -85,9 +84,13 @@ private fun statusText(status: Int) = when (status) {
 @Composable
 internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
     val app = LocalApp.current
+    val viewer = purposeReader(Purpose.HISTORY)
     val wide = rememberWindowLayout().twoPane
     var revision by remember { mutableIntStateOf(0) }
-    var quality by rememberSaveable { mutableIntStateOf(0) }
+    var quality by rememberSaveable(id) { mutableIntStateOf(app.liveDefaultQn()) }
+    var manualQuality by rememberSaveable(id) { mutableStateOf(false) }
+    var preferred by rememberSaveable(id) { mutableStateOf(LivePrefs.stream.read(app.prefs)) }
+    val cdn = remember(id) { LivePrefs.cdn.read(app.prefs) }
     var playing by rememberSaveable { mutableStateOf(app.prefs.getBoolean("auto", true)) }
     var messages by rememberSaveable { mutableStateOf(app.prefs.getBoolean("dm", true)) }
     // Room whose recent danmaku the side pane shows; set only while a line is playing.
@@ -99,7 +102,10 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
     val solo = full || focus
     val scroll = rememberScrollState()
     val window = LocalActivity.current?.window
-    LaunchedEffect(chat) { if (chat == null) { focus = false; controls.full = false } }
+    LaunchedEffect(full) {
+        if (!full) controls.locked = false
+        controls.visible = true
+    }
     LaunchedEffect(solo) { if (solo) scroll.scrollTo(0) }
     DisposableEffect(window, full) {
         val bars = if (full && window != null) WindowCompat.getInsetsController(window, window.decorView) else null
@@ -120,35 +126,44 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
     Column {
         if (!full) Heading("直播间", { if (focus) focus = false else back() }) {
             if (chat != null) TextButton({ focus = !focus }) { Text(if (focus) "退出纯享" else "纯享") }
-            TextButton({ revision++ }) { Text("刷新房间") }
+            TextButton({ focus = false; revision++ }) { Text("刷新房间") }
         }
         // Both layouts share one tree (only modifiers and trailing branches differ), so
         // rotating between them keeps the loaded room, the player and the chosen line.
         BoxWithConstraints(Modifier.weight(1f)) {
-            // Wide: cap the 16:9 player so it and its status row fit the pane height.
-            val playerWidth = if (((wide && !solo) || full) && constraints.hasBoundedHeight)
-                ((maxHeight - 64.dp) * (16f / 9f)).coerceAtLeast(160.dp) else Dp.Unspecified
+            val viewportHeight = maxHeight
+            val available = (viewportHeight - 64.dp).coerceAtLeast(96.dp)
+            val portraitWindow = maxHeight > maxWidth
             Row(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(if (wide) .65f else 1f).verticalScroll(scroll)
                     .padding(horizontal = if (full) 0.dp else 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Load(revision, { app.api.guest { room(id) } }) { room ->
+                    Load(revision to viewer, { viewer.read { room(id) } }) { room ->
                         val updated = room.copy(title = feed.title.ifBlank { room.title }, watched = feed.watched.ifBlank { room.watched })
                         if (!wide && !solo) RoomInfo(updated)
                         if (room.status != null && room.status != 1) Text(statusText(room.status))
-                        else Load(quality, { app.api.guest { livePlay(room.id, quality) } }) player@{ play ->
+                        else Load(quality, { viewer.play(room.id, quality) }) player@{ play ->
                             if (play.status != 1) Text(statusText(play.status))
                             else {
+                                var line by remember { mutableIntStateOf(play.choose(preferred, cdn, quality)) }
+                                val source = play.lines[line]
+                                var firstLine by remember { mutableIntStateOf(line) }
+                                val alternatives = remember(play, firstLine) { play.alternatives(firstLine) }
                                 var blocked by remember { mutableStateOf(false) }
                                 var stopped by remember { mutableStateOf(false) }
                                 if (feed.ended) SideEffect { stopped = true }
-                                val ended = if (blocked) null else if (stopped || feed.ended) "未开播或已下播" else watchStatus(room, play.quality)
+                                val ended = if (blocked) null else if (stopped || feed.ended) "未开播或已下播" else watchStatus(room, source.quality)
                                 if (ended != null) {
+                                    LaunchedEffect(Unit) { controls.full = false; focus = false }
                                     Failure(ended) { revision++ }
                                     return@player
                                 }
-                                var line by remember { mutableIntStateOf(0) }
+                                if (!blocked && !manualQuality) ObserveLiveNetwork(app) { qn ->
+                                    if (!blocked && !feed.ended && !manualQuality) quality = qn
+                                }
                                 var attempts by remember { mutableIntStateOf(0) }
                                 var recover by remember { mutableStateOf(false) }
+                                var decodeFallback by remember { mutableIntStateOf(-1) }
+                                val rejectedCodecs = remember(play) { mutableSetOf<String>() }
                                 var generation by remember { mutableIntStateOf(0) }
                                 val lifecycle = LocalLifecycleOwner.current.lifecycle
                                 if (recover) {
@@ -157,59 +172,102 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                                             delay(1000L shl attempts)
                                             if (recover && !blocked) {
                                                 attempts++
-                                                line = (line + 1) % play.lines.size
+                                                line = if (decodeFallback >= 0) decodeFallback else {
+                                                    val position = alternatives.indexOf(line)
+                                                    (1..alternatives.size).map { alternatives[(position + it) % alternatives.size] }
+                                                        .firstOrNull { play.lines[it].codec !in rejectedCodecs } ?: line
+                                                }
+                                                decodeFallback = -1
                                                 generation++
                                                 recover = false
                                             }
                                         }
                                     }
                                 }
-                                val source = play.lines[line]
+                                val vertical = if (controls.aspect == 0f) play.portrait else controls.aspect < 1f
+                                val stacked = vertical && portraitWindow && !wide && !solo
+                                val surface = when {
+                                    full -> Modifier.fillMaxWidth().height(if (!controls.visible) viewportHeight else available)
+                                    stacked -> Modifier.fillMaxWidth().height((available - 96.dp).coerceAtLeast(96.dp))
+                                    vertical -> Modifier.fillMaxWidth().height(available * .85f)
+                                    else -> Modifier.fillMaxWidth().heightIn(max = available).aspectRatio(16f / 9f)
+                                }
+                                var menu by remember { mutableStateOf(false) }
+                                val pickLine: (Int) -> Unit = {
+                                    if (it != line || attempts > 0 || recover) generation++
+                                    recover = false
+                                    attempts = 0
+                                    rejectedCodecs.clear()
+                                    decodeFallback = -1
+                                    firstLine = it
+                                    line = it
+                                    preferred = play.lines[it].variant
+                                    app.prefs.edit().putString(LivePrefs.stream.key, preferred).apply()
+                                }
+                                val pickQuality: (Int) -> Unit = {
+                                    preferred = source.variant
+                                    manualQuality = true
+                                    quality = it
+                                }
                                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                                    Column(Modifier.widthIn(max = playerWidth).fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         key(source, generation) {
                                             GuestPlayer(source.url, source.format, playing, { playing = it }, { revision++ },
-                                                controls = controls, onNetworkFailure = {
-                                                    recover = attempts < minOf(3, maxOf(1, play.lines.size - 1))
+                                                controls = controls, surface = surface, onStable = { attempts = 0 },
+                                                more = { TextButton({ menu = true }) { Text("画质与线路") } },
+                                                onDecodeFailure = {
+                                                    rejectedCodecs.add(source.codec)
+                                                    decodeFallback = alternatives.firstOrNull {
+                                                        play.lines[it].codec !in rejectedCodecs
+                                                    } ?: -1
+                                                    recover = decodeFallback >= 0 && attempts < 3
+                                                },
+                                                onNetworkFailure = {
+                                                    recover = attempts < minOf(3, maxOf(1, alternatives.size - 1))
                                                 }) {
                                                 recover = false
                                                 blocked = true
                                             }
                                         }
                                     }
-                                    if (messages && !blocked && !focus) Box(
-                                        Modifier.widthIn(max = playerWidth).fillMaxWidth().aspectRatio(16f / 9f)
-                                    ) {
-                                        LiveOverlay(feed)
-                                        if (full && feed.showSuper) feed.recentSuper?.let { item ->
-                                            Surface(Modifier.align(Alignment.BottomStart).padding(8.dp),
-                                                color = MaterialTheme.colorScheme.primaryContainer,
-                                                shape = MaterialTheme.shapes.medium) {
-                                                Text("${item.author} ¥${item.price} · ${item.message}", Modifier.padding(8.dp), maxLines = 2)
+                                    if (messages && !blocked && !focus && !(full && controls.locked)) Box(surface) {
+                                        if (stacked && feed.showOverlay) {
+                                            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(.9f)
+                                                .heightIn(max = available * .32f).verticalScroll(rememberScrollState())) {
+                                                feed.messages.takeLast(6).asReversed().forEach { msg ->
+                                                    Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = .75f),
+                                                        shape = MaterialTheme.shapes.small) {
+                                                        RichLiveMessage(msg, AppSettings.liveMedal.read(app.prefs)) { feed.selected = msg }
+                                                    }
+                                                }
                                             }
+                                        } else CompositionLocalProvider(LocalDmFull provides full) { LiveOverlay(feed) }
+                                        if (full && feed.showSuper) feed.recentSuper?.let { item ->
+                                            LiveSuperOverlay(item, Modifier.align(Alignment.BottomStart), open)
                                         }
                                     }
                                 }
-                                if (blocked) return@player
+                                if (blocked) {
+                                    LaunchedEffect(Unit) { controls.full = false; focus = false }
+                                    return@player
+                                }
                                 DisposableEffect(room.id) {
                                     chat = room.id
                                     onDispose { chat = null }
                                 }
-                                if (recover) Text("网络中断，正在重连线路（第 ${attempts + 1} 次）")
+                                if (recover) Text(if (decodeFallback >= 0) "当前编码不受支持，正在切换编码"
+                                    else "网络中断，正在重连线路（第 ${attempts + 1} 次）")
+                                if (menu && full) AlertDialog({ menu = false }, title = { Text("直播播放设置") }, text = {
+                                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                                        LiveSourcePicker(play, line, quality, pickQuality, pickLine)
+                                        DanmakuSwitch(messages) { messages = it }
+                                        LiveElapsed(play.liveTime)
+                                    }
+                                }, confirmButton = { TextButton({ menu = false }) { Text("完成") } })
                                 if (solo) return@player
                                 feed.online?.let { Text("在线 $it", style = MaterialTheme.typography.bodySmall) }
-                                if (quality > 0 && quality != play.quality)
-                                    Text("所选画质不可用，当前为${play.options[play.quality]}")
-                                Choices(play.options.values.toList(), play.options.keys.indexOf(play.quality)) {
-                                    quality = play.options.keys.elementAt(it)
-                                }
-                                Choices(play.lines.mapIndexed { i, item -> "线路 ${i + 1} · ${item.format.uppercase()}" }, line) {
-                                    if (it != line || attempts > 0 || recover) generation++
-                                    recover = false
-                                    attempts = 0
-                                    line = it
-                                }
+                                LiveElapsed(play.liveTime)
+                                LiveSourcePicker(play, line, quality, pickQuality, pickLine)
                                 RoomInteractions(room, feed, open)
                                 if (!wide) {
                                     DanmakuSwitch(messages) { messages = it }
@@ -219,6 +277,7 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
                         }
                         if (solo) return@Load
                         if (wide) RoomInfo(updated)
+                        LiveLinks(room.id)
                         if (room.anchor.isNotBlank()) TextButton({ open("user:${room.uid}") }, enabled = room.uid > 0) {
                             Text("主播 · ${room.anchor}")
                         }
@@ -253,7 +312,7 @@ internal fun LiveRoom(id: Long, open: Open, back: () -> Unit) {
 
 @Composable
 private fun RoomInfo(room: Room) {
-    Text(room.title, style = MaterialTheme.typography.titleLarge)
+    Text(room.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     Text(listOf("房间 #${room.id}", room.area, room.watched).filter(String::isNotBlank)
         .joinToString(" · "), style = MaterialTheme.typography.bodySmall)
 }
@@ -268,7 +327,7 @@ private fun DanmakuSwitch(on: Boolean, set: (Boolean) -> Unit) {
 @Composable
 private fun watchStatus(room: Room, qn: Int): String? {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val api = LocalApp.current.api
+    val viewer = purposeReader(Purpose.HISTORY)
     var stopped by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(lifecycle, room.id, qn) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -276,9 +335,8 @@ private fun watchStatus(room: Room, qn: Int): String? {
             while (isActive && stopped == null) {
                 delay(if (failures == 0) 45_000 else 5000L * failures)
                 try {
-                    val status = api.guest {
-                        if (room.status != null) room(room.id).status else livePlay(room.id, qn).status
-                    }
+                    val status = if (room.status != null) viewer.read { room(room.id).status }
+                        else viewer.play(room.id, qn).status
                     failures = 0
                     if (status != 1) stopped = statusText(status ?: -1)
                 } catch (e: CancellationException) {

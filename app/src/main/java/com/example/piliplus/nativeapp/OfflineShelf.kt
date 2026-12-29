@@ -33,10 +33,18 @@ internal fun CacheDialog(detail: Detail, index: Int, open: Open, catalog: CacheC
     val available = detail.parts.map { it.cid }.toSet() - existing.keys
     val additions = selected intersect available
     var format by rememberSaveable { mutableStateOf(OfflineFormat.MP4) }
-    var audio by rememberSaveable { mutableIntStateOf(0) }
-    var subtitles by rememberSaveable { mutableStateOf(false) }
+    val owner = signedIn()?.profile?.mid ?: 0L
+    val defaults = remember(owner) {
+        app.getSharedPreferences("offline-options-$owner", android.content.Context.MODE_PRIVATE)
+    }
+    var audio by rememberSaveable {
+        mutableIntStateOf(app.prefs.getInt("preferredAudioQuality", 0).takeIf { it in audioQualities } ?: 0)
+    }
+    val hasBv = catalog == null || catalog.episodes.none { it.cid in additions && it.bvid.isEmpty() }
+    var subtitles by rememberSaveable { mutableStateOf(defaults.getBoolean("captions", false)) }
+    var chapters by rememberSaveable { mutableStateOf(defaults.getBoolean("chapters", false)) }
     var codec by rememberSaveable { mutableStateOf(VideoCodec.AVC) }
-    var dm by rememberSaveable { mutableStateOf(false) }
+    var dm by rememberSaveable { mutableStateOf(defaults.getBoolean("danmaku", false)) }
     AlertDialog(dismiss, title = { Text("离线缓存") }, text = {
         if (!detail.offlineAllowed) {
             Text("服务未明确允许离线保存此视频。可在“我的 → 离线缓存”导入已获授权的本地文件。")
@@ -53,10 +61,13 @@ internal fun CacheDialog(detail: Detail, index: Int, open: Open, catalog: CacheC
                             audio = audioQualities.keys.elementAt(it)
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(subtitles, { subtitles = !subtitles }, { Text("缓存字幕") })
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(hasBv && subtitles, { subtitles = !subtitles }, { Text("缓存字幕") }, enabled = hasBv)
+                        FilterChip(chapters, { chapters = !chapters }, { Text(if (catalog == null) "缓存章节" else "缓存片头片尾") })
                         FilterChip(dm, { dm = !dm }, { Text("缓存弹幕") })
                     }
+                    if (!hasBv) Text("服务缺少 BV 号，无法缓存字幕。")
+                    Text("记住字幕、分段和弹幕选项。缓存归当前主账号所有。", style = MaterialTheme.typography.bodySmall)
                     Row {
                         val all = additions == available
                         TextButton({ selected = if (all) emptySet() else available }, enabled = available.isNotEmpty()) {
@@ -72,7 +83,7 @@ internal fun CacheDialog(detail: Detail, index: Int, open: Open, catalog: CacheC
                         selected = if (checked) selected - part.cid else selected + part.cid
                     }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked || prior != null, null, enabled = prior == null)
-                        Text("P${i + 1} ${part.name}", Modifier.padding(start = 8.dp).weight(1f))
+                        Text("P${catalog?.episodes?.get(i)?.number ?: (i + 1)} ${part.name}", Modifier.padding(start = 8.dp).weight(1f))
                         if (prior != null) Text(if (prior.state == OfflineState.READY) "已缓存" else "已添加")
                     }
                 }
@@ -82,8 +93,13 @@ internal fun CacheDialog(detail: Detail, index: Int, open: Open, catalog: CacheC
             dismiss()
             if (queue !== app.offline) return@TextButton
             if (detail.offlineAllowed && additions.isNotEmpty()) {
-                queue.enqueue(detail, additions, levels[level], OfflineOptions(format, audio, subtitles,
-                    if (format == OfflineFormat.DASH) codec else VideoCodec.AVC, dm), catalog)
+                defaults.edit().apply {
+                    if (hasBv) putBoolean("captions", subtitles)
+                    putBoolean("chapters", chapters)
+                    putBoolean("danmaku", dm)
+                }.apply()
+                queue.enqueue(detail, additions, levels[level], OfflineOptions(format, audio, hasBv && subtitles,
+                    if (format == OfflineFormat.DASH) codec else VideoCodec.AVC, dm, chapters), catalog)
                 open("downloads")
             } else open("shelf:LOCAL")
         }) { Text(if (detail.offlineAllowed && additions.isNotEmpty()) "加入队列 (${additions.size})" else "查看缓存") }
@@ -96,10 +112,10 @@ internal fun OfflineShelf(startQueue: Boolean, filter: String, imports: List<Ent
     val queue = app.offline
     val snapshot by queue.snapshot.collectAsState()
     var running by rememberSaveable { mutableStateOf(startQueue) }
-    var deleting by remember { mutableStateOf<List<OfflineItem>>(emptyList()) }
-    var restarting by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var selecting by remember(running, filter) { mutableStateOf(false) }
-    var selection by remember(running, filter) { mutableStateOf(emptySet<String>()) }
+    var deleting by remember(queue) { mutableStateOf<List<OfflineItem>>(emptyList()) }
+    var restarting by remember(queue) { mutableStateOf<Set<String>>(emptySet()) }
+    var selecting by remember(queue, running, filter) { mutableStateOf(false) }
+    var selection by remember(queue, running, filter) { mutableStateOf(emptySet<String>()) }
     LaunchedEffect(queue) { queue.changed() }
     val (ready, pending) = snapshot.items.partition { it.state == OfflineState.READY }
     val results = (if (running) pending else ready).filter {
@@ -163,11 +179,7 @@ internal fun OfflineShelf(startQueue: Boolean, filter: String, imports: List<Ent
                         if (selecting) Checkbox(item.key in checked, {
                             selection = if (it) checked + item.key else checked - item.key
                         })
-                        val format = item.options.format
-                        val quality = if (format == OfflineFormat.AUDIO) audioQualities[item.options.audioId]
-                            else qualityLabel(item.quality)
-                        val codec = if (format == OfflineFormat.DASH) " · ${item.options.codec}" else ""
-                        Text("${item.part} · $quality · ${format.label}$codec")
+                        Text("${item.part} · ${item.mediaLabel()}")
                     }
                     if (item.state == OfflineState.READY && item.options.subtitles)
                         Text(if (item.captionSize > 0) "含字幕" else "暂无公开字幕", style = MaterialTheme.typography.bodySmall)
@@ -181,7 +193,7 @@ internal fun OfflineShelf(startQueue: Boolean, filter: String, imports: List<Ent
                         if (!active) Text("${size(bytes)} / ${size(total)}", style = MaterialTheme.typography.bodySmall)
                         LinearProgressIndicator({ (bytes.toFloat() / total).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
                     }
-                    if (!selecting) Row {
+                    if (!selecting) Row(Modifier.horizontalScroll(rememberScrollState())) {
                         when (item.state) {
                             OfflineState.READY -> TextButton({ open("cache:${item.key}") }) { Text("播放") }
                             OfflineState.PAUSED -> TextButton({ queue.resume(item.key) }) { Text("继续") }
@@ -189,10 +201,13 @@ internal fun OfflineShelf(startQueue: Boolean, filter: String, imports: List<Ent
                             OfflineState.QUEUED -> TextButton({ queue.pause(item.key) }) { Text("暂停") }
                         }
                         if (item.state == OfflineState.READY) {
-                            TextButton({ open(item.online()) }) { Text("在线播放") }
+                            TextButton({ app.onlineFromCache(item, 0, open) }) { Text("在线播放") }
                         } else if (item.downloaded > 0) {
                             TextButton({ restarting = setOf(item.key) }) { Text("重新缓存") }
                         }
+                        if (item.state == OfflineState.QUEUED && !active &&
+                            pending.firstOrNull { it.state == OfflineState.QUEUED && it.key != snapshot.active } != item)
+                            TextButton({ queue.prioritize(item.key) }) { Text("优先缓存") }
                         TextButton({ deleting = listOf(item) }) { Text(if (running) "取消缓存" else "删除") }
                     }
                     HorizontalDivider()

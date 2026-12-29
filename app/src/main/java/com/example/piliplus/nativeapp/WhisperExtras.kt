@@ -98,6 +98,16 @@ internal fun WhisperSettingsPage(open: Open, back: () -> Unit) {
     val active = signedIn()
     var refresh by remember { mutableIntStateOf(0) }
     var keywords by remember(active) { mutableStateOf(false) }
+    var fans by remember(active) { mutableStateOf(false) }
+    var assistant by remember(active) { mutableStateOf(false) }
+    if (active != null && assistant) {
+        key(active) { GroupAssistant(active, open) { assistant = false } }
+        return
+    }
+    if (active != null && fans) {
+        key(active) { GroupSettings(active) { fans = false } }
+        return
+    }
     if (active != null && keywords) {
         key(active) { WhisperKeywords(active) { keywords = false } }
         return
@@ -130,6 +140,12 @@ internal fun WhisperSettingsPage(open: Open, back: () -> Unit) {
             HorizontalDivider()
             WhisperFoldedKind.entries.forEach { kind ->
                 WhisperLink(kind.title, "查看被折叠的会话") { open(kind.route) }
+            }
+            WhisperLink("应援团助手", "查看管理通知与我担任群主的应援团") {
+                if (active.session.canUseApp()) assistant = true else open("login")
+            }
+            WhisperLink("群消息设置", "应援团消息接收、折叠与入群提示") {
+                if (active.session.canUseApp()) fans = true else open("login")
             }
             WhisperLink("黑名单管理", "拉黑的用户无法给你发私信") { open("blacklist") }
             WhisperLink("消息屏蔽词", "管理账号屏蔽词和本机过滤规则") { keywords = true }
@@ -339,7 +355,7 @@ private fun WhisperThreadList(
                             Text(row.preview, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             val status = listOfNotNull(row.time.takeIf { it.isNotBlank() },
                                 if (row.pinned) "置顶" else null, if (row.unread > 0) "未读 ${row.unread}" else null,
-                                if (row.group) "应援团" else null)
+                                if (row.group) "应援团" else null, if (row.group && row.muted == true) "免打扰" else null)
                             if (status.isNotEmpty()) Text(status.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                         }
                     }, colors = shade)

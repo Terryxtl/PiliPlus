@@ -49,16 +49,18 @@ internal class PlaybackReports(private val app: PiliApp, private val owner: Acti
 
 // Load runs on IO. Drain prior writes before a rapid reopen, without delaying explicit seeks.
 // A cancelled page owns its read call only. Final heartbeats survive leaving the page.
-internal suspend fun PiliApp.loadVideoStart(detail: Detail, route: String, account: Active?): VideoStart {
-    if (account == null || '@' in route || route.option("seek") != null ||
+internal suspend fun PiliApp.loadVideoStart(detail: Detail, route: String, account: Active?,
+                                            expected: Identity = accounts.state.value): VideoStart {
+    val recorder = accounts.playbackOwner(account, Purpose.HISTORY, expected)
+    if (recorder == null || '@' in route || route.option("seek") != null ||
         !prefs.getBoolean("resume", true) || prefs.getBoolean("private", false))
-        return videoStart(detail, route, account)
-    if (account.forUse(Purpose.HISTORY)?.reportHistory?.value == true) reports.async { Unit }.await()
+        return videoStart(detail, route, account, recorder = recorder)
+    if (recorder.reportHistory.value) reports.async { Unit }.await()
     return suspendCancellableCoroutine { continuation ->
         val pending = AtomicReference<Call>()
         continuation.invokeOnCancellation { pending.get()?.cancel() }
         continuation.resumeWith(runCatching {
-            videoStart(detail, route, account) { call ->
+            videoStart(detail, route, account, recorder) { call ->
                 pending.set(call)
                 if (!continuation.isActive) call.cancel()
             }
@@ -71,6 +73,7 @@ internal data class VideoStart(val part: Int, val position: Long?)
 // An explicit part or CID constrains the account history lookup. Never carry an offset
 // from another part, a different account, or the guest library into signed playback.
 internal fun PiliApp.videoStart(detail: Detail, route: String, account: Active?,
+                                recorder: Active? = accounts.playbackOwner(account, Purpose.HISTORY),
                                 started: (Call) -> Unit = {}): VideoStart {
     val path = route.substringBefore('?')
     if ('@' in path && (account == null || account.profile.mid != route.option("historyMid"))) {
@@ -86,10 +89,9 @@ internal fun PiliApp.videoStart(detail: Detail, route: String, account: Active?,
     route.option("seek")?.let { return VideoStart(index, it) }
     if (!prefs.getBoolean("resume", true) || prefs.getBoolean("private", false)) return VideoStart(index, 0)
     path.substringAfter('@', "").toLongOrNull()?.let { return VideoStart(index, it.coerceIn(0, MAX_POSITION)) }
-    if (account == null) return VideoStart(index, null)
     // A valid remote zero means restart. Only missing history can fall back to this UID's local part.
     val fallback = VideoStart(index, null)
-    val history = account.forUse(Purpose.HISTORY) ?: return fallback
+    val history = recorder ?: return fallback
     val key = history.profile.webKey
     if (key.length < 59) return fallback
     return try {

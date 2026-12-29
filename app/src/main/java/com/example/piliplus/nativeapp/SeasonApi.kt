@@ -16,6 +16,11 @@ internal fun contentRoute(input: String): String? {
     val room = Regex("""https://live\.bilibili\.com/([1-9]\d*)(?:[/?#].*)?""")
         .matchEntire(input)?.groupValues?.get(1)?.toLongOrNull()
     if (room != null) return "live:$room"
+    Regex("""https://(?:www|m)\.bilibili\.com/cheese/play/(ss|ep)([1-9]\d{0,17})/?(?:[?#].*)?""")
+        .matchEntire(input)?.let {
+            val type = if (it.groupValues[1] == "ss") "course" else "lesson"
+            return "$type:${it.groupValues[2]}"
+        }
     val match = Regex("""(?:https://(?:www|m)\.bilibili\.com/bangumi/play/)?(ss|ep)([1-9]\d*)(?:[/?#].*)?""")
         .matchEntire(input) ?: return null
     val id = match.groupValues[2].toLongOrNull() ?: return null
@@ -23,7 +28,7 @@ internal fun contentRoute(input: String): String? {
 }
 
 internal data class Episode(val id: Long, val cid: Long, val title: String, val badge: String, val available: Boolean,
-                            val bvid: String? = null)
+                            val bvid: String? = null, val block: String? = null, val aid: Long? = null)
 internal data class Chapter(val title: String, val episodes: List<Episode>)
 internal data class Season(val entry: Entry, val summary: String, val chapters: List<Chapter>, val siblings: List<Entry>)
 
@@ -47,11 +52,18 @@ internal fun JSONObject.canWatch(): Boolean {
 internal fun Bili.season(route: String): Season {
     val id = route.substringAfter(':').toLong()
     val byEpisode = route.startsWith("ep:")
-    val data = api("/pgc/view/web/season", (if (byEpisode) "ep_id" else "season_id") to id)
-        .getJSONObject("result")
+    val root = api("/pgc/view/web/season", (if (byEpisode) "ep_id" else "season_id") to id)
+    root.requirePlayable()
+    return root.getJSONObject("result").parseSeason(route)
+}
+
+internal fun JSONObject.parseSeason(route: String): Season {
+    val id = route.substringAfter(':').toLong()
+    val byEpisode = route.startsWith("ep:")
+    val data = this
     val entry = requireNotNull(data.seasonEntry())
     require(byEpisode || entry.id == route)
-    val allowed = data.canWatch() && data.obj("rights").optInt("can_watch") == 1
+    val allowed = data.playbackAllowed() && data.obj("rights").optInt("can_watch") == 1
     fun chapter(group: JSONObject, title: String): Chapter? {
         val episodes = group.list("episodes").mapNotNull { item ->
             val ep = item.optLong("ep_id", item.optLong("id"))
@@ -60,9 +72,10 @@ internal fun Bili.season(route: String): Season {
             val name = listOf(item.str("title"), item.str("long_title")).filter(String::isNotBlank)
                 .joinToString(" · ").ifBlank { item.str("show_title").ifBlank { "EP$ep" } }
             val badge = item.str("badge")
-            val available = allowed && group.canWatch() && cid > 0 && item.optInt("status") == 2 && item.canWatch() &&
+            val available = allowed && group.playbackAllowed() && cid > 0 && item.optInt("status") == 2 && item.playbackAllowed() &&
                 listOf("会员", "付费", "试看", "购买", "限免", "预告").none { it in badge }
-            Episode(ep, cid, name, badge, available, videoId(item.str("bvid")))
+            Episode(ep, cid, name, badge, available, videoId(item.str("bvid")),
+                data.playbackBlock() ?: group.playbackBlock() ?: item.playbackBlock())
         }.distinctBy { it.id }
         return if (episodes.isEmpty()) null else Chapter(title, episodes)
     }

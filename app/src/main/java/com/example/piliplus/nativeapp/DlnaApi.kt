@@ -103,40 +103,57 @@ internal fun castSignedArgs(params: Map<String, Any>, seconds: Long): List<Pair<
     return sorted.map { it.key to it.value } + ("sign" to digest.joinToString("") { "%02x".format(it) })
 }
 
+internal fun JSONObject.requireCastAllowed() {
+    requirePlayable()
+    for (node in listOf(this, obj("rights"), obj("user_status"))) {
+        if (node.has("allow_cast") && node.opt("allow_cast") !in listOf(1, 1L, true, "1"))
+            throw IOException("服务未授权投屏")
+    }
+}
+
 /** First usable address of the first segment, as upstream onCast (durl.first, url then backup_url). */
 internal fun parseCastStream(data: JSONObject, mayNeedReferer: Boolean): CastStream {
-    data.requirePublic()
+    data.requireCastAllowed()
     val first = data.list("durl").firstOrNull() ?: throw IOException("服务不支持投屏该视频")
-    first.requirePublic()
+    first.requireCastAllowed()
     val backups = first.optJSONArray("backup_url")
     val candidates = listOf(first.str("url")) +
         (0 until (backups?.length() ?: 0)).map { backups!!.optString(it) }
-    val url = candidates.map { it.trim() }.firstOrNull { castableUrl(it) } ?: throw IOException("服务不支持投屏该视频")
+    // A rejected URL is a trust failure, not a missing media response. Never echo the URL.
+    val urls = candidates.map { it.trim() }.filter { it.isNotEmpty() }
+    if (urls.isEmpty()) throw IOException("服务不支持投屏该视频")
+    val url = urls.firstOrNull(::castableUrl) ?: throw AccountFailure("服务提供的投屏地址不受信任")
     return CastStream(url, data.optInt("quality"), mayNeedReferer)
 }
 
 internal fun castableUrl(value: String): Boolean {
     val uri = runCatching { URI(value) }.getOrNull() ?: return false
-    return (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank() && uri.rawUserInfo == null
+    return uri.rawUserInfo == null && uri.port == -1 &&
+        credentialFreeMediaUrl(if (uri.scheme == "http") "https" + value.substring(4) else value)
 }
 
 /**
  * The address handed to the TV. Upstream asks the TV playurl (`is_proj=1`), whose CDN addresses are
- * meant for projection and usually play without a Referer. If that is refused for a ugc video, fall
+ * meant for projection and usually play without a Referer. Only if this endpoint is absent for a UGC video, fall
  * back to the web player's single-file address, which may need a Referer the TV will not send.
  */
 internal fun Bili.castStream(target: CastTarget, quality: Int, seconds: Long = System.currentTimeMillis() / 1000): CastStream {
     val params = mapOf<String, Any>("actionKey" to "appkey", "cid" to target.cid, "fourk" to 1, "is_proj" to 1,
         "mobi_app" to "android", "object_id" to target.objectId, "platform" to "android",
         "playurl_type" to if (target.pgc) 2 else 1, "protocol" to 0, "qn" to quality)
-    val tv = runCatching { parseCastStream(api(TV_PLAY_URL, *castSignedArgs(params, seconds).toTypedArray()).obj("data"), false) }
-    if (tv.isSuccess || target.pgc) return tv.getOrThrow()
-    val web = runCatching {
-        val data = api("/x/player/wbi/playurl", "avid" to target.objectId, "cid" to target.cid, "qn" to quality,
-            "fnval" to 1, "fnver" to 0, "platform" to "html5").obj("data")
-        parseCastStream(data, true)
+    val response = try {
+        api(TV_PLAY_URL, *castSignedArgs(params, seconds).toTypedArray())
+    } catch (e: IOException) {
+        // Only the absence of the TV endpoint permits public UGC fallback. Do not retry
+        // access denials, DRM, geoblocks, anti-abuse responses or ambiguous failures.
+        if (target.pgc || e.message?.startsWith("接口 -404 ·") != true) throw e
+        val root = api("/x/player/wbi/playurl", "avid" to target.objectId, "cid" to target.cid, "qn" to quality,
+            "fnval" to 1, "fnver" to 0, "platform" to "html5")
+        root.requireCastAllowed()
+        return parseCastStream(root.obj("data"), true)
     }
-    return web.getOrElse { throw tv.exceptionOrNull()!! }
+    response.requireCastAllowed()
+    return parseCastStream(response.obj("data"), false)
 }
 
 // ---- local network addresses ----
@@ -166,7 +183,9 @@ internal fun lanUrl(value: String): LanUrl? {
 /** Resolves [reference] against [base] and keeps it only on the same LAN host as [location]. */
 internal fun resolveOnDevice(location: String, base: String, reference: String): String? {
     val device = lanUrl(location) ?: return null
-    val resolved = runCatching { URI(base.ifBlank { location }.trim()).resolve(reference.trim()).toString() }.getOrNull()
+    // Legacy Lebo renderers return a colon in the first relative path component.
+    val path = reference.trim().let { if (it.startsWith("_urn:schemas-upnp-org:service:")) "./$it" else it }
+    val resolved = runCatching { URI(base.ifBlank { location }.trim()).resolve(path).toString() }.getOrNull()
         ?: return null
     val target = lanUrl(resolved) ?: return null
     return resolved.takeIf { target.host == device.host }

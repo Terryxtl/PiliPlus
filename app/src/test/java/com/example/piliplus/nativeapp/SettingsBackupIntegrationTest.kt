@@ -11,6 +11,24 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = TestApp::class)
 class SettingsBackupIntegrationTest {
+    @Test fun deviceProxyStaysLocalAcrossCollectionLegacyEncodingAndRestore() = runBlocking {
+        val app = RuntimeEnvironment.getApplication() as TestApp
+        val store = SettingsStore(app.prefs)
+        assertTrue(store.saveProxy("first.example:3128"))
+        assertTrue(store.save(InterfacePreferences.cache, 220))
+        val snapshot = app.collectBackup(1)
+        assertFalse(snapshot.prefs.getValue("settings").containsKey(GUEST_PROXY))
+        val injected = snapshot.copy(prefs = mapOf("settings" to mapOf(GUEST_PROXY to "legacy.example:3128")))
+        assertFalse(encodeBackup(injected).contains("legacy.example"))
+        val data = exportBackup(snapshot, BackupFormat.NATIVE)
+        assertFalse(String(data).contains("first.example"))
+        assertTrue(store.saveProxy("second.example:8080"))
+        assertTrue(store.save(InterfacePreferences.cache, 100))
+        app.applyBackup(readMigration(data).data)
+        assertEquals(220, InterfacePreferences.cache.read(app.prefs))
+        assertEquals("second.example:8080", app.prefs.getString(GUEST_PROXY, null))
+    }
+
     @Test fun restoreSharedSettingsKeepsPlaybackModesSeparateAndSkipsSecrets() = runBlocking {
         val app = RuntimeEnvironment.getApplication() as TestApp
         val prefs = app.prefs

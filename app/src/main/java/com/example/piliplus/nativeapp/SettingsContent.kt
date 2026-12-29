@@ -25,7 +25,10 @@ import org.json.JSONObject
 
 @Composable
 internal fun AccountModeInfo(values: Map<String, *>, modifier: Modifier) {
-    val active = signedIn()
+    val identity by LocalApp.current.accounts.state.collectAsState()
+    val active = (identity as? Identity.Signed)?.account
+    val recorder = identity.forUse(Purpose.HISTORY)
+    val enabled = recorder?.reportHistory?.collectAsState()?.value == true
     val private = AppSettings.incognito.read(values)
     var show by rememberSaveable { mutableStateOf(false) }
     ListItem({ Text("了解账号模式") }, modifier.clickable { show = true }, supportingContent = {
@@ -34,15 +37,25 @@ internal fun AccountModeInfo(values: Map<String, *>, modifier: Modifier) {
     if (show) AlertDialog({ show = false }, title = { Text("账号模式详情") }, text = {
         SelectionContainer {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("公开请求示例（游客接口）\n搜索 /x/web-interface/wbi/search/all/v2\n相关视频 /x/web-interface/archive/related\n搜索发现 /x/v2/search/recommend")
+                for (purpose in Purpose.entries) {
+                    val selected = identity.forUse(purpose)
+                    Text(purpose.label + " · " + (selected?.let { "UID ${it.profile.mid}" } ?: "游客"))
+                }
+                Text("搜索、热搜与直播列表只在开启个性化时使用推荐账号。明确选择记录观看账号后，直播间信息和取流也使用该账号。视频取流用于投稿、剧集和投屏。")
                 Text("登录请求示例（当前账号）\n消息、在线收藏与关注管理需要账号授权。切换账号后，本机记录也随账号切换。")
                 Text("无痕模式不会退出账号，也不会清除已有记录。主动搜索、点赞、评论等操作仍会访问相应服务。")
                 Text(when {
                     private -> "播放进度同步已由无痕模式暂停"
-                    active == null -> "游客无法同步播放进度"
-                    active.reportConsent() == null -> "当前账号未开启播放进度同步"
+                    recorder == null -> "记录观看已设为游客"
+                    !enabled -> "当前账号未开启播放进度同步"
                     else -> "当前账号已开启播放进度同步"
                 })
+                var expanded by remember { mutableStateOf(false) }
+                TextButton({ expanded = !expanded }) { Text(if (expanded) "收起接口列表" else "查看各用途接口") }
+                if (expanded) for (purpose in Purpose.entries) {
+                    Text(purpose.label, style = MaterialTheme.typography.titleMedium)
+                    Text(purpose.requestPaths().joinToString("\n"), style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }, confirmButton = { TextButton({ show = false }) { Text("确认") } })
@@ -62,11 +75,12 @@ internal fun Bili.discoveryWords(): List<SuggestedSearch> =
 
 @Composable
 internal fun DiscoveryWords(submit: (String) -> Unit) {
-    val app = LocalApp.current
     var revision by remember { mutableIntStateOf(0) }
-    val words by produceState<List<SuggestedSearch>?>(null, revision) {
+    val reader = purposeReader()
+    val words by produceState<List<SuggestedSearch>?>(null, revision, reader) {
+        value = null
         try {
-            value = app.api.guest { discoveryWords() }
+            value = reader.read { discoveryWords() }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -137,7 +151,7 @@ internal fun Bili.relatedFor(id: String, rules: RcmdRules?): List<Entry> {
 }
 
 internal fun PiliApp.relatedRules(account: Active?): RcmdRules? =
-    if (AppSettings.filterRelated.read(prefs)) RcmdRules.read(prefs, feedbackPrefs(account?.forUse(Purpose.RECOMMEND))).copy(exemptFollowed = false) else null
+    if (AppSettings.filterRelated.read(prefs)) RcmdRules.read(prefs, feedbackPrefs(accounts.playbackOwner(account, Purpose.RECOMMEND))).copy(exemptFollowed = false) else null
 
 @Composable
 internal fun VideoIntroduction(description: String) {

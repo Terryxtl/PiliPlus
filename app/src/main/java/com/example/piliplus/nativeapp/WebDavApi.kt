@@ -64,7 +64,7 @@ internal fun backupFileName(tablet: Boolean) = "piliplus_native_${if (tablet) "p
 data class DavFile(val href: String, val modified: Long?, val size: Long?, val etag: String? = null)
 
 internal val webDavHttp: OkHttpClient by lazy {
-    OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+    OkHttpClient.Builder().retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false)
         .connectTimeout(12, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).writeTimeout(12, TimeUnit.SECONDS)
         .build()
 }
@@ -82,8 +82,14 @@ internal fun webDavRoot(uri: String): HttpUrl {
     if (!url.isHttps) throw IOException("服务地址需以 https:// 开头，以免密码明文传输")
     if (url.username.isNotEmpty() || url.password.isNotEmpty())
         throw IOException("服务地址里不要带用户名或密码，请填在下面的输入框")
+    if (url.query != null || url.fragment != null) throw IOException("服务地址不能包含查询参数或片段")
     return url
 }
+
+internal class DavPutRejected(code: Int) : IOException(davError(code).message)
+
+internal fun strongTag(tag: String?) = tag != null && tag.length in 2..1024 &&
+    tag.first() == '"' && tag.last() == '"' && tag.drop(1).dropLast(1).all { it.code in 33..126 && it != '"' }
 
 internal class WebDavClient(private val config: WebDavConfig, private val http: OkHttpClient = webDavHttp) {
     private val root = webDavRoot(config.uri)
@@ -100,14 +106,18 @@ internal class WebDavClient(private val config: WebDavConfig, private val http: 
     fun fileUrl(name: String) = url(folders + name, false)
 
     /** Readable location without credentials, for the confirmation text. */
+    fun target(owner: Long, name: String) = davTarget(owner, config.user, describe(name))
+
     fun describe(name: String) = fileUrl(name).toString()
 
     private fun execute(method: String, url: HttpUrl, body: RequestBody? = null, depth: String? = null,
-                        condition: Pair<String, String>? = null): Response {
+                        condition: Pair<String, String>? = null, offset: Int? = null): Response {
         val builder = Request.Builder().url(url).method(method, body).header("Accept-Charset", "utf-8")
         if (config.user.isNotEmpty() || config.password.isNotEmpty())
             builder.header("Authorization", Credentials.basic(config.user, config.password, Charsets.UTF_8))
         if (condition != null) builder.header(condition.first, condition.second)
+        if (method == "GET") builder.header("Accept-Encoding", "identity").header("Cache-Control", "no-cache")
+        if (offset != null) builder.header("Range", "bytes=$offset-")
         if (depth != null) builder.header("Depth", depth)
         return http.newCall(builder.build()).execute()
     }
@@ -141,48 +151,81 @@ internal class WebDavClient(private val config: WebDavConfig, private val http: 
     }
 
     /** Reject a race with another writer where DAV exposes a strong ETag. */
-    fun uploadChecked(name: String, bytes: ByteArray, existing: DavFile?) {
+    fun uploadChecked(name: String, bytes: ByteArray, existing: DavFile?, beforePut: () -> Unit = {}) {
         val tag = existing?.etag
         val condition = when {
             existing == null -> "If-None-Match" to "*"
-            tag != null && tag.startsWith('"') && tag.endsWith('"') -> "If-Match" to tag
+            strongTag(tag) -> "If-Match" to requireNotNull(tag)
             else -> {
                 if (stat(name) != existing) throw davError(412)
                 existing.modified?.let {
                     val format = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
                     format.timeZone = java.util.TimeZone.getTimeZone("GMT")
                     "If-Unmodified-Since" to format.format(java.util.Date(it))
-                } ?: ("If-Match" to "*")
+                } ?: throw BackupError("服务未提供强 ETag 或修改时间，无法安全覆盖，请换用新路径")
             }
         }
+        beforePut()
         upload(name, bytes, condition)
         if (!download(name).contentEquals(bytes)) throw IOException("服务端回读校验失败，请检查远程文件")
     }
 
     /** Overwrites the remote file. */
     fun upload(name: String, bytes: ByteArray, condition: Pair<String, String>? = null) {
-        execute("PUT", fileUrl(name), bytes.toRequestBody("application/json; charset=utf-8".toMediaType()), condition = condition).use {
+        val body = object : RequestBody() {
+            override fun contentType() = "application/json; charset=utf-8".toMediaType()
+            override fun contentLength() = bytes.size.toLong()
+            override fun writeTo(sink: okio.BufferedSink) { sink.write(bytes) }
+            override fun isOneShot() = true
+        }
+        execute("PUT", fileUrl(name), body, condition = condition).use {
+            if (it.code in listOf(401, 403, 404, 405, 409, 412, 413, 423, 428, 507)) throw DavPutRejected(it.code)
             if (it.code !in listOf(200, 201, 204)) throw davError(it.code)
         }
     }
 
+    /** One bounded resume per GET. Never combine different versions or persist partial user data. */
     fun download(name: String): ByteArray {
-        execute("GET", fileUrl(name)).use { response ->
+        val out = java.io.ByteArrayOutputStream()
+        val url = fileUrl(name)
+        val (tag, length) = execute("GET", url).use { response ->
             if (response.code != 200) throw davError(response.code)
             val body = response.body ?: throw IOException("服务返回的备份为空")
-            if (body.contentLength() > MAX_BACKUP_BYTES) throw IOException("服务上的备份文件过大")
-            val bytes = body.byteStream().use { input ->
-                val out = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    out.write(buffer, 0, read)
-                    if (out.size() > MAX_BACKUP_BYTES) throw IOException("服务上的备份文件过大")
-                }
-                out.toByteArray()
+            val length = body.contentLength()
+            val tag = response.header("ETag")
+            if (length > MAX_BACKUP_BYTES) throw IOException("服务上的备份文件过大")
+            try {
+                body.byteStream().copyBackup(out)
+                if (length < 0 || out.size().toLong() == length) return out.toByteArray()
+            } catch (error: IOException) {
+                if (error is BackupError) throw error
             }
-            return bytes
+            if (!strongTag(tag) || out.size() <= 0 || out.size() >= length ||
+                !response.header("Content-Encoding", "identity").equals("identity", true))
+                throw BackupError("服务下载中断，无法安全续传，请重新下载")
+            requireNotNull(tag) to length
+        }
+        val offset = out.size()
+        execute("GET", url, condition = "If-Match" to tag, offset = offset).use { response ->
+            if (response.code !in 200..299) throw davError(response.code)
+            requireBackup(response.code == 206 && response.header("ETag") == tag &&
+                response.header("Content-Encoding", "identity").equals("identity", true) &&
+                response.header("Content-Range") == "bytes $offset-${length - 1}/$length",
+                "服务续传版本或范围不一致，请重新下载")
+            val body = response.body ?: throw IOException("服务返回的备份为空")
+            body.byteStream().copyBackup(out)
+            requireBackup(out.size().toLong() == length, "服务续传不完整，请重新下载")
+        }
+        return out.toByteArray()
+    }
+
+    private fun java.io.InputStream.copyBackup(out: java.io.ByteArrayOutputStream) {
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = read(buffer)
+            if (count < 0) return
+            requireBackup(count > 0 && out.size() + count <= MAX_BACKUP_BYTES, "服务上的备份文件过大或读取异常")
+            out.write(buffer, 0, count)
         }
     }
 
@@ -198,6 +241,8 @@ internal fun davError(code: Int, folder: Boolean = false) = IOException(when (co
     404 -> if (folder) "服务上找不到该路径（404）" else "服务上没有找到备份文件"
     409 -> "服务提示路径冲突（409），请检查上级目录是否存在"
     412 -> "服务上的备份已变化，请重新预览"
+    413 -> "服务拒绝过大的备份（413），请减少备份内容"
+    428 -> "服务要求更强的写入条件（428），请换用新路径"
     423 -> "服务上的文件被锁定（423），请稍后重试"
     507 -> "服务空间不足（507）"
     in 300..399 -> "服务要求跳转（$code），请填写最终的 WebDAV 地址"
@@ -205,7 +250,12 @@ internal fun davError(code: Int, folder: Boolean = false) = IOException(when (co
 })
 
 private fun httpDate(value: String): Long? =
-    runCatching { SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(value)?.time }.getOrNull()
+    runCatching {
+        val format = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
+        format.isLenient = false
+        format.timeZone = java.util.TimeZone.getTimeZone("GMT")
+        format.parse(value)?.takeIf { format.format(it) == value }?.time
+    }.getOrNull()
 
 private data class DavResponse(val file: DavFile, val status: Int)
 
@@ -287,9 +337,14 @@ internal val BACKUP_SHELVES = Shelf.entries.filter { it != Shelf.LOCAL }
 private val sensitiveKey = Regex("cookie|token|session|csrf|access|password|passwd|secret|webdav|sessdata|mid|userid|credential|authorization|account|bilijct|refresh|authkey|apikey|privatekey|pwd",
     RegexOption.IGNORE_CASE)
 
-/** Keys that look like account or credential data never leave or enter the device through a backup. */
-internal fun backupKeyAllowed(key: String) = key != PREF_RCMD_DISLIKED && key != PREF_RCMD_BLOCKED_UPS &&
-    key.isNotBlank() && key.length <= 200 && !sensitiveKey.containsMatchIn(key.filter(Char::isLetterOrDigit))
+internal fun knownSponsorAction(key: String) = key.startsWith("action.") &&
+    SegmentCategory.entries.any { key == "action." + it.key }
+
+/** Device proxy and credential-like keys stay out of both the legacy codec and restore journals. */
+internal fun backupKeyAllowed(key: String) = key != GUEST_PROXY &&
+    key != PREF_RCMD_DISLIKED && key != PREF_RCMD_BLOCKED_UPS &&
+    key.isNotBlank() && key.length <= 200 &&
+    (knownSponsorAction(key) || !sensitiveKey.containsMatchIn(key.filter(Char::isLetterOrDigit)))
 
 data class BackupItem(val entry: Entry, val progress: Long)
 

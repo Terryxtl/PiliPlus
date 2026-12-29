@@ -30,7 +30,7 @@ private fun URI.progress(): Long? {
 
 internal fun String.withLinkOptions(uri: URI): String {
     val options = buildList {
-        if (startsWith("BV") || startsWith("ep:") || startsWith("ss:")) {
+        if (startsWith("BV") || startsWith("ep:") || startsWith("ss:") || isCourseRoute()) {
             uri.progress()?.let { add("seek=$it") }
             if (startsWith("BV")) uri.parameter("cid")?.positiveId()?.let { add("cid=$it") }
         }

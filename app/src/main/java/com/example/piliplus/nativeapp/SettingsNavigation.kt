@@ -27,7 +27,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal fun playerDestination(route: String?) = route != null &&
-    (route.startsWith("BV") || route.startsWith("ss:") || route.startsWith("ep:") ||
+    (route.startsWith("BV") || route.startsWith("ss:") || route.startsWith("ep:") || route.isCourseRoute() ||
         route.startsWith("cache:") || route.startsWith("content:"))
 
 internal data class RefreshMode(val id: Int, val width: Int, val height: Int, val hz: Float)
@@ -121,6 +121,12 @@ internal fun Modifier.collapse(bars: HomeBars?, top: Boolean) = if (bars == null
     }
 
 internal fun tabSpring(values: Map<String, *>) = AppSettings.springDuration.read(values).let { duration ->
+    if (InterfacePreferences.physical.read(values)) {
+        val mass = InterfacePreferences.mass.read(values)
+        val k = InterfacePreferences.stiffness.read(values)
+        val damping = InterfacePreferences.damping.read(values)
+        return spring<Float>(dampingRatio = damping / (2f * kotlin.math.sqrt(k * mass)), stiffness = k / mass)
+    }
     val frequency = 2000.0 * Math.PI / duration
     spring<Float>(dampingRatio = 1f - AppSettings.springBounce.read(values) / 100f,
         stiffness = (frequency * frequency).toFloat())

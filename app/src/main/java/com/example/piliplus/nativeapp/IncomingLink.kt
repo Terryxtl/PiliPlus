@@ -26,6 +26,14 @@ internal fun incomingRoute(raw: String): String? {
         }
         if (host !in setOf("bilibili.com", "www.bilibili.com", "m.bilibili.com", "space.bilibili.com",
                 "t.bilibili.com", "live.bilibili.com", "music.bilibili.com")) return null
+        if (host in setOf("www.bilibili.com", "m.bilibili.com", "bilibili.com")) {
+            Regex("/cheese/play/(ss|ep)([0-9]+)/?").matchEntire(uri.rawPath.orEmpty())?.let {
+                val id = it.groupValues[2].positiveId() ?: return null
+                // Ordinary links follow webTarget's canonical host, scheme and seek handling.
+                if (uri.parameter("offline") == "1")
+                    return "course-cache:${it.groupValues[1]}$id"
+            }
+        }
         if (host in setOf("www.bilibili.com", "m.bilibili.com") && uri.rawPath == "/h5/comment/sub") {
             return commentDestination(uri.parameter("pageType"), uri.parameter("oid"), uri.parameter("root"),
                 uri.parameter("comment_secondary_id"))

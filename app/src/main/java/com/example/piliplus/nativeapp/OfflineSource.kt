@@ -13,7 +13,8 @@ import okio.ByteString.Companion.encodeUtf8
 
 internal class OfflineError(message: String) : IOException(message)
 internal data class OfflineSource(val url: HttpUrl, val size: Long, val audio: Boolean = false,
-    val duration: Long = 0, val mime: String? = null)
+    val duration: Long = 0, val mime: String? = null,
+    val audioId: Int = 0, val width: Int = 0, val height: Int = 0)
 
 // A successful playback request alone is never permission to save the media.
 internal fun JSONObject.clearForOffline(): Boolean = clearForOffline(false)
@@ -156,7 +157,19 @@ internal class OfflineTransfer(
             completed += source.size
             progress(completed, total)
         }
-        val captions = if (task.options.subtitles) api.offlineCaptions(task) else ByteArray(0)
+        val chapters = task.options.chapters && task.episode == null
+        val info = if (task.options.subtitles || chapters) api.offlineInfo(task) else JSONObject()
+        val captions = if (task.options.subtitles) api.offlineCaptions(task, info) else ByteArray(0)
+        val marks = if (!chapters) plan.marks else {
+            if (info.list("view_points").any { !it.clearForOffline() })
+                throw OfflineError("服务未授权缓存章节")
+            parseViewPoints(info)
+                .filter { it.from <= MAX_POSITION / 1000 && (plan.duration == 0L || it.from * 1000 < plan.duration) }
+                .distinctBy { it.from }.take(128).map { OfflineMark(it.from * 1000, it.title.take(120)) }
+        }
+        val video = sources.firstOrNull { !it.audio }
+        val metadata = OfflineMetadata(plan.duration, sources.firstOrNull { it.audio }?.audioId ?: 0,
+            video?.width ?: 0, video?.height ?: 0, marks)
         val dm = if (task.options.danmaku) api.offlineDanmaku(task.cid, plan.duration) else ByteArray(0)
         for ((name, bytes) in listOf("captions.json" to captions, "danmaku.json" to dm)) {
             if (bytes.isEmpty()) continue
@@ -171,7 +184,7 @@ internal class OfflineTransfer(
         return OfflineFiles(sources.filterNot { it.audio }.sumOf { it.size },
             sources.filter { it.audio }.sumOf { it.size }, captions.size.toLong(), dm.size.toLong(),
             if (sources.size > 1 && sources.none { it.audio }) sources.map { OfflineSegment(it.size, it.duration) }
-            else emptyList())
+            else emptyList(), metadata)
     }
 
     private fun fetch(source: OfflineSource, file: File, validator: File, progress: (Long) -> Unit) {

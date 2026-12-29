@@ -5,23 +5,27 @@ import org.json.JSONObject
 
 // Only the control request is authenticated. Media3 and LAN renderers receive a CDN URL,
 // never a Passport cookie, App key, CSRF token or the authenticated transport.
-internal fun Session.mediaUrl(url: String): Boolean {
+internal fun credentialFreeMediaUrl(url: String): Boolean {
     val parsed = url.toHttpUrlOrNull() ?: return false
     return allowedMedia(url) && parsed.queryParameterNames.none {
         it.lowercase() in setOf("access_key", "mobile_access_key", "access_token", "refresh_token",
             "bili_jct", "sessdata", "csrf", "cookie")
-    } && (accessKey.isEmpty() || !url.contains(accessKey))
+    }
 }
 
+internal fun Session.mediaUrl(url: String): Boolean =
+    credentialFreeMediaUrl(url) && (accessKey.isEmpty() || !url.contains(accessKey))
+
 private fun JSONObject.checkSource(cid: Long, bvid: String? = null, episode: Long? = null) {
-    if (!canWatch() || (has("cid") && optLong("cid") != cid) ||
+    playbackBlock()?.let { throw AccountFailure(it) }
+    if ((has("cid") && optLong("cid") != cid) ||
         (episode != null && has("ep_id") && optLong("ep_id") != episode) ||
         (bvid != null && has("bvid") && str("bvid") != bvid))
         throw AccountFailure("服务未授权播放指定视频")
 }
 
-private fun PiliApp.videoAccount(main: Active?): Active? =
-    if (prefs.getBoolean("private", false)) null else main?.forUse(Purpose.VIDEO)
+private fun PiliApp.videoAccount(main: Active?, expected: Identity): Active? =
+    if (prefs.getBoolean("private", false)) null else accounts.playbackOwner(main, Purpose.VIDEO, expected)
 
 private suspend fun <T> Accounts.videoRequest(video: Active, params: Map<String, Any>, episode: Boolean,
                                               parse: (JSONObject, Session) -> T): T =
@@ -31,12 +35,15 @@ private suspend fun <T> Accounts.videoRequest(video: Active, params: Map<String,
             val args = params + mapOf("fnver" to 0, "fourk" to 1, "voice_balance" to 0,
                 "gaia_source" to "pre-load", "web_location" to 1315873)
             val query = signedQuery(args, video.profile.webKey, System.currentTimeMillis() / 1000)
-            parse(observing(started).signed("$path?$query", session), session)
+            val response = observing(started).signedRoot("$path?$query", session)
+            response.playbackBlock()?.let { throw AccountFailure(it) }
+            parse(response.obj("data"), session)
         }
     }
 
-internal suspend fun PiliApp.authorizedVideo(main: Active?, id: String, cid: Long, quality: Int, dash: Boolean): Stream {
-    val video = videoAccount(main) ?: return api.guest { stream(id, cid, quality, dash) }
+internal suspend fun PiliApp.authorizedVideo(main: Active?, id: String, cid: Long, quality: Int, dash: Boolean,
+                                             expected: Identity = accounts.state.value): Stream {
+    val video = videoAccount(main, expected) ?: return api.guest { stream(id, cid, quality, dash) }
     require(videoId(id) == id && cid > 0)
     val params = mapOf("bvid" to id, "cid" to cid, "qn" to quality, "fnval" to if (dash) 4048 else 1)
     return accounts.videoRequest(video, params, false) { data, session ->
@@ -48,8 +55,9 @@ internal suspend fun PiliApp.authorizedVideo(main: Active?, id: String, cid: Lon
     }
 }
 
-internal suspend fun PiliApp.authorizedEpisode(main: Active?, episode: Episode, quality: Int, dash: Boolean, sid: Long = 0): EpisodeMedia {
-    val video = videoAccount(main) ?: return api.guest { episodeMedia(episode, quality, dash, sid) }
+internal suspend fun PiliApp.authorizedEpisode(main: Active?, episode: Episode, quality: Int, dash: Boolean, sid: Long = 0,
+                                               expected: Identity = accounts.state.value): EpisodeMedia {
+    val video = videoAccount(main, expected) ?: return api.guest { episodeMedia(episode, quality, dash, sid) }
     if (!episode.available || episode.id <= 0 || episode.cid <= 0) throw AccountFailure("服务未授权播放指定分集")
     val params = mapOf("ep_id" to episode.id, "cid" to episode.cid, "qn" to quality, "fnval" to if (dash) 4048 else 1,
         "biz_type" to "ogv", "scene" to "normal", "from_client" to "BROWSER", "drm_tech_type" to 0, "app_id" to 100)
@@ -62,8 +70,9 @@ internal suspend fun PiliApp.authorizedEpisode(main: Active?, episode: Episode, 
     }
 }
 
-internal suspend fun PiliApp.authorizedCast(main: Active?, target: CastTarget, quality: Int): CastStream {
-    val video = videoAccount(main) ?: return api.guest { castStream(target, quality) }
+internal suspend fun PiliApp.authorizedCast(main: Active?, target: CastTarget, quality: Int,
+                                            expected: Identity = accounts.state.value): CastStream {
+    val video = videoAccount(main, expected) ?: return api.guest { castStream(target, quality) }
     return cancellableCalls { started ->
         if (video.session.refresh.isNotEmpty()) accounts.ensureGrant(video, Purpose.VIDEO, started)
         accounts.scopedFor(video, Purpose.VIDEO) { session ->
@@ -75,7 +84,10 @@ internal suspend fun PiliApp.authorizedCast(main: Active?, target: CastTarget, q
                 params["mobile_access_key"] = session.accessKey
             }
             val args = castSignedArgs(params, System.currentTimeMillis() / 1000).toMap()
-            val data = observing(started).signed("/x/tv/playurl", session, args)
+            val response = observing(started).signedRoot("/x/tv/playurl", session, args)
+            response.playbackBlock()?.let { throw AccountFailure(it) }
+            response.requireCastAllowed()
+            val data = response.obj("data")
             data.checkSource(target.cid)
             if (data.has("object_id") && data.optLong("object_id") != target.objectId)
                 throw AccountFailure("服务未返回指定投屏视频")

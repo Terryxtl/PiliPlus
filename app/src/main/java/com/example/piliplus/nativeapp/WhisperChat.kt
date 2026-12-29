@@ -283,7 +283,7 @@ internal fun WhisperConversation(active: Active, talker: Long, name: String, ope
         Heading(name, leave) {
             if (!group) IconButton({ open("user:$talker") }) { Icon(Icons.Default.Person, "查看空间") }
             TextButton({ fetch(true) }, enabled = !page.busy && !self) { Text("刷新") }
-            if (!group) WhisperChatSettingsButton(talker, open) else GroupAuthors(active, page.rows, open)
+            if (!group) WhisperChatSettingsButton(talker, open) else GroupAuthors(active, talker, page, open, ::fetch)
         }
         if (self) {
             Text("不能给自己发私信", Modifier.padding(16.dp))
@@ -358,7 +358,7 @@ internal fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
 @Composable
 private fun WhisperBubble(active: Active, open: Open, row: WhisperMessage, peer: String, recall: () -> Unit, view: (WhisperImage) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val tip = row.type == 18
+    val tip = row.notice
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalAlignment = when {
             tip -> Alignment.CenterHorizontally

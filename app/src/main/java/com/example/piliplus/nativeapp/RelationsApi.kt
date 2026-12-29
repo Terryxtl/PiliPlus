@@ -158,7 +158,13 @@ internal fun AccountApi.tagMembers(session: Session, tag: Long, page: Int, frequ
 
 internal fun AccountApi.relationState(session: Session, mid: Long): RelationState {
     validUser(mid)
-    return parseRelationState(signed("/x/relation", session, mapOf("fid" to mid)))
+    require(mid != session.mid)
+    val data = signed("/x/relation", session, mapOf("fid" to mid))
+    if (data.str("mid").toLongOrNull() != mid || data.optInt("attribute", -1) !in listOf(0, 1, 2, 6, 128))
+        throw AccountFailure("未确认目标用户的关注关系")
+    val relation = parseRelationState(data)
+    // Some responses represent special attention separately from the custom tags.
+    return if (relation.special) relation.copy(tags = relation.tags + (-10L)) else relation
 }
 
 // ---- Signed-in writes (call only after ConfirmWrite) ----

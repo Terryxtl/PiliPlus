@@ -95,6 +95,15 @@ internal class VideoPlaylist(private val app: PiliApp, private val owner: Long) 
         changes.apply()
     }
 
+    fun move(id: String, to: Int) {
+        val index = videos.indexOfFirst { it.id == id }
+        if (index < 0 || to !in videos.indices || index == to) return
+        val order = videos.toMutableList()
+        val moved = order.removeAt(index)
+        order.add(to, moved)
+        replace(order)
+    }
+
     fun mark(id: String, cid: Long) {
         if (canResume && videos.any { it.id == id } && cid > 0)
             prefs.edit().putString("current", id).putLong("cid", cid).apply()
@@ -117,6 +126,11 @@ internal class VideoPlaylist(private val app: PiliApp, private val owner: Long) 
 @Composable
 internal fun PlaylistPanel(list: VideoPlaylist, current: String?, open: Open, dismiss: () -> Unit) {
     val videos = list.videos
+    var editing by remember(list) { mutableStateOf(false) }
+    if (editing) {
+        PlaylistEditor(list, current) { editing = false }
+        return
+    }
     AlertDialog(dismiss, title = { Text("播放列表 (${videos.size})") }, text = {
         Column {
             if (videos.isEmpty()) Text("可从视频简介加入播放列表")
@@ -124,6 +138,7 @@ internal fun PlaylistPanel(list: VideoPlaylist, current: String?, open: Open, di
                 Row {
                     TextButton({ list.replace(videos.reversed()) }) { Text("倒序") }
                     TextButton(list::share) { Text("分享列表") }
+                    TextButton({ editing = true }) { Text("编辑") }
                 }
                 val index = videos.indexOfFirst { it.id == current }.coerceAtLeast(0)
                 LazyColumn(Modifier.heightIn(max = 340.dp), state = rememberLazyListState(index)) {
@@ -146,6 +161,52 @@ internal fun PlaylistPanel(list: VideoPlaylist, current: String?, open: Open, di
             list.route()?.let(open)
         }) { Text("继续列表") }
     }, dismissButton = { TextButton(dismiss) { Text("关闭") } })
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlaylistEditor(list: VideoPlaylist, current: String?, close: () -> Unit) {
+    val videos = list.videos
+    var query by remember { mutableStateOf("") }
+    var clear by remember { mutableStateOf(false) }
+    if (clear) {
+        AlertDialog({ clear = false }, title = { Text("清空本机播放列表？") },
+            text = { Text("当前播放项会保留，不影响云端。") },
+            confirmButton = { TextButton({
+                list.replace(videos.filter { it.id == current })
+                close()
+            }) { Text("确认清空") } },
+            dismissButton = { TextButton({ clear = false }) { Text("取消") } })
+        return
+    }
+    val found = remember(videos, query) {
+        videos.withIndex().filter { it.value.title.contains(query, true) || it.value.id.contains(query, true) }
+    }
+    ModalBottomSheet(onDismissRequest = close,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).imePadding()) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton({ clear = true }, enabled = videos.any { it.id != current }) { Text("清空列表") }
+                TextButton(close) { Text("完成") }
+            }
+            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(),
+                label = { Text("搜索标题或 BV 号") }, singleLine = true)
+            if (found.isEmpty()) Text("暂无匹配结果")
+            val state = key(query) { rememberLazyListState() }
+            LazyColumn(Modifier.heightIn(max = 360.dp), state = state) {
+                items(found, key = { it.value.id }) { (i, video) ->
+                    Text("${i + 1}. ${video.title}", maxLines = 2)
+                    Row(Modifier.fillMaxWidth()) {
+                        TextButton({ list.move(video.id, 0) }, Modifier.weight(1f), enabled = i > 0) { Text("置顶") }
+                        TextButton({ list.move(video.id, i - 1) }, Modifier.weight(1f), enabled = i > 0) { Text("上移") }
+                        TextButton({ list.move(video.id, i + 1) }, Modifier.weight(1f), enabled = i < videos.lastIndex) { Text("下移") }
+                        TextButton({ list.replace(videos - video) }, Modifier.weight(1f), enabled = video.id != current) { Text("移出") }
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -189,6 +250,7 @@ internal fun rememberRelated(id: String, seen: Set<String>, enabled: Boolean, sw
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val owner = signedIn()
+    val reader = purposeReader()
     var fetching by remember(id) { mutableStateOf(false) }
     val stillEnabled by rememberUpdatedState(enabled)
     val nextVideo by rememberUpdatedState(switch)
@@ -197,7 +259,7 @@ internal fun rememberRelated(id: String, seen: Set<String>, enabled: Boolean, sw
             fetching = true
             scope.launch {
                 try {
-                    val next = app.api.guest { relatedFor(id, app.relatedRules(owner)) }.firstOrNull { it.id != id && it.id !in seen && videoId(it.id) == it.id }
+                    val next = reader.read { relatedFor(id, app.relatedRules(owner)) }.firstOrNull { it.id != id && it.id !in seen && videoId(it.id) == it.id }
                     if (!stillEnabled) return@launch
                     if (next != null) nextVideo(next.id) else app.note("暂无可连播的相关推荐")
                 } catch (e: CancellationException) {

@@ -32,6 +32,8 @@ data class Representation(val id: Int, val url: String, val bandwidth: Int, val 
         30216 -> "64K"
         30232 -> "132K"
         30280 -> "192K"
+        30250 -> "杜比全景声"
+        30255 -> "杜比全景声 30255"
         30251 -> "Hi-Res无损"
         else -> if (bandwidth > 0) (bandwidth / 1000).toString() + " kbps" else "默认"
     }
@@ -61,16 +63,43 @@ fun JSONObject.requirePublic() {
     if (restricted()) throw IOException("服务要求授权或受保护播放，无法公开播放")
 }
 
+// Transport metadata alone is not a license. Never request a clear fallback for protected media.
+private val protectionFields = listOf("drm", "drm_info", "drmInfo", "contentProtection", "content_protection",
+    "ContentProtection", "pssh", "kid", "license_url", "widevine", "drmKey", "key_id", "encryption")
+private val protectionFlags = listOf("is_drm", "drm_type", "drm_tech_type", "isDrm", "encrypted",
+    "is_encrypted", "isEncrypted", "is_drm_video", "is_encrypted_video")
+private val blockedFlags = listOf("is_trial", "trial", "is_preview", "is_preview_only", "need_login",
+    "is_login_required", "need_pay", "need_vip", "vip_only", "is_pay", "is_paid_content", "area_limit")
+private val off = setOf<Any?>(0, 0L, false, "0", "false")
+
+internal fun JSONObject.playbackBlock(): String? {
+    for (node in listOfNotNull(this, optJSONObject("rights"), optJSONObject("user_status"))) {
+        if (protectionFields.any { !node.isNull(it) } || protectionFlags.any { node.has(it) && node.opt(it) !in off })
+            return "服务要求受保护播放，未提供可用的 DRM 授权"
+        if (node.flag("need_login") || node.flag("is_login_required")) return "服务要求登录，请检查视频取流账号"
+        if (node.flag("area_limit") || node.flag("is_area_limit")) return "服务限制了当前地区播放"
+        if (node.has("can_watch") && node.opt("can_watch") !in listOf(1, 1L, true, "1") ||
+            blockedFlags.any { node.has(it) && node.opt(it) !in off } || !node.canWatch())
+            return "服务未授权完整播放，请检查账号权益"
+    }
+    return null
+}
+
+internal fun JSONObject.playbackAllowed() = playbackBlock() == null
+internal fun JSONObject.requirePlayable() {
+    playbackBlock()?.let { throw IOException(it) }
+}
+
 @JvmOverloads
 fun JSONObject.playable(quality: Int, supported: Set<VideoCodec> = playbackCodecs(),
                         allowed: (String) -> Boolean = { true }): Stream {
-    checkAccess()
+    requirePlayable()
     val dash = obj("dash")
-    dash.checkAccess()
-    val unavailable = list("support_formats").filterNot { it.canWatch() }.map { it.optInt("quality") }
+    dash.requirePlayable()
+    val unavailable = list("support_formats").filterNot { it.playbackAllowed() }.map { it.optInt("quality") }
     fun JSONObject.track(codec: VideoCodec? = null): Representation? {
         val url = str("baseUrl").ifEmpty { str("base_url") }.https()
-        if (!canWatch() || url.toHttpUrlOrNull() == null || !allowed(url)) return null
+        if (!playbackAllowed() || url.toHttpUrlOrNull() == null || !allowed(url)) return null
         return Representation(optInt("id"), url, optInt("bandwidth"), codec)
     }
     val videos = dash.list("video").mapNotNull { item ->
@@ -87,7 +116,7 @@ fun JSONObject.playable(quality: Int, supported: Set<VideoCodec> = playbackCodec
         return Stream(listOf(chosen.url), audio.firstOrNull()?.url, chosen.id, options, videos, audio)
     }
     val segments = list("durl")
-    val urls = segments.map { it.checkAccess(); it.str("url").https() }
+    val urls = segments.map { it.requirePlayable(); it.str("url").https() }
     val times = segments.map { it.optLong("length") }
     if (urls.isEmpty() || urls.any { it.toHttpUrlOrNull() == null || !allowed(it) } || optInt("quality") in unavailable ||
         (urls.size > 1 && times.any { it <= 0 })) throw IOException("服务未提供可播放的公开视频流")

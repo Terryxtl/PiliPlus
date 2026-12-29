@@ -31,6 +31,7 @@ internal suspend fun streamLive(
     status: suspend (String) -> Unit, receive: suspend (List<LiveEvent>) -> Unit
 ) {
     var attempt = 0
+    var server = 0
     while (currentCoroutineContext().isActive) {
         try {
             val info = try {
@@ -42,7 +43,7 @@ internal suspend fun streamLive(
                 status(e.readable())
                 return
             }
-            openLive(room, info, attempt, sockets) { events ->
+            openLive(room, info, server, sockets) { events ->
                 if (events.any { it is LiveEvent.Auth }) status("实时弹幕已连接")
                 if (events.any { it is LiveEvent.Heartbeat }) attempt = 0
                 receive(events)
@@ -53,6 +54,7 @@ internal suspend fun streamLive(
         } catch (e: LiveDisconnected) {
             if (attempt >= 5) break
             status("弹幕连接中断，正在重连（${attempt + 1}/5）")
+            server++
             delay(1000L shl attempt++)
         } catch (e: LiveDenied) {
             status("服务拒绝了弹幕连接")
@@ -72,6 +74,7 @@ private suspend fun openLive(
         .header("Origin", "https://live.bilibili.com").header("User-Agent", AGENT).build()
     val socket = factory.newWebSocket(request, object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            if (!info.valid()) { frames.close(LiveDenied()); return }
             if (!webSocket.send(info.auth(room))) frames.close(LiveDisconnected())
         }
 
@@ -96,13 +99,16 @@ private suspend fun openLive(
     try {
         val first = withTimeoutOrNull(12_000) { frames.receive() } ?: throw LiveDisconnected()
         val greeting = decodeLive(first.toByteArray(), room)
-        if ((greeting.firstOrNull() as? LiveEvent.Auth)?.accepted != true) throw LiveDenied()
+        if ((greeting.firstOrNull() as? LiveEvent.Auth)?.accepted != true ||
+            greeting.any { it is LiveEvent.Auth && !it.accepted }) throw LiveDenied()
         emit(greeting)
+        if (LiveEvent.Ended in greeting) return@coroutineScope
         val answered = AtomicBoolean(true)
         val heartbeat = launch {
             var seq = 1
             while (isActive) {
                 delay(30_000)
+                if (!info.valid()) { frames.close(LiveDenied()); break }
                 if (!answered.getAndSet(false) || !socket.send(livePacket(2, seq = seq++))) {
                     frames.close(LiveDisconnected())
                     break

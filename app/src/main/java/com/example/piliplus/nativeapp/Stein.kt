@@ -19,12 +19,23 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal data class SteinChoice(val id: Long, val cid: Long, val option: String)
-internal data class SteinEdge(val version: Long, val choices: List<SteinChoice>)
+internal data class SteinEdge(val version: Long, val choices: List<SteinChoice>, val window: LongRange? = null)
+
+// cc14046 only consumes the first question on completion. A bounded, absolute
+// millisecond window can additionally offer its choices during playback. No implicit
+// action, default submission, script, or remote state change happens on timeout.
+private fun JSONObject.choiceWindow(): LongRange? {
+    val question = obj("edges").list("questions").firstOrNull() ?: return null
+    if (question.has("start_time_r") || question.has("condition")) return null
+    val start = question.str("start_time").toLongOrNull()?.takeIf { it in 0..MAX_POSITION } ?: return null
+    val length = question.str("duration").toLongOrNull()?.takeIf { it in 250..120000 } ?: return null
+    return start until start + length
+}
 
 // Upstream cc14046, pages/video/view.dart: the first question at completion.
 // Never interpret arbitrary node actions, expressions, URLs or malformed options.
 internal fun parseChoices(data: JSONObject): List<SteinChoice> {
-    data.requirePublic()
+    data.requirePlayable()
     if (data.isNull("edges")) {
         require(data.has("edges") || data.str("edge_id").positiveId() != null ||
             data.optBoolean("is_leaf") || data.optInt("is_leaf") == 1)
@@ -34,8 +45,12 @@ internal fun parseChoices(data: JSONObject): List<SteinChoice> {
     if (edges.isNull("questions")) return emptyList()
     val questions = edges.getJSONArray("questions")
     if (questions.length() == 0) return emptyList()
-    val choices = questions.getJSONObject(0).getJSONArray("choices")
+    edges.requirePlayable()
+    val question = questions.getJSONObject(0)
+    question.requirePlayable()
+    val choices = question.getJSONArray("choices")
     return choices.objects().mapNotNull {
+        if (!it.playbackAllowed() || it.str("condition").isNotBlank()) return@mapNotNull null
         val id = it.str("id").positiveId() ?: return@mapNotNull null
         val cid = it.str("cid").positiveId() ?: return@mapNotNull null
         val option = (it.opt("option") as? String)?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
@@ -57,7 +72,7 @@ internal fun Bili.readEdge(bvid: String, node: SteinNode): SteinEdge {
     val data = api("/x/stein/edgeinfo_v2", *params.toTypedArray()).getJSONObject("data")
     if (data.has("cid")) require(data.str("cid").positiveId() == node.cid)
     if (node.edgeId != null && !data.isNull("edge_id")) require(data.str("edge_id").positiveId() == node.edgeId)
-    return SteinEdge(version, parseChoices(data))
+    return SteinEdge(version, parseChoices(data), data.choiceWindow())
 }
 
 // Each traversal owns its own request and player, even for loops sharing a CID.
@@ -168,6 +183,33 @@ internal suspend fun PiliApp.storyPath(detail: Detail, index: Int, route: String
         if (encoded != null && active()) path.restore(api, id, encoded)
     }
     return path
+}
+
+@Composable
+internal fun BoxScope.SteinPrompt(path: SteinPath, visit: SteinVisit, player: Player) {
+    val edge = visit.result?.getOrNull() ?: return
+    val window = edge.window ?: return
+    if (edge.choices.isEmpty()) return
+    var seconds by remember(visit) { mutableIntStateOf(0) }
+    LaunchedEffect(player, visit, window) {
+        while (true) {
+            val time = player.currentPosition
+            seconds = if (player.playbackState == Player.STATE_READY && time in window)
+                ((minOf(window.last + 1, player.duration) - time + 999) / 1000).coerceAtLeast(0).toInt() else 0
+            kotlinx.coroutines.delay(100)
+        }
+    }
+    if (seconds > 0) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+        .background(Color.Black.copy(alpha = .8f)).verticalScroll(rememberScrollState()).padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("选择剧情 · $seconds 秒", color = Color.White)
+        edge.choices.forEach { choice ->
+            FilledTonalButton({
+                if (player.playbackState == Player.STATE_READY && player.currentPosition in window)
+                    path.select(visit, choice)
+            }) { Text(choice.option) }
+        }
+    }
 }
 
 @Composable

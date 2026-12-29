@@ -1,5 +1,6 @@
 package com.example.piliplus.nativeapp
 
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import org.json.JSONObject
@@ -17,7 +18,8 @@ internal data class OfflineEpisode(val kind: OfflineKind, val season: Long, val 
     constructor(data: JSONObject) : this(OfflineKind.valueOf(data.getString("kind")), data.getLong("season"), data.getLong("id"))
 }
 
-internal data class CacheEpisode(val target: OfflineEpisode, val bvid: String, val cid: Long, val title: String)
+internal data class CacheEpisode(val target: OfflineEpisode, val bvid: String, val cid: Long, val title: String,
+                                val number: Int, val duration: Long)
 internal data class CacheCatalog(val name: String, val episodes: List<CacheEpisode>)
 
 private fun JSONObject.permitsEpisode(course: Boolean): Boolean {
@@ -33,9 +35,12 @@ internal fun JSONObject.cacheCatalog(kind: OfflineKind, season: Long): CacheCata
     val data = getJSONObject(kind.field)
     if (!clearForOffline(course) || data.optLong("season_id") != season || !data.permitsEpisode(course) ||
         data.obj("rights").opt("can_watch") != 1) throw OfflineError("服务未明确授权本季离线缓存")
+    var number = 0
     val episodes = (listOf(data) + data.list("section")).flatMap { section ->
-        if (!section.canWatch() || !section.clearForOffline(course)) return@flatMap emptyList()
+        val permitted = section.canWatch() && section.clearForOffline(course)
         section.list("episodes").mapNotNull { row ->
+            number++
+            if (!permitted) return@mapNotNull null
             val episode = row.optLong("ep_id", row.optLong("id"))
             val cid = row.optLong("cid")
             val bvid = row.str("bvid")
@@ -46,7 +51,10 @@ internal fun JSONObject.cacheCatalog(kind: OfflineKind, season: Long): CacheCata
                 kind == OfflineKind.COURSE && !row.permitsEpisode(course)) return@mapNotNull null
             val title = listOf(row.str("title"), row.str("long_title")).filter { it.isNotEmpty() }
                 .joinToString(" · ").ifEmpty { "EP$episode" }
-            CacheEpisode(OfflineEpisode(kind, season, episode), bvid, cid, title)
+            val duration = row.optLong("duration")
+            val unit = if (course) 1000L else 1L
+            CacheEpisode(OfflineEpisode(kind, season, episode), bvid, cid, title, number,
+                if (duration in 1..(MAX_POSITION / unit)) duration * unit else 0)
         }
     }
     val cids = episodes.groupingBy { it.cid }.eachCount()
@@ -60,13 +68,14 @@ internal fun Bili.episodeDownload(task: OfflineItem): JSONObject {
     val kind = target.kind
     val course = kind == OfflineKind.COURSE
     val catalog = api(kind.view, "season_id" to target.season).cacheCatalog(kind, target.season)
-    if (catalog.episodes.none { it.target == target && it.cid == task.cid && it.bvid == task.bvid })
-        throw OfflineError("服务未明确授权此分集离线缓存")
+    val lesson = catalog.episodes.singleOrNull {
+        it.target == target && it.cid == task.cid && it.bvid == task.bvid
+    } ?: throw OfflineError("服务未明确授权此分集离线缓存")
     val response = api(kind.play, "ep_id" to target.id, "cid" to task.cid, "qn" to task.quality,
         "fnval" to if (task.options.format == OfflineFormat.MP4) 1 else 4048, "fnver" to 0)
     val result = response.getJSONObject(kind.field)
-    val video = if (kind == OfflineKind.SEASON) result.getJSONObject("video_info") else result
-    for (node in listOf(response, result, result.obj("arc"), video)) {
+    val video = if (kind == OfflineKind.SEASON || result.has("video_info")) result.getJSONObject("video_info") else result
+    for (node in listOf(response, result, result.obj("arc"), result.obj("play_view_business_info"), video)) {
         if (!node.canWatch() || !node.clearForOffline(course) ||
             node.has("ep_id") && node.optLong("ep_id") != target.id ||
             node.has("season_id") && node.optLong("season_id") != target.season ||
@@ -74,6 +83,7 @@ internal fun Bili.episodeDownload(task: OfflineItem): JSONObject {
             node.has("bvid") && node.str("bvid") != task.bvid)
             throw OfflineError("服务未提供已授权的分集缓存源")
     }
+    if (!video.has("timelength") && lesson.duration > 0) video.put("timelength", lesson.duration)
     return video
 }
 
@@ -81,8 +91,12 @@ internal fun Bili.episodeDownload(task: OfflineItem): JSONObject {
 internal fun EpisodeCacheButton(kind: OfflineKind, season: Long, current: Long?, open: Open) {
     val app = LocalApp.current
     val owner = signedIn()
-    var visible by remember(owner, season) { mutableStateOf(false) }
-    TextButton({ visible = true }) { Text(if (kind == OfflineKind.COURSE) "缓存课程" else "缓存剧集") }
+    var visible by remember(owner, owner?.session, season) { mutableStateOf(false) }
+    Row {
+        TextButton({ visible = true }) { Text(if (kind == OfflineKind.COURSE) "缓存课程" else "缓存剧集") }
+        if (kind == OfflineKind.COURSE && current == null)
+            TextButton({ open("course-cache:ss$season") }) { Text("离线选课") }
+    }
     if (!visible) return
     val dismiss = { visible = false }
     var loaded by remember { mutableStateOf<CacheCatalog?>(null) }

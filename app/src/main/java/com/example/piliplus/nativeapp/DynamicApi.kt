@@ -17,7 +17,7 @@ internal data class DynamicUser(val name: String, val mid: String, val face: Str
 /** A tappable span of [DynamicPost.text]: characters [start] until [end] open [route]. */
 internal data class DynamicLink(val start: Int, val end: Int, val route: String)
 
-internal data class DynamicPicture(val url: String, val width: Int = 0, val height: Int = 0)
+internal data class DynamicPicture(val url: String, val width: Int = 0, val height: Int = 0, val live: String? = null)
 
 /**
  * The thing a dynamic points at: a video, 专栏, live room, 番剧 and so on. [route] is a native route,
@@ -66,6 +66,7 @@ internal data class DynamicPost(
     val reserveId: Long? = null,
     val replyMode: Int = 0,
     val unknownAttachment: Boolean = false,
+    val attachments: List<DynamicAttachment> = emptyList(),
 ) {
     val editable get() = !unknownAttachment && notice.isBlank() && pictures.size <= DYN_PIC_LIMIT &&
         (type == "DYNAMIC_TYPE_WORD" || type == "DYNAMIC_TYPE_DRAW" ||
@@ -147,7 +148,7 @@ private fun JSONObject.asDynamicUser() = DynamicUser(str("name").ifBlank { str("
 
 internal data class DynamicRichText(val text: String, val links: List<DynamicLink>)
 
-internal fun dynamicRichText(nodes: List<JSONObject>, fallback: String): DynamicRichText {
+internal fun dynamicRichText(nodes: List<JSONObject>, fallback: String, postId: String = ""): DynamicRichText {
     if (nodes.isEmpty()) return DynamicRichText(fallback.trimEnd(), emptyList())
     val out = StringBuilder()
     val links = mutableListOf<DynamicLink>()
@@ -170,10 +171,15 @@ internal fun dynamicRichText(nodes: List<JSONObject>, fallback: String): Dynamic
             "RICH_TEXT_NODE_TYPE_CV" -> rid.toLongOrNull()?.takeIf { it > 0 }?.let { "article:$it" } ?: dynamicLink(jump)
             "RICH_TEXT_NODE_TYPE_OGV_SEASON" -> rid.toLongOrNull()?.takeIf { it > 0 }?.let { "ss:$it" } ?: dynamicLink(jump)
             "RICH_TEXT_NODE_TYPE_OGV_EP" -> rid.toLongOrNull()?.takeIf { it > 0 }?.let { "ep:$it" } ?: dynamicLink(jump)
-            // Upstream searches the #tag#; only real topic pages become links here.
-            "RICH_TEXT_NODE_TYPE_TOPIC" -> topicRoute(jump.https())
+            "RICH_TEXT_NODE_TYPE_TOPIC" -> topicRoute(jump.https()) ?: shown.removeSurrounding("#")
+                .trim().takeIf { it.isNotEmpty() && it.length <= 100 }?.let(::searchRoute)
+            "RICH_TEXT_NODE_TYPE_LOTTERY" -> postId.takeIf(::validDynamicId)
+                ?.let { "https://www.bilibili.com/h5/lottery/result?business_id=$it" }
+            "RICH_TEXT_NODE_TYPE_GOODS" -> cardRoute(jump)
+            "RICH_TEXT_NODE_TYPE_VIEW_PICTURE" -> rid.takeIf { validDynamicId(it) && node.list("pics").isEmpty() }
+                ?.let { "dynamicPictures:$it" }
             "RICH_TEXT_NODE_TYPE_WEB" -> dynamicLink(jump.ifEmpty { original })
-            "RICH_TEXT_NODE_TYPE_VOTE", "RICH_TEXT_NODE_TYPE_LOTTERY", "RICH_TEXT_NODE_TYPE_VIEW_PICTURE" -> null
+            "RICH_TEXT_NODE_TYPE_VOTE" -> null
             else -> dynamicLink(jump)
         }.orEmpty()
         val start = out.length
@@ -190,7 +196,18 @@ internal fun dynamicRichText(nodes: List<JSONObject>, fallback: String): Dynamic
 
 private fun picturesOf(list: List<JSONObject>, key: String) = list.mapNotNull { pic ->
     articleImage(pic.str(key).ifEmpty { pic.str("url").ifEmpty { pic.str("src") } })
-        ?.let { DynamicPicture(it, pic.optInt("width"), pic.optInt("height")) }
+        ?.let { DynamicPicture(it, pic.optInt("width"), pic.optInt("height"), pictureSource(pic.str("live_url"), true)) }
+}
+
+internal const val DYNAMIC_PICTURES = "/x/polymer/web-dynamic/v1/detail/pic"
+
+internal suspend fun PiliApp.dynamicPictures(active: Active?, id: String): List<DynamicPicture> {
+    require(validDynamicId(id))
+    val query = mapOf("id" to id, "web_location" to "333.1368")
+    val response = if (active == null) api.guest { api(DYNAMIC_PICTURES, *query.toList().toTypedArray()) }
+        else socialRead(active) { signedRoot(DYNAMIC_PICTURES, it, query) }
+    return picturesOf(response.list("data"), "src").distinctBy { it.url }
+        .ifEmpty { throw AccountFailure("没有可查看的图片") }
 }
 
 private fun cover(raw: String) = articleImage(raw).orEmpty()
@@ -287,11 +304,6 @@ private fun additionalTarget(additional: JSONObject): DynamicTarget? {
         val joined = vote.optLong("join_num")
         if (title.isNotBlank()) return DynamicTarget("投票", title, "", if (joined > 0) "${countText(joined)}人参与" else "")
     }
-    additional.optJSONObject("common")?.let { common ->
-        val title = common.str("title").decodeEntities()
-        if (title.isNotBlank()) return DynamicTarget(common.str("head_text").ifBlank { "相关" }, title, cover(common.str("cover")),
-            common.str("desc1"), dynamicLink(common.str("jump_url")))
-    }
     return null
 }
 
@@ -308,8 +320,8 @@ internal fun parseDynamic(item: JSONObject, nested: Boolean = false): DynamicPos
     val desc = dynamic.obj("desc")
     val summary = opus.obj("summary")
     val nodes = desc.list("rich_text_nodes")
-    var rich = dynamicRichText(nodes, desc.str("text"))
-    if (rich.text.isBlank()) rich = dynamicRichText(summary.list("rich_text_nodes"), summary.str("text"))
+    var rich = dynamicRichText(nodes, desc.str("text"), item.str("id_str"))
+    if (rich.text.isBlank()) rich = dynamicRichText(summary.list("rich_text_nodes"), summary.str("text"), item.str("id_str"))
     val pictures = (picturesOf(opus.list("pics"), "url") + picturesOf(major.obj("draw").list("items"), "src") +
         (nodes + summary.list("rich_text_nodes")).filter { it.str("type") == "RICH_TEXT_NODE_TYPE_VIEW_PICTURE" }
             .flatMap { picturesOf(it.list("pics"), "src") }).distinctBy { it.url }
@@ -344,7 +356,8 @@ internal fun parseDynamic(item: JSONObject, nested: Boolean = false): DynamicPos
         links = rich.links,
         pictures = pictures,
         target = target,
-        extra = additionalTarget(dynamic.obj("additional")),
+        extra = additionalTarget(additional).takeIf { notice.isBlank() },
+        attachments = if (notice.isBlank()) dynamicAttachments(additional) else emptyList(),
         original = if (nested) null else item.optJSONObject("orig")?.let { parseDynamic(it, true) },
         forwards = stat.obj("forward").optLong("count"),
         comments = stat.obj("comment").optLong("count"),
@@ -359,8 +372,10 @@ internal fun parseDynamic(item: JSONObject, nested: Boolean = false): DynamicPos
             ?.biz?.toLongOrNull()?.takeIf { it > 0 },
         editParts = parts,
         reserveId = additional.obj("reserve").idOf("rid"),
-        unknownAttachment = additional.length() > 0 && additional.obj("vote").idOf("vote_id") == null &&
-            additional.obj("reserve").idOf("rid") == null,
+        unknownAttachment = additional.length() > 0 && (
+            additional.str("type") !in setOf("", "ADDITIONAL_TYPE_VOTE", "ADDITIONAL_TYPE_RESERVE") ||
+                additional.keys().asSequence().any { it !in setOf("type", "vote", "reserve") && !additional.isNull(it) } ||
+                (additional.obj("vote").idOf("vote_id") == null && additional.obj("reserve").idOf("rid") == null)),
         replyMode = when {
             basic.optInt("close_comment") == 1 || stat.obj("comment").optBoolean("forbidden") -> 1
             basic.optInt("up_choose_comment") == 1 -> 2

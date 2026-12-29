@@ -88,11 +88,11 @@ private fun Bili.pagedReplies(oid: Long, type: Int, sort: ReplySort, page: Int):
     return ReplyPage(replies.withoutPinned(pinned), pinned, total, if (end) null else ReplyCursor.Page(page + 1))
 }
 
-/** 楼中楼: the replies under [root], oldest first, 20 a page. */
-internal fun Bili.replyThread(oid: Long, type: Int, root: Long, page: Int = 1): ReplyThread {
+/** 楼中楼: the replies under [root], sorted by the server, 20 a page. */
+internal fun Bili.replyThread(oid: Long, type: Int, root: Long, page: Int = 1, sort: ReplySort = ReplySort.HOT): ReplyThread {
     require(oid > 0 && root > 0) { "无效的评论" }
     val data = api("/x/v2/reply/reply", "oid" to oid, "root" to root, "pn" to page, "ps" to 20,
-        "type" to type, "sort" to 1).obj("data")
+        "type" to type, "sort" to sort.legacy).obj("data")
     val info = data.obj("page")
     val replies = data.list("replies").map { it.reply(nested = true) }
     val head = data.optJSONObject("root")?.reply(nested = true)?.takeIf { it.id != 0L }

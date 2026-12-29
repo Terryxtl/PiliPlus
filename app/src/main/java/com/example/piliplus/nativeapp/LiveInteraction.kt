@@ -39,7 +39,7 @@ internal fun RoomInteractions(room: Room, feed: LiveFeed, open: Open) {
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         if (room.uid > 0) TextButton({ panel = true }) { Text("粉丝勋章") }
         TextButton({ launchFans = false }) { Text("送礼与醒目留言") }
-        if (active != null && room.uid > 0) RoomLike(active, room)
+        liveViewer()?.let { if (room.uid > 0) RoomLike(it, room) }
     }
     val fans = launchFans
     if (fans != null) {
@@ -74,10 +74,11 @@ internal fun RoomInteractions(room: Room, feed: LiveFeed, open: Open) {
 @Composable
 private fun RoomMedalActions(anchor: Long, active: Active, feed: LiveFeed) {
     val app = LocalApp.current
+    val sameViewer = liveViewer() === active
     var revision by remember { mutableIntStateOf(0) }
     Load(Triple(active, anchor, revision), { app.accounts.scoped(active) { roomMedals(it, anchor) } }) { medals ->
         fun latest(value: RoomBadge?): RoomBadge? = value?.let { old ->
-            feed.medalUpdate?.takeIf { it.anchor == old.anchor && it.id == old.id } ?: old
+            feed.medalUpdate?.takeIf { sameViewer && it.anchor == old.anchor && it.id == old.id } ?: old
         }
         val current = latest(medals.wearing)
         val shown = latest(medals.shown) ?: current
@@ -120,7 +121,7 @@ internal fun AccountApi.reportSuper(session: Session, room: Long, card: LiveSupe
 internal fun SuperReport(room: Long, card: LiveSuper) {
     val app = LocalApp.current
     val active = signedIn() ?: return
-    if (card.ts <= 0 || card.token.isBlank()) return
+    if (liveViewer() !== active || card.ts <= 0 || card.token.isBlank()) return
     var reason by remember(active, card) { mutableIntStateOf(-2) }
     TextButton({ reason = -1 }) { Text("举报醒目留言") }
     if (reason == -1) AlertDialog({ reason = -2 }, title = { Text("举报原因") }, text = {
@@ -161,8 +162,8 @@ private fun RoomLike(active: Active, room: Room) {
     }
     if (confirm) {
         val total = count
-        ConfirmWrite("向主播点赞？", "${room.title} · $total 次", "确认点赞", { confirm = false }, {
-            app.accounts.scoped(active) { likeLiveRoom(it, room, active.profile.webKey, total) }
+        ConfirmWrite("向主播点赞？", "${room.title} · $total 次 · UID ${active.profile.mid}", "确认点赞", { confirm = false }, {
+            app.accounts.scopedFor(active, Purpose.HISTORY) { likeLiveRoom(it, room, active.profile.webKey, total) }
         }) { confirm = false; count = 0; app.note("点赞成功") }
     }
 }

@@ -30,7 +30,13 @@ data class DmMotion internal constructor(
         if (ms >= delay + travel || distances.last() == 0f) return points.last()
         val progress = (ms - delay).toFloat() / travel
         val target = distances.last() * if (linear) progress else progress * (2f - progress)
-        val index = distances.indexOfFirst { it >= target }
+        var left = 0
+        var right = points.lastIndex
+        while (left < right) {
+            val mid = (left + right) ushr 1
+            if (distances[mid] < target) left = mid + 1 else right = mid
+        }
+        val index = left
         if (index < 1) return points.first()
         val t = (target - distances[index - 1]) / (distances[index] - distances[index - 1])
         val a = points[index - 1]
@@ -38,8 +44,6 @@ data class DmMotion internal constructor(
         return DmPoint(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
     }
 }
-
-private val pathPoint = Regex("""[ML]\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*""")
 
 internal fun Bullet.decodeMotion(): Bullet? {
     if (mode != 7) return this
@@ -64,8 +68,8 @@ internal fun Bullet.decodeMotion(): Bullet? {
         fun number(i: Int, fallback: Float = 0f) =
             field(i).ifBlank { fallback.toString() }.toFloat().also { require(it.isFinite()) }
         fun flag(i: Int) = field(i) != "0" && !field(i).equals("false", true)
-        fun point(x: Float, y: Float, pixel: Boolean = false): DmPoint {
-            val p = if (pixel || x !in 0f..1f || y !in 0f..1f) DmPoint(x / 672f, y / 438f) else DmPoint(x, y)
+        fun point(x: Float, y: Float): DmPoint {
+            val p = if (x !in 0f..1f || y !in 0f..1f) DmPoint(x / 672f, y / 438f) else DmPoint(x, y)
             require(p.x in -5f..5f && p.y in -5f..5f)
             return p
         }
@@ -83,18 +87,7 @@ internal fun Bullet.decodeMotion(): Bullet? {
             val x = number(0)
             val y = number(1)
             listOf(point(x, y), point(number(7, x), number(8, y)))
-        } else {
-            require(path.startsWith('M'))
-            var cursor = 0
-            buildList {
-                while (cursor < path.length) {
-                    require(size < 128)
-                    val match = requireNotNull(pathPoint.matchAt(path, cursor))
-                    add(point(match.groupValues[1].toFloat(), match.groupValues[2].toFloat(), true))
-                    cursor = match.range.last + 1
-                }
-            }
-        }
+        } else dmPath(path)
         copy(message = label, motion = DmMotion(duration, delay, travel, alpha.first(), alpha.last(),
             number(5) % 360, number(6) % 360, flag(11), field(12).take(32), flag(13), points))
     } catch (_: Exception) {

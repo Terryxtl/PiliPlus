@@ -58,6 +58,13 @@ internal fun AccountApi.updateProfileField(session: Session, account: MyAccount,
     if (!session.canUseApp()) throw AccountFailure("需要有效的客户端登录")
     val value = raw.trim()
     (field.issue(value, field.value(account)) ?: account.coinIssue(field))?.let { throw AccountFailure(it) }
+    if (field == SpaceField.NAME) {
+        // Recheck before a potentially billable operation. A changed quote needs fresh consent.
+        val latest = myAccount(session)
+        if (latest.name != account.name || latest.nickFree != account.nickFree)
+            throw AccountFailure("昵称或免费改名资格已变更，请重新打开资料")
+        latest.coinIssue(field)?.let { throw AccountFailure(it) }
+    }
     val (key, datum) = when (field) {
         SpaceField.NAME -> "uname" to value
         SpaceField.BIRTHDAY -> "birthday" to value

@@ -44,22 +44,25 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun ReplyList(oid: Long, type: Int, open: Open, modifier: Modifier = Modifier,
-              initialRoot: Long? = null, initialReply: Long? = null, ownerMid: Long = 0) {
+              initialRoot: Long? = null, initialReply: Long? = null, ownerMid: Long = 0, introduction: String = "") {
     val active = signedIn()
     key(oid, type, active?.profile?.mid, initialRoot, initialReply) {
-        ReplyArea(oid, type, open, modifier, initialRoot, initialReply, ownerMid)
+        ReplyArea(oid, type, open, modifier, initialRoot, initialReply, ownerMid, introduction)
     }
 }
 
 @Composable
 private fun ReplyArea(oid: Long, type: Int, open: Open, modifier: Modifier, initialRoot: Long?, initialReply: Long?,
-                      ownerMid: Long) {
+                      ownerMid: Long, introduction: String) {
     val preferences = rememberSettings(LocalApp.current.prefs)
     if (type == 1 && !AppSettings.comments.read(preferences)) {
         Box(modifier, contentAlignment = Alignment.Center) { Text("已在评论设置中关闭视频评论") }
         return
     }
-    val filters = remember(preferences) { CommentPreferences(preferences) }
+    var blocked by remember { mutableStateOf(emptySet<Long>()) }
+    val filters = remember(preferences, introduction, blocked) {
+        CommentPreferences(preferences, if (type == 1) introduction else "", blocked)
+    }
     var sort by rememberSaveable(oid, type, AppSettings.sort.read(preferences)) { mutableIntStateOf(AppSettings.sort.read(preferences)) }
     var thread by rememberSaveable(oid, type, initialRoot) { mutableStateOf(initialRoot) }
     // The tapped comment, shown at the top of the thread until the thread itself has loaded.
@@ -112,7 +115,7 @@ private fun ReplyArea(oid: Long, type: Int, open: Open, modifier: Modifier, init
         { word = it.lineSequence().firstOrNull(String::isNotBlank).orEmpty() }, { r ->
         locate = r.root.takeIf { it > 0 } ?: r.id
         thread = null
-    }) { r, op ->
+    }, { mid -> blocked = blocked + mid }) { r, op ->
         when (op) {
             ReplyOperation.PIN, ReplyOperation.UNPIN -> {
                 val previous = pager.pinned.filterNot { it.id == r.id }.map { it.copy(pinned = false) }
@@ -303,6 +306,12 @@ private class ReplyPager<C : Any>(start: C) {
     private var lastPage: List<Long>? = null
 
     suspend fun more(fetch: suspend (C) -> ReplyChunk<C>) {
+        // The reads switch to IO themselves. Resume on the Android main looper
+        // before publishing votes, rows, pagination and loading state to Compose.
+        withContext(Dispatchers.Main.immediate) { loadPage(fetch) }
+    }
+
+    private suspend fun loadPage(fetch: suspend (C) -> ReplyChunk<C>) {
         val cursor = next ?: return
         if (loading) return
         loading = true
@@ -375,8 +384,10 @@ private fun ReplyMainPane(oid: Long, type: Int, sort: ReplySort, pager: ReplyPag
     val more = { scope.launch { pager.more(fetch) }; Unit }
     val resume = LocatePages(pager, locate, fetch)
     val hidden = LocalHiddenReplies.current
-    val pinned = filters.filter(pager.pinned.visibleReplies(hidden))
-    val rows = filters.filter(pager.items.visibleReplies(hidden))
+    var reveal by remember(pager, locate, filters) { mutableStateOf(false) }
+    val exception = locate.takeIf { reveal }
+    val pinned = filters.filter(pager.pinned.visibleReplies(hidden), exception)
+    val rows = filters.filter(pager.items.visibleReplies(hidden), exception)
     val index = if (locate == null) -1 else (pinned + rows).indexOfFirst { it.id == locate }
     LaunchedEffect(index, locate) { if (index >= 0) scroll.scrollToItem(index) }
     Column(modifier) {
@@ -398,6 +409,8 @@ private fun ReplyMainPane(oid: Long, type: Int, sort: ReplySort, pager: ReplyPag
                     pager.next != null -> "暂未找到主评论，可继续加载"
                     else -> "未找到主评论"
                 }, Modifier.weight(1f).padding(start = 14.dp))
+                if (index < 0 && locate !in hidden && (pager.pinned + pager.items).any { it.id == locate && !filters.blocked(it) })
+                    TextButton({ reveal = true }) { Text("仅查看此条") }
                 if (!pager.contains(locate) && !pager.loading && pager.next != null) TextButton(resume) { Text("继续定位") }
                 IconButton(clear) { Icon(Icons.Default.Close, "结束定位") }
             }
@@ -425,19 +438,28 @@ private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, op
     val active = signedIn()
     val votes = LocalReplyVoting.current?.votes
     val scope = rememberCoroutineScope()
-    val pager = remember(oid, type, root, active) { ReplyPager(1) }
     val filters = LocalComments.current
+    var order by rememberSaveable(root, filters.threadOrder) { mutableStateOf(filters.threadOrder) }
+    val pager = remember(oid, type, root, active, order) { ReplyPager(1) }
     val hidden = LocalHiddenReplies.current
-    val rows = filters.filter(pager.items.visibleReplies(hidden))
     val fetch: suspend (Int) -> ReplyChunk<Int> = { page ->
-        val thread = votedRead(app, active, votes, { signedReplyThread(it, oid, type, root, page) }) {
-            replyThread(oid, type, root, page)
+        val thread = votedRead(app, active, votes, { signedReplyThread(it, oid, type, root, page, order) }) {
+            replyThread(oid, type, root, page, order)
         }
         ReplyChunk(thread.replies, thread.next, thread.total, head = thread.root)
     }
     val more = { scope.launch { pager.more(fetch) }; Unit }
-    val scroll = rememberSaveable(root, saver = LazyListState.Saver) { LazyListState() }
+    val scroll = rememberSaveable(root, order, saver = LazyListState.Saver) { LazyListState() }
     var target by rememberSaveable(root, anchor) { mutableStateOf(anchor) }
+    var reveal by remember(pager, target, filters) { mutableStateOf(false) }
+    var expanded by remember(pager, filters.foldDepth) { mutableStateOf(emptySet<Long>()) }
+    // The no-filter fast path can return the pager's live SnapshotStateList itself.
+    // Freeze its contents before using it as a remember key so newly fetched pages
+    // invalidate the flattened rows even when no local filters are enabled.
+    val visible = filters.filter(pager.items.toList().visibleReplies(hidden), target.takeIf { reveal })
+    val rows = remember(visible, filters.foldDepth, expanded, target) {
+        threadRows(visible, root, filters.foldDepth, expanded, target)
+    }
     val resume = LocatePages(pager, target?.takeIf { it != root }, fetch)
     Column(modifier) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp),
@@ -448,18 +470,27 @@ private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, op
             }
             val count = (pager.total - hidden.values.count { it == root }).coerceAtLeast(0)
             Text(if (pager.total >= 0) "$count 条回复" else "评论详情",
-                Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleMedium)
+                Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium)
+            TextButton({ order = if (order == ReplySort.NEW) ReplySort.HOT else ReplySort.NEW }) {
+                Text(if (order == ReplySort.NEW) "按时间" else "按热度")
+            }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-        val head = (pager.head ?: tapped)?.takeUnless { filters.hidden(it) || it.id in hidden }
+        val head = (pager.head ?: tapped)?.takeUnless {
+            it.id in hidden || filters.blocked(it) || (filters.hidden(it) && !(target == root && reveal))
+        }
         val error = pager.error
         val mine = filters.filter(sent.filter { r -> r.root == root && pager.items.none { it.id == r.id } })
-        val match = if (target == null) -1 else rows.indexOfFirst { it.id == target }
-        LaunchedEffect(pager, match, target) {
+        val match = if (target == null) -1 else rows.indexOfFirst { it.reply.id == target }
+        LaunchedEffect(pager, match, target, mine.size, head != null) {
             if (match >= 0) scroll.scrollToItem(match + mine.size + if (head != null) 2 else 0)
         }
         if (target != null && head == null && pager.loaded && error == null) {
-            Text(if (pager.head == null) "未找到主评论" else "主评论已被过滤", Modifier.padding(horizontal = 14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (pager.head == null) "未找到主评论" else "主评论已被过滤", Modifier.weight(1f).padding(start = 14.dp))
+                if (target == root && root !in hidden && pager.head?.let { !filters.blocked(it) } == true)
+                    TextButton({ reveal = true }) { Text("仅查看此条") }
+            }
         }
         val lookingFor = target
         if (lookingFor != null && lookingFor != root && match < 0) {
@@ -472,6 +503,8 @@ private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, op
                     pager.next == null -> "未找到这条回复"
                     else -> "尚未找到这条回复，可继续加载"
                 }, Modifier.weight(1f).padding(start = 14.dp), style = MaterialTheme.typography.bodySmall)
+                if (present && lookingFor !in hidden && pager.items.any { it.id == lookingFor && !filters.blocked(it) })
+                    TextButton({ reveal = true }) { Text("仅查看此条") }
                 if (!present && !pager.loading && pager.next != null) TextButton(resume) { Text("继续定位") }
                 IconButton({ target = null }) { Icon(Icons.Default.Close, "结束定位") }
             }
@@ -487,7 +520,23 @@ private fun ReplyThreadPane(oid: Long, type: Int, root: Long, tapped: Reply?, op
                 !pager.loaded -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 rows.isEmpty() && pager.next == null -> if (mine.isEmpty()) item { Text("暂无回复", Modifier.padding(16.dp)) }
                 else -> {
-                    items(rows) { ReplyRow(it, open, null, selected = it.id == target, answer = answer) }
+                    items(rows) { node ->
+                        val row = node.reply
+                        Column(Modifier.padding(start = (node.depth.coerceAtMost(5) * 12).dp)) {
+                            ReplyRow(row, open, null, selected = row.id == target, answer = answer,
+                                locateParent = if (row.parent > 0 && row.parent != root && row.parent != row.id)
+                                    ({ target = row.parent }) else null)
+                            if (node.descendants > 0) TextButton({
+                                if (node.folded) expanded = expanded + row.id
+                                else {
+                                    expanded = expanded - row.id
+                                    target = null
+                                }
+                            }, Modifier.padding(start = 44.dp)) {
+                                Text(if (node.folded) "展开 ${node.descendants} 条下级回复" else "收起下级回复")
+                            }
+                        }
+                    }
                     item { ReplyFooter(pager.loading, error, pager.next != null, more) }
                 }
             }
@@ -511,7 +560,7 @@ private fun ReplyFooter(loading: Boolean, error: String?, hasMore: Boolean, more
 /** One comment. [thread] opens its replies; null inside a thread, where previews are not shown. */
 @Composable
 private fun ReplyRow(reply: Reply, open: Open, thread: ((Reply) -> Unit)?, selected: Boolean = false,
-                     answer: ((Reply) -> Unit)? = null) {
+                     answer: ((Reply) -> Unit)? = null, locateParent: (() -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val save = LocalReplySave.current.takeIf { reply.id > 0 }
     val user: (() -> Unit)? = reply.mid.takeIf { it.isNotEmpty() }?.let { mid -> { open("user:$mid") } }
@@ -538,7 +587,7 @@ private fun ReplyRow(reply: Reply, open: Open, thread: ((Reply) -> Unit)?, selec
                     .padding(horizontal = 4.dp, vertical = 1.dp),
                     color = colors.onSecondaryContainer, style = MaterialTheme.typography.labelSmall)
                 if (reply.id > 0) key(reply.id, reply.message) {
-                    ReplyMenu(reply, thread != null, translated) { translated = it }
+                    ReplyMenu(reply, thread != null, translated, locateParent) { translated = it }
                 }
             }
             if (reply.message.isNotEmpty()) CommentMessage(reply.copy(message = translated ?: reply.message), Modifier.padding(top = 4.dp))

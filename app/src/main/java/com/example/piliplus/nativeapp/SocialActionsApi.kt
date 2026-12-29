@@ -116,6 +116,11 @@ internal fun AccountApi.reportPost(session: Session, post: DynamicPost, report: 
     }
 }
 
+internal fun AccountApi.blockCommentAuthor(session: Session, mid: Long) {
+    require(mid > 0 && mid != session.mid)
+    signed("/x/relation/modify", session, form = mapOf("fid" to mid, "act" to 5, "re_src" to 11))
+}
+
 internal enum class ReplyOperation(val label: String, val path: String) {
     PIN("置顶评论", "top"), UNPIN("取消置顶", "top"), REMOVE("删除评论", "del"), REPORT("举报评论", "report")
 }
@@ -131,7 +136,8 @@ internal fun AccountApi.manageReply(session: Session, oid: Long, type: Int, repl
         }
         ReplyOperation.REMOVE -> Unit
         ReplyOperation.REPORT -> {
-            require(report != null && report.valid(true) && reply.mid != session.mid.toString())
+            val mid = reply.mid.toLongOrNull() ?: 0
+            require(report != null && report.valid(true) && mid > 0 && mid != session.mid)
             form += mapOf("add_blacklist" to report.block, "gaia_source" to "main_h5", "platform" to "android",
                 "reason" to report.reason, "scene" to "main")
             if (report.detail.isNotBlank()) form["content"] = report.detail.trim()

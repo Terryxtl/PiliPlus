@@ -68,11 +68,11 @@ fun DlnaButton(target: CastTarget, player: androidx.media3.common.Player? = null
     var show by rememberSaveable { mutableStateOf(false) }
     val state = remember(target) { DlnaCastState() }
     TextButton({ show = true }) { Text(if (state.device != null) "投屏中" else "投屏") }
-    if (show) Dialog({ show = false }, DialogProperties(usePlatformDefaultWidth = false)) {
+    if (show) Dialog({ if (!state.busy) show = false }, DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxWidth(.94f).fillMaxHeight(.86f), shape = RoundedCornerShape(16.dp)) {
             Column(Modifier.fillMaxSize()) {
-                Heading("投屏", { show = false })
-                DlnaPanel(target, state, onCast = { player?.pause() })
+                Heading("投屏", { if (!state.busy) show = false })
+                DlnaPanel(target, state, onCast = { player?.pause() }, localPosition = { player?.currentPosition ?: 0L })
             }
         }
     }
@@ -80,21 +80,21 @@ fun DlnaButton(target: CastTarget, player: androidx.media3.common.Player? = null
 
 @Composable
 internal fun DlnaPanel(target: CastTarget, state: DlnaCastState = remember { DlnaCastState() }, onCast: () -> Unit = {},
-                       channel: (() -> SsdpChannel)? = null, http: LanHttp = SocketHttp) {
+                       channel: (() -> SsdpChannel)? = null, http: LanHttp = SocketHttp, localPosition: () -> Long = { 0L }) {
     val app = LocalApp.current
     val open: () -> SsdpChannel = channel ?: { UdpSsdpChannel(app) }
     val quality = remember { app.prefs.getInt("quality", 32) }
-    val identity by app.accounts.state.collectAsState()
+    val identity = app.accounts.state.collectAsState().value
     if (identity === Identity.Checking) return
     val main = (identity as? Identity.Signed)?.account
-    Load(target to main, { app.authorizedCast(main, target, quality) }) { stream ->
-        CastDevices(target, stream, state, onCast, open, http)
+    Load(target to identity, { app.authorizedCast(main, target, quality, identity) }) { stream ->
+        CastDevices(target, stream, state, onCast, open, http, localPosition)
     }
 }
 
 @Composable
 private fun CastDevices(target: CastTarget, stream: CastStream, state: DlnaCastState, onCast: () -> Unit,
-                        open: () -> SsdpChannel, http: LanHttp) {
+                        open: () -> SsdpChannel, http: LanHttp, localPosition: () -> Long) {
     val scope = rememberCoroutineScope()
     val devices = remember { mutableStateListOf<DlnaDevice>() }
     var searching by remember { mutableStateOf(true) }
@@ -116,9 +116,11 @@ private fun CastDevices(target: CastTarget, stream: CastStream, state: DlnaCastS
         searching = false
     }
 
+    DisposableEffect(state) { onDispose { state.busy = false } }
     fun cast(device: DlnaDevice) {
         if (state.busy || device.id == state.device?.id) return
         val previous = state.device
+        val resume = (if (previous != null) state.position else localPosition()).takeIf { it in 1000..MAX_POSITION }
         state.busy = true
         state.message = null
         scope.launch {
@@ -129,13 +131,15 @@ private fun CastDevices(target: CastTarget, stream: CastStream, state: DlnaCastS
                     val control = DlnaControl(device, http)
                     control.load(stream.url, target.title)
                     control.play()
+                    resume != null && runCatching { control.seek(resume) }.isSuccess
                 }
             }
             state.busy = false
             result.onSuccess {
                 state.device = device
                 state.transport = "PLAYING"
-                state.position = 0
+                state.position = if (it) resume ?: 0L else 0L
+                if (resume != null && !it) state.message = "已连接，设备未接受续播位置，可手动调整进度"
                 state.duration = 0
                 onCast()
             }.onFailure { state.message = device.name + "：" + castMessage(it) }

@@ -30,9 +30,9 @@ internal val MUSIC_SIGNED_PATHS = setOf(MUSIC_DETAIL)
 internal data class AudioSong(
     val id: Long, val uid: Long, val title: String, val cover: String = "", val author: String = "",
     val intro: String = "", val duration: Long = 0, val plays: Long = -1, val comments: Long = -1,
-    val published: Long = 0, val bvid: String? = null,
+    val published: Long = 0, val bvid: String? = null, val listener: ListenTo? = null,
 ) {
-    val route get() = "audio:$id"
+    val route get() = listener?.route ?: "audio:$id"
     val shareUrl get() = "${REFERER}audio/au$id"
 }
 

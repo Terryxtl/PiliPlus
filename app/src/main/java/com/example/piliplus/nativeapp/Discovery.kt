@@ -198,12 +198,13 @@ internal fun Feed(id: Any, open: Open, paginate: Boolean = true, cell: Dp = 150.
  * as upstream SSearchController.submit.
  */
 @Composable
-internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: String = SearchDefaultWord.value,
+internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: String = SearchDefaultWord.forReader(purposeReader()),
                     session: SearchSession = remember { SearchSession() }) {
     val app = LocalApp.current
     val owner = signedIn()?.profile?.mid ?: 0L
     val preferences = rememberSettings(app.prefs)
     val private = AppSettings.incognito.read(preferences)
+    val reader = purposeReader()
     val searchHint = if (private) "" else hint
     val keyboard = LocalSoftwareKeyboardController.current
     val layout = rememberWindowLayout()
@@ -278,13 +279,13 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
             TextButton({ submit(input) }) { Text("搜索") }
         }
         var hints by remember { mutableStateOf(emptyList<String>()) }
-        LaunchedEffect(input, term, private, AppSettings.suggest.read(preferences)) {
+        LaunchedEffect(input, term, reader, private, AppSettings.suggest.read(preferences)) {
             hints = emptyList()
             if (input.isBlank() || input == term || input.contains("://") || videoId(input) != null ||
                 AppSettings.incognito.read(app.prefs) || !AppSettings.suggest.read(app.prefs)) return@LaunchedEffect
             delay(350)
             val text = input.trim()
-            hints = withContext(Dispatchers.IO) { runCatching { app.api.suggestions(text) }.getOrDefault(emptyList()) }
+            hints = withContext(Dispatchers.IO) { runCatching { reader.read { suggestions(text) } }.getOrDefault(emptyList()) }
         }
         val suggestions: @Composable (Modifier) -> Unit = { modifier ->
             LazyColumn(modifier) {
@@ -299,28 +300,10 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
             LazyColumn(modifier.padding(horizontal = 16.dp)) {
                 if (private) item { Text("无痕模式 · 已隐藏搜索历史", Modifier.padding(vertical = 12.dp)) }
                 else item {
-                    Heading("搜索历史") {
-                        TextButton({ app.writes.launch {
-                            app.library.remove(Shelf.QUERY, owner = owner)
-                            withContext(Dispatchers.Main) { revision++ }
-                        } }) { Text("清空") }
-                    }
-                    Load(revision to owner, { app.library.list(Shelf.QUERY, owner) }) { list ->
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            list.forEach { SuggestionChip({ submit(it.title) }, { Text(it.title) }) }
-                        }
-                    }
+                    SearchHistory(owner, revision, AppSettings.history.read(preferences), { revision++ }, ::submit)
                 }
                 if (showDiscovery) item { DiscoveryWords(::submit) }
-                if (showTrending) item {
-                    Heading("热搜")
-                    Load(Unit, { app.api.trending() }) { list ->
-                        list.forEachIndexed { i, keyword ->
-                            ListItem({ Text(keyword) }, Modifier.clickable { submit(keyword) },
-                                leadingContent = { Text("${i + 1}", color = MaterialTheme.colorScheme.primary) })
-                        }
-                    }
-                }
+                if (showTrending) item { SearchTrending(reader, ::submit) }
             }
         }
         val results: @Composable () -> Unit = {
@@ -347,7 +330,7 @@ internal fun Search(open: Open, back: () -> Unit, keyword: String = "", hint: St
                     val video = if (type == "video") videoFilters.filter else null
                     val cell = if (type == "bili_user") 300.dp else feedCell(layout)
                     SearchGrid(session.tab(type, video ?: typed), cell, Entry::id, fetch = { page ->
-                        app.api.guest {
+                        reader.read {
                             when {
                                 video != null -> searchVideos(current, page, video).batch()
                                 type == "live_room" -> liveSearch(current, LiveSearchType.ROOM, page).let {

@@ -20,7 +20,12 @@ internal enum class InboxAudioRpc(val path: String) {
     UNPIN("/bilibili.app.im.v1.im/UnpinSession"),
     CLEAR("/bilibili.app.im.v1.im/ClearUnread"),
     DELETE_LIST("/bilibili.app.im.v1.im/DeleteSessionList"),
+    GROUP_FEED("/bilibili.im.interface.v1.ImInterface/GroupAssisMsg"),
+    GROUP_UNREAD("/bilibili.im.interface.v1.ImInterface/MyGroupUnread"),
+    IM_SETTINGS("/bilibili.app.im.v1.im/GetImSettings"),
+    IM_SET("/bilibili.app.im.v1.im/SetImSettings"),
     PLAYLIST("/bilibili.app.listener.v1.Listener/Playlist"),
+    PLAY_URL("/bilibili.app.listener.v1.Listener/PlayURL"),
     THUMB("/bilibili.app.listener.v1.Listener/ThumbUp"),
     COIN("/bilibili.app.listener.v1.Listener/CoinAdd"),
     TRIPLE("/bilibili.app.listener.v1.Listener/TripleLike");
@@ -139,12 +144,12 @@ internal fun Call.imReply(): ImFields = execute().use { response ->
 
 // Like loadVideoStart, cancellation owns only the request of the departing page.
 // The account guard still runs before dispatch and on return, even for the same UID.
-internal suspend fun <T> Accounts.inboxRequest(active: Active, action: AccountApi.(Session) -> T): T =
+internal suspend fun <T> Accounts.inboxRequest(active: Active, purpose: Purpose? = null, action: AccountApi.(Session) -> T): T =
     kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
         val pending = java.util.concurrent.atomic.AtomicReference<Call>()
         continuation.invokeOnCancellation { pending.get()?.cancel() }
         continuation.resumeWith(runCatching {
-            scoped(active) { session ->
+            scopedFor(active, purpose) { session ->
                 observing { call ->
                     pending.set(call)
                     if (!continuation.isActive) call.cancel()

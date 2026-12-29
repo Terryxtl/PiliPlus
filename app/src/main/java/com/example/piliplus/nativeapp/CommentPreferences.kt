@@ -9,7 +9,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 
 /** Work on the displayed message only, never the request or the server's pagination cursor. */
-internal class CommentPreferences(values: Map<String, *>) {
+internal class CommentPreferences(values: Map<String, *>, introduction: String = "", private val blocked: Set<Long> = emptySet()) {
+    private val intro = introduction.trim().takeIf { it.isNotEmpty() && AppSettings.filterIntro.read(values) }
+    val foldDepth = AppSettings.foldDepth.read(values)
+    val threadOrder = if (AppSettings.threadSort.read(values) == 0) ReplySort.NEW else ReplySort.HOT
+    fun blocked(reply: Reply) = reply.mid.toLongOrNull() in blocked
     val lines = AppSettings.lines.read(values)
     private val maximum = AppSettings.mentions.read(values)
     private val mentionsOnly = AppSettings.mentionOnly.read(values)
@@ -18,7 +22,8 @@ internal class CommentPreferences(values: Map<String, *>) {
 
     fun hidden(message: String): Boolean = hidden(message, null)
 
-    fun hidden(reply: Reply): Boolean = (goods && reply.goods) || hidden(reply.message, reply)
+    fun hidden(reply: Reply): Boolean = blocked(reply) || (reply.root == 0L && intro == reply.message.trim()) ||
+        (goods && reply.goods) || hidden(reply.message, reply)
 
     private fun hidden(message: String, reply: Reply?): Boolean {
         if (words.any { message.contains(it, ignoreCase = true) }) return true
@@ -32,9 +37,9 @@ internal class CommentPreferences(values: Map<String, *>) {
         }.isBlank()
     }
 
-    fun filter(items: List<Reply>): List<Reply> {
-        if (!goods && words.isEmpty() && maximum == 0 && !mentionsOnly) return items
-        return items.filterNot { hidden(it) }.map { reply ->
+    fun filter(items: List<Reply>, reveal: Long? = null): List<Reply> {
+        if (blocked.isEmpty() && intro == null && !goods && words.isEmpty() && maximum == 0 && !mentionsOnly) return items
+        return items.filterNot { hidden(it) && (it.id != reveal || blocked(it)) }.map { reply ->
             if (reply.preview.isEmpty()) reply else reply.copy(preview = reply.preview.filterNot { hidden(it) })
         }
     }

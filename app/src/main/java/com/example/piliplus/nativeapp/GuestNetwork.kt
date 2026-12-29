@@ -11,10 +11,12 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 
-internal data class GuestNetwork(val http2: Boolean = true, val retries: Int = 0, val delayMs: Int = 500) {
+internal data class GuestNetwork(val http2: Boolean = true, val retries: Int = 0, val delayMs: Int = 500,
+                                 val proxy: java.net.Proxy? = null) {
     companion object {
         fun from(values: Map<String, *>) = GuestNetwork(
-            AppSettings.http2.read(values), AppSettings.retry.read(values), AppSettings.interval.read(values))
+            AppSettings.http2.read(values), AppSettings.retry.read(values), AppSettings.interval.read(values),
+            (values[GUEST_PROXY] as? String)?.let(::guestProxy))
     }
 }
 
@@ -60,7 +62,8 @@ internal class PublicGet(private val settings: () -> GuestNetwork = { GuestNetwo
     override fun invoke(url: String) = request(url)
     fun request(url: String, started: (Call) -> Unit = {}): ByteArray {
         val policy = settings()
-        val client = if (policy.http2) standardGuestClient else http1GuestClient
+        val base = if (policy.http2) standardGuestClient else http1GuestClient
+        val client = policy.proxy?.let { base.newBuilder().proxy(it).build() } ?: base
         val request = Request.Builder().url(url).header("Referer", REFERER).header("User-Agent", AGENT).build()
         var current: Call? = null
         return policy.read(cancelled = { current?.isCanceled() == true || Thread.currentThread().isInterrupted }) {

@@ -35,7 +35,11 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import kotlinx.coroutines.*
 import java.io.IOException
 
-open class PiliApp : Application() {
+open class PiliApp : Application(), coil.ImageLoaderFactory {
+    override fun newImageLoader() = pictureLoader(prefs.all)
+    internal val notices = kotlinx.coroutines.flow.MutableSharedFlow<String>(
+        extraBufferCapacity = 1, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
+
     open val accounts by lazy { Accounts(AccountApi(), EncryptedVault(this)) }
 
     internal val downloads by lazy { OfflineAccounts(this) }
@@ -75,6 +79,8 @@ open class PiliApp : Application() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     open fun sourceFor(stream: Stream, item: Entry?) = stream.source(this, item)
 
+    internal open fun nativeReleases() = fetchNativeReleases()
+    internal open fun pictureBytes(url: String) = fetchPicture(url)
     internal open val mediaClient by lazy { okhttp3.OkHttpClient() }
 
     internal open val linkClient get() = shortLinkClient
@@ -88,7 +94,11 @@ open class PiliApp : Application() {
     @OptIn(ExperimentalCoroutinesApi::class)
     val writes = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     fun note(text: String) {
-        android.os.Handler(mainLooper).post { Toast.makeText(this, text, Toast.LENGTH_SHORT).show() }
+        android.os.Handler(mainLooper).post {
+            if (InterfacePreferences.opacity.read(prefs) < 1f && notices.subscriptionCount.value > 0)
+                notices.tryEmit(text)
+            else Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+        }
     }
     fun external(url: String) {
         val uri = Uri.parse(url)
@@ -145,13 +155,13 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
     }
     LaunchedEffect(order) { if (root !in order) root = order.first() }
     val holder = rememberSaveableStateHolder()
-    // Keep public room pages above the destination switch, out of the saved-state Bundle.
-    val liveAreas = remember { LiveAreaState() }
     val identity by app.accounts.state.collectAsState()
-    val ranks = remember(identity) { RankSession() }
+    val reader = app.reader(identity, Purpose.RECOMMEND)
+    val liveAreas = remember(identity, reader) { LiveAreaState() }
+    val ranks = remember(identity, reader) { RankSession() }
     // As in bar_set.dart, edits apply next launch, never halfway through a restored pager.
     val homeTabs = rememberSaveable { readHomeTabs(app.prefs).map { it.name } }
-    val searches = remember(identity) { mutableMapOf<String, SearchSession>() }
+    val searches = remember(identity, reader) { mutableMapOf<String, SearchSession>() }
     val screen = stack.lastOrNull()
     val partition = (identity as? Identity.Signed)?.account?.profile?.mid ?: 0L
     fun destinationKey(size: Int, target: String) =
@@ -210,6 +220,8 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
             val bars = if (screen == null && root == 0 && !layout.rail) {
                 remember(distance, mode) { HomeBars(distance, mode == 0) }
             } else null
+            NativeUpdateNotice(app, preferences)
+            NoticeHost(app, preferences)
             Scaffold(bottomBar = {
                 if (screen == null && !layout.rail) BottomDestinations(preferences, order, tabs, root,
                     bars.takeIf { AppSettings.collapseBottom.read(preferences) }, selectRoot)
@@ -218,6 +230,7 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
                     if (screen == null && layout.rail) RailDestinations(open, order, tabs, root, hideLabel,
                         !hideLabel && layout.width != WidthClass.COMPACT && AppSettings.tablet.read(preferences), selectRoot)
                     Box(Modifier.weight(1f).fillMaxHeight().imePadding()
+                        .edgeReturn(screen, InterfacePreferences.swipe.read(preferences))
                         .screenMotion(stateKey, stack.size, order.indexOf(root), preferences)
                         .then(if (bars != null) Modifier.nestedScroll(bars) else Modifier)) {
                         holder.SaveableStateProvider(stateKey) {
@@ -233,12 +246,13 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
                                 screen.startsWith("short:") -> ShortLinkPage(screen, back) {
                                     if (stack.lastOrNull() == screen) push(it)
                                 }
-                                screen.startsWith("ss:") || screen.startsWith("ep:") -> SeasonPage(screen, open, back)
-                                screen.startsWith("live:") -> LiveRoom(screen.substringAfter(':').toLong(), open, back)
+                                screen.startsWith("ss:") || screen.startsWith("ep:") || screen.isCourseRoute() -> SeasonPage(screen, open, back)
+                                screen.startsWith("live:") -> key(identity) { if (identity !== Identity.Checking) LiveRoom(screen.substringAfter(':').toLong(), open, back) }
                                 screen == "search" || screen.startsWith("search:") ->
                                     Search(open, back, searchKeyword(screen).orEmpty(),
                                         session = searches.getOrPut(stateKey) { SearchSession() })
                                 screen == "login" -> Login(back)
+                                screen == "loginOnly" -> Login(back, addOnly = true)
                                 screen == "accounts" -> ManageAccounts(open, back)
                                 screen == "messages" -> Messages(open, back)
                                 screen == "following" -> Following(open, back)
@@ -251,7 +265,7 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
                                 screen.startsWith("dlna:") -> DlnaPage(screen, back)
                                 screen == "danmakuBlock" -> DanmakuBlockPage(back)
                                 screen == "sponsorBlock" -> SponsorBlockSettings(back)
-                                screen == "liveSearch" -> LiveSearchPage(open, back)
+                                screen == "liveSearch" -> key(identity, reader) { LiveSearchPage(open, back) }
                                 screen.startsWith("pgcIndex:") -> PgcIndexPage(screen, open, back)
                                 screen.startsWith("pgcReview:") -> PgcReviewPage(screen, open, back)
                                 screen.startsWith("dynamic:") || screen.startsWith("topic:") || screen == "topics" -> DynamicPage(screen, open, back)
@@ -261,6 +275,7 @@ private fun App(app: PiliApp, initial: String?, links: kotlinx.coroutines.channe
                                 screen == "followGroups" -> FollowGroupsPage(open, back)
                                 screen == "followTagSort" -> FollowTagSortPage(open, back)
                                 screen == "favArticles" -> FavArticlesPage(open, back)
+                                screen.startsWith("course-cache:") -> key(identity) { CourseDownloads(screen, open, back) }
                                 screen == "favCheese" -> FavCoursesPage(open, back)
                                 screen == "favNotes" -> FavNotesPage(open, back)
                                 screen == "favTopics" -> FavTopicsPage(open, back)
@@ -371,7 +386,6 @@ fun <T : Any> Load(id: Any, fetch: suspend () -> T, content: @Composable (T) -> 
 internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true,
                   ranks: RankSession = remember { RankSession() }, tabs: List<HomeTab> = HomeTab.entries) {
     val app = LocalApp.current
-    val api = app.api
     val scope = rememberCoroutineScope()
     SearchDefaultWordEffect()
     val layout = rememberWindowLayout()
@@ -393,7 +407,7 @@ internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true,
                 Row(Modifier.padding(horizontal = 15.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Search, null)
                     // The 搜索默认词 (when enabled in the filter settings) replaces the placeholder.
-                    Text(SearchDefaultWord.value.takeUnless { AppSettings.incognito.read(values) }.orEmpty().ifBlank { "搜索视频、番剧、用户" }, Modifier.padding(start = 10.dp),
+                    Text(SearchDefaultWord.forReader(purposeReader()).takeUnless { AppSettings.incognito.read(values) }.orEmpty().ifBlank { "搜索视频、番剧、用户" }, Modifier.padding(start = 10.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
@@ -418,7 +432,7 @@ internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true,
         HomePagerThreshold { system ->
             HorizontalPager(pager, pagerModifier, flingBehavior = PagerDefaults.flingBehavior(pager, snapAnimationSpec = spring)) { section ->
                 CompositionLocalProvider(LocalViewConfiguration provides system) {
-                    HomeSection(tabs[section], open, liveAreas, ranks, cell, recommendWidth, api)
+                    HomeSection(tabs[section], open, liveAreas, ranks, cell, recommendWidth)
                 }
             }
         }
@@ -427,7 +441,7 @@ internal fun Home(open: Open, liveAreas: LiveAreaState, topBar: Boolean = true,
 
 @Composable
 private fun HomeSection(tab: HomeTab, open: Open, liveAreas: LiveAreaState, ranks: RankSession,
-                        cell: androidx.compose.ui.unit.Dp, recommendWidth: Int, api: Bili) {
+                        cell: androidx.compose.ui.unit.Dp, recommendWidth: Int) {
     Column(Modifier.fillMaxSize()) {
         val label = tab.label
         when (tab) {
@@ -436,7 +450,8 @@ private fun HomeSection(tab: HomeTab, open: Open, liveAreas: LiveAreaState, rank
                 TextButton({ open(if (tab == HomeTab.ANIME) "pgcIndex:1" else "pgcIndex:102") },
                     Modifier.align(Alignment.End).padding(end = 8.dp)) { Text("索引") }
                 if (tab == HomeTab.ANIME && AppSettings.calendar.read(LocalAppearance.current)) AnimeCalendar(open)
-                Feed(label, open, cell = cell) { page -> api.guest { feed(label, page, 0) } }
+                val reader = purposeReader()
+                Feed(label to reader, open, cell = cell) { page -> reader.read { feed(label, page, 0) } }
             }
             HomeTab.HOT -> Hot(open)
             HomeTab.RECOMMEND -> Recommendations(open, if (recommendWidth == 0) cell else recommendWidth.dp)
@@ -448,20 +463,20 @@ private fun HomeSection(tab: HomeTab, open: Open, liveAreas: LiveAreaState, rank
 @Composable
 private fun Hot(open: Open) {
     val app = LocalApp.current
-    val owner = signedIn()?.forUse(Purpose.RECOMMEND)
-    val api = app.api
+    val owner = LocalApp.current.accounts.state.collectAsState().value.forUse(Purpose.RECOMMEND)
+    val reader = purposeReader()
     val cell = feedCell(rememberWindowLayout())
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val popular = AppSettings.popular.read(LocalAppearance.current)
     if (popular) Choices(listOf("综合热门", "每周必看", "入站必刷"), tab) { tab = it }
     when (if (popular) tab else 0) {
         0 -> Feed("popular" to owner, open, cell = cell) { page ->
-            api.guest {
+            reader.read {
                 rankedVideos(api("/x/web-interface/popular", "pn" to page, "ps" to 20).obj("data").list("list"),
                     RcmdRules.read(app.prefs, app.feedbackPrefs(owner)))
             }
         }
-        1 -> Load("weekly", { api.weekly() }) { weeks ->
+        1 -> Load("weekly" to reader, { reader.read { weekly() } }) { weeks ->
             var index by rememberSaveable { mutableIntStateOf(0) }
             val current = weeks.getOrNull(index)
             if (current == null) Text("暂无周榜", Modifier.padding(16.dp))
@@ -470,9 +485,9 @@ private fun Hot(open: Open) {
                     items(weeks.size) { i -> FilterChip(index == i, { index = i }, { Text("第${weeks[i].first}期") }) }
                 }
                 Text(current.second, Modifier.padding(horizontal = 14.dp), style = MaterialTheme.typography.bodySmall)
-                Feed(current.first, open, false, cell) { api.weeklyVideos(current.first) }
+                Feed(current.first, open, false, cell) { reader.read { weeklyVideos(current.first) } }
             }
         }
-        else -> Feed("classics", open, cell = cell) { api.classics(it) }
+        else -> Feed("classics" to reader, open, cell = cell) { page -> reader.read { classics(page) } }
     }
 }
